@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::proc;
 use crate::rex::{Cli, require_str, str_at};
-use crate::runtime::{Runtime, claude};
+use crate::runtime::{Runtime, claude, pi};
 use crate::store::{Store, ensure_lineage, now_ms};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,6 +70,23 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
         },
         Runtime::Pi => {
             let file = text("session_file");
+            let mut settings = settings_from(&[
+                ("provider", "provider"),
+                ("model", "model"),
+                ("thinking", "effort"),
+            ]);
+            // Pi replaces its process's title, and with it the arguments the kernel keeps, so the
+            // extension passes them. One written before it did leaves the saved flags.
+            if let Some(args) = input.get("argv").and_then(Value::as_array) {
+                let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
+                let flags = pi::launch_flags(&args);
+                let flags = if flags.is_empty() {
+                    Value::Null
+                } else {
+                    flags.into()
+                };
+                settings.insert("launch_flags".to_owned(), flags);
+            }
             Report {
                 native_id: text("session_id")
                     .or_else(|| file.clone())
@@ -77,11 +94,7 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
                 role,
                 resumable: role == Role::Own && file.is_some(),
                 transcript: file,
-                settings: settings_from(&[
-                    ("provider", "provider"),
-                    ("model", "model"),
-                    ("thinking", "effort"),
-                ]),
+                settings,
                 record_length: input.get("session_file_size").and_then(Value::as_u64),
             }
         }

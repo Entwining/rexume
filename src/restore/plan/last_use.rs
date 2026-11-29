@@ -97,6 +97,7 @@ struct LastSeen {
     status: Option<String>,
     status_pid: Option<i64>,
     status_name: Option<String>,
+    status_at: Option<i64>,
 }
 
 pub(super) fn candidate(
@@ -107,7 +108,8 @@ pub(super) fn candidate(
 ) -> Result<Candidate> {
     let seen: Option<LastSeen> = conn
         .query_row(
-            "SELECT instance_id, fg_pid, fg_changes, last_exit, status, status_pid, status_name
+            "SELECT instance_id, fg_pid, fg_changes, last_exit, status, status_pid, status_name,
+               status_at
              FROM block WHERE lineage = ?1",
             params![block],
             |row| {
@@ -119,6 +121,7 @@ pub(super) fn candidate(
                     status: row.get(4)?,
                     status_pid: row.get(5)?,
                     status_name: row.get(6)?,
+                    status_at: row.get(7)?,
                 })
             },
         )
@@ -131,7 +134,7 @@ pub(super) fn candidate(
     }
     let occupant = match occupant(conn, state_dir, block)? {
         Some(o) if o.instance_id.as_deref() == Some(instance) => {
-            return reported_first(conn, instance, block, &seen, o);
+            return reported_first(conn, state_dir, instance, block, &seen, o);
         }
         occupant => occupant,
     };
@@ -151,6 +154,7 @@ pub(super) fn candidate(
         let server_gone = server_gone(conn, &seen.instance_id)?;
         return reopen(
             conn,
+            state_dir,
             instance,
             block,
             &mut occupant,
@@ -186,7 +190,14 @@ pub(super) fn candidate(
     if ran_elsewhere(conn, block, &occupant)? {
         return Ok(shell("the conversation ran in another pane since"));
     }
-    reopen(conn, instance, block, &mut occupant, Stood::Ended(exited))
+    reopen(
+        conn,
+        state_dir,
+        instance,
+        block,
+        &mut occupant,
+        Stood::Ended(exited),
+    )
 }
 
 fn server_gone(conn: &Connection, instance: &str) -> Result<bool> {
@@ -213,7 +224,7 @@ fn killed(state_dir: &Path, seen: &LastSeen, occupant: &Occupant) -> Result<bool
     }
     Ok(occupant
         .runtime
-        .killed_at(state_dir, &occupant.conversation, occupant.pid)?
+        .killed_at(state_dir, &occupant.conversation, Some(occupant.pid))?
         .is_some_and(|at| at >= occupant.reported_at))
 }
 
@@ -245,6 +256,7 @@ fn ran_elsewhere(conn: &Connection, block: &str, occupant: &Occupant) -> Result<
 
 fn reopen(
     conn: &Connection,
+    state_dir: &Path,
     instance: &str,
     block: &str,
     occupant: &mut Occupant,
@@ -270,7 +282,7 @@ fn reopen(
     }
     let (start, reason, record_length) = match stood {
         Stood::Foreground(seen, server_gone) => {
-            continuation(conn, block, occupant, seen, server_gone)?
+            continuation(conn, state_dir, block, occupant, seen, server_gone)?
         }
         Stood::Ended(why) => (Start::Agent, why.to_owned(), None),
     };

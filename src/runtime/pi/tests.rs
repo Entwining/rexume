@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use anyhow::Result;
+use serde_json::json;
 
 use super::super::tests::{node, settings, transcript};
 use super::super::{Runtime, exit_of, last_turn};
@@ -155,7 +156,7 @@ fn the_extension_records_a_signals_end_of_an_interactive_session_in_a_rex_pane()
         let pid: i64 = String::from_utf8(out.stdout)?.trim().parse()?;
         let exits = exits(&state_dir, id);
         assert_eq!(exits.parent(), Some(records(&state_dir).as_path()));
-        let at = exit_of(&exits, pid)?;
+        let at = exit_of(&exits, Some(pid))?;
         assert_eq!(
             at.is_some_and(|at| (before..=crate::store::now_ms()).contains(&at)),
             recorded,
@@ -249,6 +250,41 @@ fn the_extension_sends_the_session_files_length_when_it_can_measure_it() -> Resu
         anyhow::ensure!(out.status.success(), "Pi ended: {stderr}");
         let sent: Value = serde_json::from_slice(&std::fs::read(&input)?)?;
         assert_eq!(sent["session_file_size"].as_u64(), length, "{mode:o}");
+        assert_eq!(sent["argv"].as_array().map(Vec::len), Some(2), "{mode:o}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_report_keeps_the_launch_flags_pi_reports_for_a_resume_and_they_reopen_it() -> Result<()> {
+    let reported = |args: Option<&str>| -> Result<Option<Value>> {
+        let argv = args.map(|args| args.split(' ').collect::<Vec<_>>());
+        let input = json!({ "session_id": "s", "mode": "tui", "argv": argv });
+        let mut settings = crate::report::parse(Runtime::Pi, &input)?.settings;
+        Ok(settings.remove("launch_flags"))
+    };
+    let flags = |kept: &str| Some(json!(kept.split(' ').collect::<Vec<_>>()));
+    let started = "--provider gw --tools read,grep -ne -e ./x.ts --session s --api-key k prompt";
+    assert_eq!(
+        reported(Some(started))?,
+        flags("--tools read,grep -ne -e ./x.ts")
+    );
+    // A value is taken whatever it looks like, and a flag without one is left out.
+    let kept = reported(Some("--append-system-prompt -nt --no-mcp --skill"))?;
+    assert_eq!(kept, flags("--append-system-prompt -nt --no-mcp"));
+    assert_eq!(reported(Some("-a -- -nt"))?, flags("-a"));
+    // No flag to keep removes the saved ones, and an extension that passes no arguments keeps them.
+    assert_eq!(reported(Some("--name x"))?, Some(Value::Null));
+    assert_eq!(reported(None)?, None);
+    let mut reopened = Conversation {
+        native_id: "s".into(),
+        transcript: None,
+        settings: settings(&[("model", "fast"), ("provider", "gw")]),
+    };
+    reopened
+        .settings
+        .extend(reported(Some("-t read"))?.map(|flags| ("launch_flags".into(), flags)));
+    let argv = resume_argv(&reopened).join(" ");
+    assert_eq!(argv, "pi --session s -t read --provider gw --model fast");
     Ok(())
 }

@@ -33,7 +33,7 @@ use caller::{caller, owned};
 pub use acknowledge::{abandon, ack, release};
 pub use blocked::{EndReason, end_blocked_episodes};
 pub use cleanup::{close_unfocused, held, hold, keep, release_held, retired_workers};
-pub use evidence::is_run;
+pub use evidence::{is_run, is_worker};
 pub use follow::Follow;
 pub use gone::{block_gone, end_left_to_server};
 pub use notice::{orphaned_sends, undelivered};

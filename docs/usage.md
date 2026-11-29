@@ -6,9 +6,9 @@ Rex restores its own sessions after its server stops. Tabs, panes, and labels co
 
 In each restored pane that ran Claude Code, Codex, Pi, omp, or OpenCode, Rexume waits for the shell to be ready with nothing typed at its prompt.
 
-An interrupted conversation that Rexume reopens continues once. Its last status must have been working, and its own record must show a turn that had not ended. Rexume reopens it with one prompt to continue. OpenCode runs its turns in a background service of its own, which goes on with a cut-off turn by itself, so an OpenCode conversation reopens without that prompt.
+An interrupted conversation that Rexume reopens continues once. Its last status must have been working, and its own record must show a turn that had not ended, or one the server's end itself cancelled: the server's end hangs up the terminal, and Pi records the turn it was running as cancelled before it exits. A worker's turn cancelled that way does not continue: its task shows the turn as cancelled, and the task's owner decides what follows. Rexume reopens it with one prompt to continue. OpenCode runs its turns in a background service of its own, which goes on with a cut-off turn by itself, so an OpenCode conversation reopens without that prompt.
 
-A conversation otherwise reopens without a new turn when it was still the pane's program. It also reopens when the pane was created to run it and it had exited. A conversation a shutdown, a logout, or another signal ended also reopens, as long as Rex saw no other program in its pane afterwards: the system ends the pane's programs before the Rex server stops. That needs Rex to have seen the conversation's program leave the pane, and no pane to have run the conversation since. Pi, omp, and OpenCode record such an end; Claude Code and Codex do not, so their panes keep the shell. Finished, cancelled, or waiting conversations get no new turn, and neither does one a signal ended. Panes you closed stay closed. The same conversation never reopens in two panes.
+A conversation otherwise reopens without a new turn when it was still the pane's program. It also reopens when the pane was created to run it and it had exited. A conversation a shutdown, a logout, or another signal ended also reopens, as long as Rex saw no other program in its pane afterwards: the system ends the pane's programs before the Rex server stops. That needs Rex to have seen the conversation's program leave the pane, and no pane to have run the conversation since. Pi, omp, and OpenCode record such an end; Claude Code and Codex do not, so their panes keep the shell. Finished, cancelled, or waiting conversations get no new turn, and neither does one a signal ended before the server stopped. Panes you closed stay closed. The same conversation never reopens in two panes.
 
 The shell stays in every other pane. That includes a pane whose conversation you quit, or whose conversation another pane reopens. It includes a Claude Code, Codex, or omp conversation that had no session record yet. Runs with no record to reopen also leave the shell, such as an ephemeral `codex exec`, `pi -p`, or `omp -p`. Other programs are not restarted.
 
@@ -20,7 +20,7 @@ Rex does not bring back a pane's earlier output yet. A restored pane starts with
 
 ### Conversation settings
 
-Conversations Rexume reopens come back with the model and effort they last used. Claude Code also keeps its supported [launch flags](cli.md#report), such as `--remote-control`. It keeps the variables that chose its provider, or the command of a launcher that [declares its provider or account choice](cli.md#a-launchers-command).
+Conversations Rexume reopens come back with the model and effort they last used. Claude Code also keeps its supported [launch flags](cli.md#report), such as `--remote-control`, and Pi the [launch flags](cli.md#report) that set its tools, extensions, and resources, such as `--tools`. Claude Code keeps the variables that chose its provider, or the command of a launcher that [declares its provider or account choice](cli.md#a-launchers-command).
 
 A Claude Code conversation Rexume reopens comes back in the permission mode its record last shows, including bypass mode. Claude Code's own resume does not bring that mode back. Codex restores its approval policy and permissions itself. Pi has no permission modes. OpenCode keeps a session's agent, model, and permission rules in the session.
 
@@ -28,16 +28,16 @@ omp takes its approval mode from launch flags and settings rather than its sessi
 
 ### Rex's Program Resume
 
-Rex servers with Program Resume can start a pane's program again themselves, when the program reported how to resume it and one of Rex's rules trusts that command. Rex's built-in rules trust Claude Code, Codex, and OpenCode, but only Claude Code reports, through Rex's session-start hook, which `rex skill setup` installs; Rexume reopens Codex and OpenCode conversations as before.
+Rex servers with Program Resume can start a pane's program again themselves, when the program reported how to resume it and one of Rex's rules trusts that command. [Rex's documentation](https://www.superlogical.com/rex/docs/features/session-restore#programs-that-resume) lists the agents that report and the rules Rex ships. Rexume reopens every conversation Rex does not resume as before.
 
-Rexume types nothing into a pane where Rex resumed the conversation. It keeps following the conversation there, so tasks go on, and the restore ends `opened`. When the server's end cut off a Claude Code turn there, Rexume sends the continuation prompt through the conversation's messaging socket, as it sends notices, once the conversation is the pane's foreground program and neither runs a turn nor waits for the user. It sends it at most once, and not at all when the conversation's record shows a prompt or a turn's end since the restart, or when 30 seconds pass first. A conversation of another runtime that Rex resumes gets no continuation prompt.
+Rexume types nothing into a pane where Rex resumed the conversation. It keeps following the conversation there, so tasks go on, and the restore ends `opened`. When the server's end cut off a turn there, Rexume sends the continuation prompt the way it sends that conversation its notices, once the conversation is the pane's foreground program and neither runs a turn nor waits for the user. It sends it at most once, and not at all when the conversation's record shows a prompt or a turn's end since the restart, or when 30 seconds pass first. A Codex conversation gets none: Codex reports a conversation it resumed to Rexume only when its next turn starts, which is after someone prompted it. Nor does an omp conversation: the command omp reports to Rex is `omp --restore`, which goes on with the interrupted turn itself. An OpenCode conversation needs none either, since its turn goes on by itself.
 
 Rex's resume of Claude Code brings back less than Rexume's:
 
 - The conversation starts with the flags it was launched with, so a model, effort, or permission mode changed later comes back as it was at launch. Without such flags, Claude Code's own resume keeps neither the effort nor a Manual or bypass permission mode.
 - Rex saves the command line, not variables set for one launch, such as a provider chosen that way.
 
-To have Rexume reopen these conversations, [turn off Rex's rules](setup.md#server-and-terminal-settings) for them.
+To have Rexume reopen an agent's conversations, [turn off Rex's rule](setup.md#server-and-terminal-settings) for it.
 
 ## Check a restore
 

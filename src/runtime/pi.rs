@@ -23,12 +23,68 @@ pub fn inbox(state_dir: &Path, native_id: &str) -> PathBuf {
     inbox::dir(&state_dir.join("inbox"), native_id)
 }
 
+/// The flags Pi keeps in the resume command it reports to a terminal (`RESUME_FLAGS` in its
+/// `cli/args.js`), each with whether it takes a value: without them a reopened session would have
+/// other tools, resources, or instructions than the one that ran, possibly more access.
+const LAUNCH_FLAGS: &[(&str, bool)] = &[
+    ("--tools", true),
+    ("-t", true),
+    ("--exclude-tools", true),
+    ("-xt", true),
+    ("--no-tools", false),
+    ("-nt", false),
+    ("--no-builtin-tools", false),
+    ("-nbt", false),
+    ("--extension", true),
+    ("-e", true),
+    ("--no-extensions", false),
+    ("-ne", false),
+    ("--no-mcp", false),
+    ("--skill", true),
+    ("--no-skills", false),
+    ("-ns", false),
+    ("--prompt-template", true),
+    ("--no-prompt-templates", false),
+    ("-np", false),
+    ("--theme", true),
+    ("--no-themes", false),
+    ("--no-context-files", false),
+    ("-nc", false),
+    ("--system-prompt", true),
+    ("--append-system-prompt", true),
+    ("--approve", false),
+    ("-a", false),
+    ("--no-approve", false),
+    ("-na", false),
+    ("--models", true),
+];
+
+/// Pi's parser takes a flag's value from the next argument whatever it looks like, and reads
+/// nothing after `--` as a flag.
+pub fn launch_flags(args: &[&str]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut args = args.iter().take_while(|arg| **arg != "--");
+    while let Some(arg) = args.next() {
+        match LAUNCH_FLAGS.iter().find(|(flag, _)| flag == arg) {
+            Some((_, false)) => kept.push((*arg).to_owned()),
+            Some((_, true)) => {
+                if let Some(value) = args.next() {
+                    kept.extend([(*arg).to_owned(), (*value).to_owned()]);
+                }
+            }
+            None => {}
+        }
+    }
+    kept
+}
+
 pub fn resume_argv(c: &Conversation) -> Vec<String> {
     let mut argv = vec![
         "pi".to_owned(),
         "--session".to_owned(),
         c.transcript.clone().unwrap_or_else(|| c.native_id.clone()),
     ];
+    argv.extend(c.setting_strings("launch_flags").map(str::to_owned));
     if let (Some(provider), Some(model)) = (c.setting("provider"), c.setting("model")) {
         argv.extend([
             "--provider".to_owned(),

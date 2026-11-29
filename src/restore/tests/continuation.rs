@@ -175,27 +175,81 @@ fn a_continuation_waits_for_the_conversation_and_gives_up_on_a_new_prompt_or_the
     Ok(())
 }
 
+/// The cut-off conversation as `runtime`'s, found in pane `b` on `i2` with an empty record.
+fn opened_as(store: &Store, dir: &std::path::Path, runtime: Runtime) -> Result<()> {
+    let transcript = dir.join("session.jsonl");
+    std::fs::write(&transcript, "")?;
+    if let Some(records) = runtime.records(dir) {
+        std::fs::create_dir_all(&records)?;
+        std::fs::write(records.join("worker.jsonl"), "")?;
+    }
+    store.conn().execute(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+           VALUES (?1, 'worker', 1, 0)",
+        [runtime.as_str()],
+    )?;
+    store.conn().execute(
+        "UPDATE restore SET runtime = ?1,
+           plan = json_set(plan, '$.transcript', ?2, '$.record_length', 0)
+         WHERE block_lineage = 'b'",
+        [runtime.as_str(), &transcript.to_string_lossy()],
+    )?;
+    store.conn().execute(
+        "UPDATE occupant SET runtime = ?1, instance_id = 'i2', pid = 300, transport = NULL
+         WHERE block_lineage = 'b'",
+        [runtime.as_str()],
+    )?;
+    shown(store, None)
+}
+
 #[test]
-fn a_cut_off_turn_of_another_runtime_found_opened_gets_no_continuation() -> Result<()> {
+fn a_cut_off_turn_found_opened_continues_through_its_runtimes_inbox() -> Result<()> {
+    let runtime = Runtime::Pi;
     let dir = tempfile::tempdir()?;
     let (mut store, mut rex, _socket, _received) = cut_off(dir.path())?;
     let mut restorer = new_restorer();
     restorer.start(&mut rex, &mut store, "i2")?;
-    store.conn().execute_batch(
-        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
-           VALUES ('codex', 'worker', 1, 0);
-         UPDATE restore SET runtime = 'codex' WHERE block_lineage = 'b';
-         UPDATE occupant SET runtime = 'codex', instance_id = 'i2', pid = 300
-           WHERE block_lineage = 'b';",
-    )?;
-    shown(&store, None)?;
+    opened_as(&store, dir.path(), runtime)?;
     restorer.reconcile(&mut rex, &mut store, "i2");
-    let (start, continuation, note) = continuation_of(&store)?;
+    restorer.reconcile(&mut rex, &mut store, "i2");
+    let (start, continuation, _) = continuation_of(&store)?;
     assert_eq!(
         (start.as_str(), continuation.as_deref()),
-        ("continue", Some("skipped"))
+        ("continue", Some("sent")),
+        "{runtime}"
     );
-    assert!(note.is_some_and(|n| n.contains("it did not start")));
+    let inbox = runtime.inbox(dir.path(), "worker").unwrap();
+    let sent: Vec<String> = std::fs::read_dir(inbox)?
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1, "{runtime}: {sent:?}");
+    assert!(sent[0].contains("[rexume i2/b]"), "{runtime}: {sent:?}");
+    Ok(())
+}
+
+#[test]
+fn a_cut_off_turn_of_a_runtime_that_takes_no_prompt_when_opened_gets_no_continuation() -> Result<()>
+{
+    for (runtime, why) in [
+        (Runtime::Codex, "only once its next turn starts"),
+        (Runtime::Omp, "goes on with a cut-off turn itself"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut rex, _socket, _received) = cut_off(dir.path())?;
+        let mut restorer = new_restorer();
+        restorer.start(&mut rex, &mut store, "i2")?;
+        opened_as(&store, dir.path(), runtime)?;
+        restorer.reconcile(&mut rex, &mut store, "i2");
+        let (start, continuation, note) = continuation_of(&store)?;
+        assert_eq!(
+            (start.as_str(), continuation.as_deref()),
+            ("continue", Some("skipped")),
+            "{runtime}"
+        );
+        assert!(note.is_some_and(|n| n.contains(why)), "{runtime}");
+        let inbox = runtime.inbox(dir.path(), "worker");
+        assert!(inbox.is_none_or(|inbox| !inbox.exists()), "{runtime}");
+    }
     Ok(())
 }
 

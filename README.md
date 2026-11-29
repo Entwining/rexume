@@ -10,13 +10,13 @@ Rex's [Program Resume](https://www.superlogical.com/rex/docs/features/session-re
 
 | After a server restart | Program Resume | Rexume |
 | --- | --- | --- |
-| Reopen Claude Code in its pane | Yes, with Rex's hook | Yes |
+| Reopen agents that report to Rex | Yes | Yes |
 | Reopen agents that don't report to Rex | With your own rule | Yes |
 | Keep Claude Code's last model and effort | No | Yes |
-| Continue an interrupted Claude Code turn | No | Yes |
+| Continue an interrupted turn | No | Yes |
 | Return worker results to the orchestrator | Out of scope | Yes |
 
-If Program Resume reopens a conversation, Rexume leaves it in place and keeps tracking its worker tasks. In Claude Code, Rexume can still continue an interrupted turn. To have Rexume reopen Claude Code with its last settings, turn off its [resume rule](docs/setup.md#server-and-terminal-settings) in Rex.
+If Program Resume reopens a conversation, Rexume leaves it in place and keeps tracking its worker tasks. Rexume can still [continue an interrupted turn](docs/usage.md#rexs-program-resume) there. To have Rexume reopen Claude Code with its last settings, turn off its [resume rule](docs/setup.md#server-and-terminal-settings) in Rex.
 
 ## Conversations come back
 

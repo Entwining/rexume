@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::Result;
 use rusqlite::Connection;
 
@@ -10,6 +12,7 @@ use crate::restore::{Plan, Start};
 /// recorded from the last instance, with `previous_pid` as its process there.
 pub(super) fn reported_first(
     conn: &Connection,
+    state_dir: &Path,
     instance: &str,
     block: &str,
     seen: &LastSeen,
@@ -35,11 +38,12 @@ pub(super) fn reported_first(
     occupant.pid = previous;
     occupant.pid_name = None;
     let server_gone = server_gone(conn, &seen.instance_id)?;
-    let (start, reason, _) = continuation(conn, block, &occupant, seen, server_gone)?;
+    let (start, reason, _) = continuation(conn, state_dir, block, &occupant, seen, server_gone)?;
     candidate.plan.reason = format!("{opened}, and {reason}");
     if start == Start::Continue {
         candidate.start = start;
         candidate.plan.prompt = Some(prompt(conn, instance, block, &occupant)?);
+        candidate.plan.transcript = occupant.conversation.transcript.clone();
         // The record's length when the new process reported, so that the late check sees a prompt
         // typed into it before the plan.
         candidate.plan.record_length = Some(u64::try_from(occupant.start_position)?);

@@ -161,7 +161,7 @@ fn the_plugin_copies_the_shown_sessions_messages_once_each_in_order() -> Result<
         native_id: "ses_c".into(),
         ..Conversation::default()
     };
-    let killed_at = |pid| Runtime::OpenCode.killed_at(&state, &shown, pid);
+    let killed_at = |pid| Runtime::OpenCode.killed_at(&state, &shown, Some(pid));
     assert!(killed_at(run.pid)?.is_some());
     assert!(killed_at(run.pid + 1)?.is_none());
     assert!(!record(&state, "ses_b").exists(), "a session never shown");

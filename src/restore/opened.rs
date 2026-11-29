@@ -61,14 +61,9 @@ pub(super) fn opened(conn: &Connection, id: &str) -> Result<Option<Found>> {
         })
         .optional()?;
     Ok(here.map(|(start, runtime)| {
-        let (continuation, note) = match start.as_str() {
-            "continue" if runtime.continues_opened() => (Some("pending"), None),
-            "continue" => (
-                Some("skipped"),
-                Some(format!(
-                    "Rexume sends no continuation to a {runtime} conversation it did not start"
-                )),
-            ),
+        let (continuation, note) = match (start.as_str(), runtime.opened_without_prompt()) {
+            ("continue", None) => (Some("pending"), None),
+            ("continue", Some(why)) => (Some("skipped"), Some(why.to_owned())),
             _ => (None, None),
         };
         Found {

@@ -113,10 +113,16 @@ impl Runtime {
     }
 
     /// When a signal ended process `pid`, which ran the conversation, as when a system's shutdown or
-    /// logout ends every process before the Rex server stops. `None` when the records show no such
-    /// end, or do not tell one from the user's, as Claude Code's and Codex's do not. omp's record
-    /// names no process, so its last end stands for `pid`'s.
-    pub fn killed_at(self, state_dir: &Path, c: &Conversation, pid: i64) -> Result<Option<i64>> {
+    /// logout ends every process before the Rex server stops; without `pid`, when a signal last
+    /// ended any process that ran it. `None` when the records show no such end, or do not tell one
+    /// from the user's, as Claude Code's and Codex's do not. omp's record names no process, so its
+    /// last end stands for `pid`'s.
+    pub fn killed_at(
+        self,
+        state_dir: &Path,
+        c: &Conversation,
+        pid: Option<i64>,
+    ) -> Result<Option<i64>> {
         match self {
             Self::Pi => exit_of(&pi::exits(state_dir, &c.native_id), pid),
             Self::OpenCode => exit_of(&opencode::record(state_dir, &c.native_id), pid),
@@ -141,13 +147,19 @@ impl Runtime {
         self == Self::OpenCode
     }
 
-    /// Whether Rexume sends the continuation prompt through `send` to a conversation it did not
-    /// start, as one Rex's Program Resume starts. Claude Code's plugin submits a line on its
-    /// messaging socket from the moment a resumed session's start hooks run, which its report
-    /// follows. Rex resumes none of the others without a reporter of the user's own: Codex reports
-    /// only at its first turn, and Pi's and omp's inboxes are untried after Rex's resume.
-    pub fn continues_opened(self) -> bool {
-        self == Self::Claude
+    /// Why a conversation Rexume did not start, as Rex's Program Resume starts one, gets no
+    /// continuation prompt through `send`; `None` for a runtime that takes one. Codex runs a
+    /// resumed conversation's session-start hook only when its next turn starts, so its report
+    /// follows a prompt. The command omp reports to a terminal is `omp --restore`, which goes on
+    /// with the turn its last process left unfinished.
+    pub fn opened_without_prompt(self) -> Option<&'static str> {
+        match self {
+            Self::Codex => {
+                Some("codex reports a conversation it resumed only once its next turn starts")
+            }
+            Self::Omp => Some("omp goes on with a cut-off turn itself when a terminal resumes it"),
+            Self::Claude | Self::Pi | Self::OpenCode => None,
+        }
     }
 
     fn parser(self) -> Parser {
@@ -312,11 +324,13 @@ impl Parser {
     }
 }
 
-/// When a signal ended process `pid`, by the lines the Pi extension or the OpenCode plugin wrote.
-/// Another process may have the same session open, so only the end of the one the pane ran counts.
-fn exit_of(exits: &Path, pid: i64) -> Result<Option<i64>> {
+/// When a signal ended process `pid`, or without it the last process a signal ended, by the lines
+/// the Pi extension or the OpenCode plugin wrote. Another process may have the same session open,
+/// so a caller that knows the process the pane ran names it.
+fn exit_of(exits: &Path, pid: Option<i64>) -> Result<Option<i64>> {
     lines::last_record(exits, "\"pid\"", |exit| {
-        (exit.get("pid").and_then(Value::as_i64) == Some(pid))
+        let ended = exit.get("pid").and_then(Value::as_i64)?;
+        pid.is_none_or(|pid| pid == ended)
             .then(|| exit.get("at").and_then(Value::as_i64))
             .flatten()
     })

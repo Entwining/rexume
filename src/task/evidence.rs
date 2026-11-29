@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::runtime::{Taken, Tracker, Turn};
+use crate::runtime::{Runtime, Taken, Tracker, Turn};
 
 const RESULT_LIMIT: u64 = 1 << 20;
 
@@ -90,6 +90,21 @@ pub fn is_run(conn: &Connection, lineage: &str, instance: &str, pid: i64) -> Res
            AND (worker_pid IS NULL OR worker_pid = ?2)
            AND (worker_instance_id IS NULL OR worker_instance_id = ?3))",
         params![lineage, pid, instance],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the conversation in the pane is the worker of a task its owner has not released.
+pub fn is_worker(
+    conn: &Connection,
+    lineage: &str,
+    runtime: Runtime,
+    native_id: &str,
+) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task WHERE worker_lineage = ?1 AND worker_runtime = ?2
+           AND worker_native_id = ?3 AND released_at IS NULL)",
+        params![lineage, runtime.as_str(), native_id],
         |row| row.get(0),
     )?)
 }

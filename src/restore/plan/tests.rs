@@ -1,5 +1,7 @@
 use std::path::Path;
 
+mod signal;
+
 use super::*;
 use crate::task::tests::turn_record;
 

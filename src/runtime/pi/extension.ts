@@ -57,6 +57,8 @@ export default function (pi: ExtensionAPI) {
         // `undefined` leaves the measurement, and its error, to the report.
         session_file_size: recordLength(file),
         mode: ctx.mode,
+        // Pi replaces its process title, which on macOS leaves the kernel none of these.
+        argv: process.argv.slice(2),
         provider: ctx.model?.provider,
         model: ctx.model?.id,
         thinking: ctx.thinkingLevel,
