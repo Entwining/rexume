@@ -2,8 +2,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
-use rusqlite::{OptionalExtension, Transaction, params};
+use anyhow::{Context, Result, anyhow};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Map;
 
 use crate::report::{self, Process, Report, Role};
@@ -113,7 +113,7 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
         params![now_ms(), started.as_str(), pid, id],
     )?;
     if claimed == 0 {
-        bail!("this pane's restore has run already; nothing more to start");
+        return Err(refusal(&tx, id, &plan, started)?);
     }
     bind_live(&tx, &instance, block, &lineage)?;
     if started.runs_conversation() {
@@ -129,6 +129,38 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
     }
     tx.commit()?;
     Ok((started, plan))
+}
+
+/// A claim does not show that the conversation's command ran, and Rexume cannot tell one that
+/// failed from a conversation quit before it reported, as Codex's is before its first turn: the
+/// gate never starts it again, and gives the command without the prompt, which may have reached
+/// the conversation already.
+fn refusal(conn: &Connection, id: &str, plan: &Plan, started: Start) -> Result<anyhow::Error> {
+    let state: String = conn.query_row(
+        "SELECT state FROM restore WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if state != "claimed" {
+        return Ok(anyhow!("restore {id} is {state}; its gate starts nothing"));
+    }
+    if started == Start::Shell {
+        return Ok(anyhow!(
+            "restore {id} was claimed already, and its conversation reported from another pane; \
+             look there before starting it again"
+        ));
+    }
+    let mut message = format!(
+        "restore {id} was claimed already, and a restore starts its conversation only once; \
+         unless the conversation runs in another pane, reopen it yourself with:\n  {}",
+        command_line(plan, None)?
+    );
+    if started == Start::Continue {
+        message += "\nthe conversation's record shows nothing after the turn the server's end cut \
+                    off; once it reopens, ask it to continue if that turn did not go on, or for a task's \
+                    worker, tell its owner";
+    }
+    Ok(anyhow!(message))
 }
 
 /// Recorded at the claim: Codex runs a resumed conversation's session-start hook only when its

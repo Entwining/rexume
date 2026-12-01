@@ -61,13 +61,6 @@ fn a_claim_continues_a_turn_still_open_once() -> Result<()> {
         started(&store)?,
         ("claimed".into(), Some("continue".into()))
     );
-    let pid: Option<i64> =
-        store
-            .conn()
-            .query_row("SELECT pid FROM restore WHERE id = 'r'", [], |row| {
-                row.get(0)
-            })?;
-    assert_eq!(pid, Some(42));
     let fg: Option<i64> =
         store
             .conn()
@@ -75,15 +68,39 @@ fn a_claim_continues_a_turn_still_open_once() -> Result<()> {
                 row.get(0)
             })?;
     assert_eq!(fg, Some(7));
-    let again = claim(&mut store, "r", "b", 43);
-    assert!(again.unwrap_err().to_string().contains("has run already"));
+    let again = claim(&mut store, "r", "b", 43).unwrap_err().to_string();
+    assert!(
+        again.contains("with:\n  claude --resume c\nthe conversation's record"),
+        "{again}"
+    );
+    std::fs::write(&transcript, format!("{PROMPT}\n{ANSWER}\n"))?;
+    let again = claim(&mut store, "r", "b", 43).unwrap_err().to_string();
+    assert!(again.ends_with("with:\n  claude --resume c"), "{again}");
+    store.conn().execute(
+        "INSERT INTO occupant (block_lineage, runtime, native_id, pid, reported_at)
+           VALUES ('other', 'claude', 'c', 1, 300)",
+        [],
+    )?;
+    let again = claim(&mut store, "r", "b", 43).unwrap_err().to_string();
+    assert!(
+        again.ends_with("look there before starting it again") && !again.contains("with:"),
+        "{again}"
+    );
+    let pid: Option<i64> =
+        store
+            .conn()
+            .query_row("SELECT pid FROM restore WHERE id = 'r'", [], |row| {
+                row.get(0)
+            })?;
+    assert_eq!(pid, Some(42));
 
     let other = tempfile::tempdir()?;
     let mut store = typed(other.path(), &transcript)?;
     store
         .conn()
         .execute("UPDATE restore SET state = 'planned', typed_at = NULL", [])?;
-    assert!(claim(&mut store, "r", "b", 42).is_err());
+    let refused = claim(&mut store, "r", "b", 42).unwrap_err().to_string();
+    assert_eq!(refused, "restore r is planned; its gate starts nothing");
     assert_eq!(started(&store)?, ("planned".into(), None));
     Ok(())
 }
@@ -129,6 +146,11 @@ fn a_conversation_reported_elsewhere_since_the_plan_starts_nothing() -> Result<(
     let (start, _) = claim(&mut store, "r", "b", 42)?;
     assert_eq!(start, Start::Shell);
     assert_eq!(started(&store)?, ("claimed".into(), Some("shell".into())));
+    let again = claim(&mut store, "r", "b", 43).unwrap_err().to_string();
+    assert!(
+        again.ends_with("look there before starting it again"),
+        "{again}"
+    );
     let occupants: i64 = store.conn().query_row(
         "SELECT COUNT(*) FROM occupant WHERE block_lineage = 'b'",
         [],

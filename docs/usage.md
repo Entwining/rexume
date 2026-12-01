@@ -14,6 +14,8 @@ The shell stays in every other pane. That includes a pane whose conversation you
 
 Rexume types a short `rexume gate` line into the shell to reopen a conversation. The command runs through your alias or shell function for the agent's command, as it would when you start it yourself. The line starts with a space. A shell history that ignores such lines keeps it out.
 
+The line starts the conversation once. When the agent's command fails there, as when it no longer finds the program it named, fix the cause and run the line again: it prints the command that reopens the conversation. Run it in a shell started after the fix, such as in a new pane. The command leaves out the prompt that would have continued a cut-off turn, so ask the conversation to go on if you want it to, or for a task's worker, tell its owner. When the conversation has reported from another pane since the restore was planned, the line prints no command and points there instead. `rexume status` does not list such a restore, because its gate claimed it.
+
 Rexume types nothing into a pane where it sees that you started typing or another program runs. It stops waiting after 30 seconds and leaves the pane to you. The [shell input checks have limits](#shell-input), including a race with your typing.
 
 Rex does not bring back a pane's earlier output yet. A restored pane starts with an empty screen.
@@ -45,7 +47,7 @@ To have Rexume reopen an agent's conversations, [turn off Rex's rule](setup.md#s
 rexume status
 ```
 
-This lists restored panes whose conversation Rexume tried to reopen but has not reopened, and those where Rex resumed it and the continuation prompt for a turn the server's end cut off has not been sent. Successful restores appear in the [daemon's log](setup.md#check-the-installation).
+This lists restored panes where Rexume set out to reopen a conversation and no gate has claimed the restore, and those where Rex resumed it and the continuation prompt for a turn the server's end cut off has not been sent. Successful restores appear in the [daemon's log](setup.md#check-the-installation).
 
 It also lists notices whose delivery is unconfirmed and that are still needed. These include notices sent or that failed to send. A finished round needs its notice until the orchestrator acknowledges it. A blocked episode needs its notice until the episode ends. Unread turns need their notice until a round starts or the task is released.
 
