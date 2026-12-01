@@ -109,7 +109,7 @@ Agents started before `install` are recorded from their next session start. Seei
 
 ## Upgrade
 
-Upgrade the program with `brew upgrade` or by installing over it. The daemon notices that its executable was replaced, and its job starts the new one.
+Upgrade the program with `brew upgrade` or by installing over it. The daemon notices that its executable was replaced, and its job starts the new one. The job's plist or unit itself changes only when you run `rexume install` again.
 
 The new daemon replaces the Pi and omp extensions and the OpenCode plugin `install` wrote when their content differs. It never creates a missing one, so a removed one stays removed. It adds any Claude Code turn hooks the new version needs beside the `SessionStart` hook `install` wrote. Without that `SessionStart` hook, it creates no Claude Code hook. Removing it with a turn hook therefore keeps the turn hook removed too.
 

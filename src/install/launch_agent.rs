@@ -125,7 +125,7 @@ pub(super) fn plist(install: &Install, log: &Path) -> plist::Value {
                     .collect(),
             ),
         ),
-        ("ProcessType", "Background".to_owned().into()),
+        // No `ProcessType`: Background limits would slow the restores users wait on at login.
         (
             "KeepAlive",
             dict(vec![("PathState", dict(vec![(exe.as_str(), true.into())]))]),

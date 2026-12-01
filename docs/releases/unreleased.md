@@ -1,0 +1,1 @@
+On macOS, Rexume's LaunchAgent now uses launchd's default process type instead of `Background`, to shorten the wait for conversations to reopen after login. The upgrade does not rewrite the plist: run `rexume install` again with the options and environment you installed with.
