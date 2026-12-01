@@ -94,6 +94,8 @@ Once you have handled every round and are done with the worker, `rexume task rel
 
 To wait in the orchestrator's own turn, run `rexume task wait ID`. Its JSON identifies the round it waited on and includes the result when its state is `completed`. Exit status 0 also covers a round that ended without a result. When the worker stops on a question or permission dialog, Rexume sends one notice for that stop or returns it to the waiter with exit status 3. A blocked notice needs no acknowledgement.
 
+Rexume [sends no notice for time passing](design.md#limits). A worker that stays `working` in a command that never returns leaves its round `running`, like one doing long work, and the orchestrator hears nothing while that lasts. An orchestrator that must not wait indefinitely runs `rexume task wait ID --timeout SECONDS` and reads the worker's pane when [the timeout passes first](cli.md#task).
+
 Until the task is released, Rexume keeps watching the worker after its result is acknowledged. A dialog it stops on later gets the same notice. A turn it finishes on its own gets a notice that the turn is unread, which `rexume task next ID` takes. Such a dialog or turn may come from you working in the worker's pane, so the notice asks the orchestrator to read the pane first.
 
 ### More work for the same worker
