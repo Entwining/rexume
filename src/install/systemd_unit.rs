@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use super::definition::{DEFINITION_VAR, definition_id, runs};
 use super::{Install, Outcome, remove_file, run_manager, write};
 
 pub(super) const KEY: &str = "systemd_unit";
@@ -20,7 +21,7 @@ fn unit_path(home: &Path) -> PathBuf {
 
 pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
     let path = unit_path(home);
-    let wanted = unit(install);
+    let (wanted, id) = unit(install);
     let current = match std::fs::read(&path) {
         Ok(current) => Some(current),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -31,7 +32,7 @@ pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
         "failed to reach the systemd user manager, which runs the daemon; without one, run \
          `rexume daemon` from another service manager",
     )?;
-    if !changed && !state.stale && state.active && state.enabled {
+    if !changed && !state.stale && state.active && state.enabled && runs(state.pid, &id) {
         return Ok("unchanged");
     }
     // Stopping the old service before writing means that whichever step fails, the unit still
@@ -58,6 +59,41 @@ pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
     })
 }
 
+pub(super) fn refresh(command: Install, argv: &[String], home: &Path) -> Result<&'static str> {
+    let path = unit_path(home);
+    let current = match std::fs::read_to_string(&path) {
+        Ok(current) => current,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok("absent"),
+        Err(e) => return Err(e).with_context(|| format!("failed to read `{}`", path.display())),
+    };
+    let exec_start = exec_start(argv);
+    if !current
+        .lines()
+        .any(|line| line.strip_prefix("ExecStart=") == Some(exec_start.as_str()))
+    {
+        return Ok("kept");
+    }
+    let env: Option<Vec<(String, String)>> = current
+        .lines()
+        .filter_map(|line| line.strip_prefix("Environment="))
+        .map(|word| {
+            let pair = unquote(word)?;
+            let (k, v) = pair.split_once('=')?;
+            Some((k.to_owned(), v.to_owned()))
+        })
+        .collect();
+    let Some(install) = env.and_then(|env| command.with_environment(env)) else {
+        return Ok("kept");
+    };
+    let (wanted, _) = unit(&install);
+    if wanted == current {
+        return Ok("unchanged");
+    }
+    write(&path, wanted.as_bytes())?;
+    systemctl(&["daemon-reload"])?;
+    Ok("updated")
+}
+
 pub(super) fn unload(home: &Path) -> Result<()> {
     let state = match state() {
         Ok(state) => state,
@@ -82,21 +118,7 @@ pub(super) fn remove(home: &Path) -> Result<Outcome> {
     Ok(outcome)
 }
 
-pub(super) fn unit(install: &Install) -> String {
-    let args = [
-        install.exe.to_string_lossy().into_owned(),
-        "daemon".to_owned(),
-        "--rex".to_owned(),
-        install.rex.to_string_lossy().into_owned(),
-        "--server".to_owned(),
-        install.server.clone(),
-    ];
-    // systemd substitutes variables in a command's arguments but not in its executable path.
-    let command: Vec<String> = args
-        .iter()
-        .enumerate()
-        .map(|(i, arg)| quote(arg, i > 0))
-        .collect();
+pub(super) fn unit(install: &Install) -> (String, String) {
     let environment: Vec<String> = std::iter::once(("PATH", install.path.as_str()))
         .chain(install.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .map(|(k, v)| format!("Environment={}", quote(&format!("{k}={v}"), false)))
@@ -105,8 +127,9 @@ pub(super) fn unit(install: &Install) -> String {
     // executable. With 2 seconds between starts, six never fall within the default window of 10
     // seconds, so the window is 30 seconds, and the retries end at the sixth start within it, as
     // once the executable is gone.
-    format!(
-        "[Unit]
+    let render = |environment: &[String]| {
+        format!(
+            "[Unit]
 Description=rexume, which reopens agent conversations in restored Rex panes
 StartLimitIntervalSec=30
 StartLimitBurst=5
@@ -120,9 +143,26 @@ RestartSec=2
 [Install]
 WantedBy=default.target
 ",
-        command.join(" "),
-        environment.join("\n"),
-    )
+            exec_start(&install.arguments()),
+            environment.join("\n"),
+        )
+    };
+    let id = definition_id(render(&environment).as_bytes());
+    let line = format!(
+        "Environment={}",
+        quote(&format!("{DEFINITION_VAR}={id}"), false)
+    );
+    (render(&[environment, vec![line]].concat()), id)
+}
+
+/// systemd substitutes variables in a command's arguments but not in its executable path.
+fn exec_start(args: &[String]) -> String {
+    let command: Vec<String> = args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| quote(arg, i > 0))
+        .collect();
+    command.join(" ")
 }
 
 /// systemd expands `%` specifiers in every setting and, where `variables` says so, `$` variables,
@@ -145,6 +185,30 @@ fn quote(word: &str, variables: bool) -> String {
     quoted
 }
 
+/// Reads back a word `quote` wrote without `variables`.
+pub(super) fn unquote(word: &str) -> Option<String> {
+    let mut chars = word.strip_prefix('"')?.strip_suffix('"')?.chars();
+    let mut unquoted = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' => unquoted.push('\n'),
+                c @ ('"' | '\\') => unquoted.push(c),
+                _ => return None,
+            },
+            '%' => {
+                if chars.next()? != '%' {
+                    return None;
+                }
+                unquoted.push('%');
+            }
+            '"' => return None,
+            _ => unquoted.push(c),
+        }
+    }
+    Some(unquoted)
+}
+
 struct State {
     loaded: bool,
     /// Started and not between restarts.
@@ -154,12 +218,13 @@ struct State {
     failed: bool,
     enabled: bool,
     stale: bool,
+    pid: Option<i64>,
 }
 
 fn state() -> Result<State> {
     let output = systemctl(&[
         "show",
-        "--property=LoadState,ActiveState,UnitFileState,NeedDaemonReload",
+        "--property=LoadState,ActiveState,UnitFileState,NeedDaemonReload,MainPID",
         NAME,
     ])?;
     let value = |key: &str| {
@@ -176,6 +241,7 @@ fn state() -> Result<State> {
         failed: active == "failed",
         enabled: value("UnitFileState") == "enabled",
         stale: value("NeedDaemonReload") == "yes",
+        pid: value("MainPID").parse().ok().filter(|pid| *pid != 0),
     })
 }
 

@@ -1,4 +1,5 @@
 mod claude_plugin;
+mod definition;
 mod dirs;
 mod extension;
 mod file;
@@ -19,21 +20,33 @@ use serde_json::{Value, json};
 use systemd_unit as job;
 
 pub use claude_plugin::refresh as refresh_claude_plugin;
+pub use definition::Install;
 pub use dirs::Dirs;
 pub use extension::refresh_extensions;
 use extension::{OMP_EXTENSION, OPENCODE_PLUGIN, PI_EXTENSION};
 use file::{read_json, refresh_file, remove_file, remove_file_and_dir, write, write_json};
 pub use skill::refresh_skills;
 
-pub struct Install {
-    pub exe: PathBuf,
-    pub rex: PathBuf,
-    pub server: String,
-    /// Install's own `PATH`, so that the daemon starts the same `codex` the user does.
-    pub path: String,
-    /// The runtimes' variables install read, so that the daemon resolves their directories as
-    /// install did and refreshes the files install wrote there.
-    pub env: Vec<(String, String)>,
+/// Rewrites the job's definition in this version's template when it runs `argv`, the command this
+/// daemon was started with, keeping the environment install gave it: the daemon's own environment
+/// can hold variables the job never set, and install alone decides `PATH` and the runtimes'
+/// directories. The running job keeps its definition until it is next loaded, which `install` does
+/// at once.
+pub fn refresh_job(
+    home: &Path,
+    argv: &[String],
+    exe: &Path,
+    rex: &Path,
+    server: &str,
+) -> Result<&'static str> {
+    let command = Install {
+        exe: exe.to_owned(),
+        rex: rex.to_owned(),
+        server: server.to_owned(),
+        path: String::new(),
+        env: Vec::new(),
+    };
+    job::refresh(command, argv, home)
 }
 
 /// Each runtime's hook settings, or why install leaves the runtime alone.

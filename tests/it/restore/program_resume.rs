@@ -4,8 +4,9 @@ use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use super::{WAIT, restart, restores};
-use crate::common::claude::{self, readable_perl};
-use crate::common::{Daemon, REXUME, Server, db, query, shell_block, shell_pids, wait_until};
+use crate::common::{
+    Daemon, REXUME, Server, claude, db, query, readable, shell_block, shell_pids, wait_until,
+};
 
 /// Reports its own command line to Rex with OSC 7577, as Rex's Claude Code hook does for Claude
 /// Code, then itself to Rexume with a messaging socket, as Claude Code does, and keeps what
@@ -95,7 +96,7 @@ fn launch(dir: &Path) -> Launched {
     }
     let transcript = dir.join("story.jsonl");
     std::fs::write(&transcript, "").unwrap();
-    let perl = readable_perl(&dir);
+    let perl = readable(&dir, "/usr/bin/perl");
     let hook = json!({ "hook_event_name": "SessionStart", "session_id": ID,
         "transcript_path": transcript });
     let agent = dir.join("agent");

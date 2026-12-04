@@ -81,7 +81,7 @@ pub fn run(options: &Options) -> Result<()> {
             });
         }
     }
-    refresh_integrations(&options.dirs);
+    refresh_integrations(options);
     let mut store = Store::open(&options.state_dir)?;
     {
         let tx = store.write()?;
@@ -136,7 +136,8 @@ pub fn run(options: &Options) -> Result<()> {
 
 /// A daemon starts after every upgrade, so this is where an upgrade's integration files reach
 /// each runtime. A runtime missing one is no reason to stop restoring the others.
-fn refresh_integrations(dirs: &install::Dirs) {
+fn refresh_integrations(options: &Options) {
+    let dirs = &options.dirs;
     for (extension, refreshed) in install::refresh_extensions(dirs) {
         match refreshed {
             Ok("updated") => log::info!("updated the {extension}"),
@@ -163,6 +164,18 @@ fn refresh_integrations(dirs: &install::Dirs) {
         Ok("created") => log::info!("added the Claude Code turn hooks"),
         Ok(_) => {}
         Err(e) => log::warn!("failed to add the Claude Code turn hooks: {e:#}"),
+    }
+    let cli = &options.cli;
+    let argv: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    match install::refresh_job(&dirs.home, &argv, &options.exe, &cli.bin, &cli.endpoint) {
+        Ok("updated") => log::info!(
+            "updated the job's definition, which applies when the job is next loaded, or at once \
+             through `rexume install`"
+        ),
+        Ok(_) => {}
+        Err(e) => log::warn!("failed to refresh the job's definition: {e:#}"),
     }
 }
 

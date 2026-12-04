@@ -109,7 +109,7 @@ Agents started before `install` are recorded from their next session start. Seei
 
 ## Upgrade
 
-Upgrade the program with `brew upgrade` or by installing over it. The daemon notices that its executable was replaced, and its job starts the new one. The job's plist or unit itself changes only when you run `rexume install` again.
+Upgrade the program with `brew upgrade` or by installing over it. The daemon notices that its executable was replaced, and its job starts the new one. The new daemon also rewrites the job's plist or unit when this version writes it differently, keeping the `--rex`, `--server`, `PATH`, and directory variables install wrote there. The running job keeps the definition it was loaded from: launchd loads the new plist at your next login, and systemd starts the service from the new unit the next time it starts, as after the next upgrade. Run `rexume install` to apply it at once. A daemon that runs a command other than the job's, such as a development build, leaves the job as it is.
 
 The new daemon replaces the Pi and omp extensions and the OpenCode plugin `install` wrote when their content differs. It never creates a missing one, so a removed one stays removed. It adds any Claude Code turn hooks the new version needs beside the `SessionStart` hook `install` wrote. Without that `SessionStart` hook, it creates no Claude Code hook. Removing it with a turn hook therefore keeps the turn hook removed too.
 

@@ -4,11 +4,12 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-use crate::common::REXUME;
+use crate::common::{REXUME, readable};
 
 const SERVER: &str = "unix:///tmp/rex.sock";
 const OTHER_SERVER: &str = "unix:///tmp/other-rex.sock";
 
+mod job;
 mod manager;
 mod plugin;
 
@@ -44,12 +45,14 @@ impl Home {
         for (path, script) in [
             (
                 dir.path().join("job"),
-                r#"#!/bin/sh
+                format!(
+                    r#"#!{}
 trap 'kill $sleeper; sleep 0.3; rm "$1"; exit 0' TERM
 echo $$ > "$1"
 while :; do sleep 60 & sleeper=$!; wait $sleeper; done
-"#
-                .to_owned(),
+"#,
+                    readable(dir.path(), manager::SHELL).display()
+                ),
             ),
             (
                 home.join("bin").join(manager::TOOL),

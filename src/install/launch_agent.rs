@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use super::definition::{DEFINITION_VAR, definition_id, runs};
 use super::{Install, Outcome, remove_file, run_manager, write};
 use crate::event::Queue;
 
@@ -25,7 +26,7 @@ pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
     let logs = home.join("Library/Logs");
     std::fs::create_dir_all(&logs)
         .with_context(|| format!("failed to create `{}`", logs.display()))?;
-    let wanted = plist(install, &logs.join("rexume.log"));
+    let (wanted, id) = plist(install, &log_path(home))?;
     let current = match plist::Value::from_file(&path) {
         Ok(current) => Some(current),
         Err(e) if e.as_io().is_some_and(|io| io.kind() == ErrorKind::NotFound) => None,
@@ -33,12 +34,9 @@ pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
             return Err(e).with_context(|| format!("failed to parse `{}`", path.display()));
         }
     };
-    let mut bytes = Vec::new();
-    wanted.to_writer_xml(&mut bytes)?;
-    bytes.push(b'\n');
     let changed = current.as_ref() != Some(&wanted);
     let job = loaded()?;
-    if !changed && job.is_some() {
+    if !changed && job.as_ref().is_some_and(|job| runs(job.pid, &id)) {
         return Ok("unchanged");
     }
     // Stopping the old job before writing means that whichever step fails, the plist still
@@ -47,7 +45,7 @@ pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
         stop(&job)?;
     }
     if changed {
-        write(&path, &bytes)?;
+        write(&path, &xml(&wanted)?)?;
     }
     launchctl(&["bootstrap", &domain(), &path.to_string_lossy()])?;
     Ok(if current.is_none() {
@@ -55,6 +53,43 @@ pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
     } else {
         "updated"
     })
+}
+
+pub(super) fn refresh(command: Install, argv: &[String], home: &Path) -> Result<&'static str> {
+    let path = plist_path(home);
+    let current = match plist::Value::from_file(&path) {
+        Ok(current) => current,
+        Err(e) if e.as_io().is_some_and(|io| io.kind() == ErrorKind::NotFound) => {
+            return Ok("absent");
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("failed to parse `{}`", path.display()));
+        }
+    };
+    let dict = current.as_dictionary();
+    let arguments: Option<Vec<&str>> = dict
+        .and_then(|d| d.get("ProgramArguments"))
+        .and_then(plist::Value::as_array)
+        .and_then(|args| args.iter().map(plist::Value::as_string).collect());
+    if arguments.is_none_or(|args| args != argv) {
+        return Ok("kept");
+    }
+    let env: Option<Vec<(String, String)>> = dict
+        .and_then(|d| d.get("EnvironmentVariables"))
+        .and_then(plist::Value::as_dictionary)
+        .and_then(|env| {
+            env.iter()
+                .map(|(k, v)| Some((k.clone(), v.as_string()?.to_owned())))
+                .collect()
+        });
+    let Some(install) = env.and_then(|env| command.with_environment(env)) else {
+        return Ok("kept");
+    };
+    let (wanted, _) = plist(&install, &log_path(home))?;
+    if wanted == current {
+        return Ok("unchanged");
+    }
+    write(&path, &xml(&wanted)?)
 }
 
 pub(super) fn unload(_home: &Path) -> Result<()> {
@@ -91,40 +126,24 @@ fn stop(job: &Loaded) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn plist(install: &Install, log: &Path) -> plist::Value {
-    let args = vec![
-        install.exe.to_string_lossy().into_owned(),
-        "daemon".to_owned(),
-        "--rex".to_owned(),
-        install.rex.to_string_lossy().into_owned(),
-        "--server".to_owned(),
-        install.server.clone(),
-    ];
+pub(super) fn plist(install: &Install, log: &Path) -> Result<(plist::Value, String)> {
     let log = log.to_string_lossy().into_owned();
     let exe = install.exe.to_string_lossy().into_owned();
     let dict =
         |pairs: Vec<(&str, plist::Value)>| plist::Value::Dictionary(pairs.into_iter().collect());
+    let env = std::iter::once(("PATH", &install.path))
+        .chain(install.env.iter().map(|(k, v)| (k.as_str(), v)))
+        .map(|(k, v)| (k, v.clone().into()))
+        .collect();
     // The job runs only while the executable exists, so removing rexume without uninstall stops
     // it instead of leaving launchd to restart a missing program.
-    dict(vec![
+    let mut value = dict(vec![
         ("Label", NAME.to_owned().into()),
         (
             "ProgramArguments",
-            plist::Value::Array(args.into_iter().map(plist::Value::from).collect()),
+            plist::Value::Array(install.arguments().map(plist::Value::from).into()),
         ),
-        (
-            "EnvironmentVariables",
-            dict(
-                std::iter::once(("PATH", install.path.clone().into()))
-                    .chain(
-                        install
-                            .env
-                            .iter()
-                            .map(|(k, v)| (k.as_str(), v.clone().into())),
-                    )
-                    .collect(),
-            ),
-        ),
+        ("EnvironmentVariables", dict(env)),
         // No `ProcessType`: Background limits would slow the restores users wait on at login.
         (
             "KeepAlive",
@@ -133,7 +152,27 @@ pub(super) fn plist(install: &Install, log: &Path) -> plist::Value {
         ("ThrottleInterval", 2.into()),
         ("StandardOutPath", log.clone().into()),
         ("StandardErrorPath", log.into()),
-    ])
+    ]);
+    let id = definition_id(&xml(&value)?);
+    if let Some(env) = value
+        .as_dictionary_mut()
+        .and_then(|d| d.get_mut("EnvironmentVariables"))
+        .and_then(plist::Value::as_dictionary_mut)
+    {
+        env.insert(DEFINITION_VAR.to_owned(), id.clone().into());
+    }
+    Ok((value, id))
+}
+
+fn xml(value: &plist::Value) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    value.to_writer_xml(&mut bytes)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn log_path(home: &Path) -> PathBuf {
+    home.join("Library/Logs/rexume.log")
 }
 
 fn domain() -> String {

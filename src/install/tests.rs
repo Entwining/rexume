@@ -101,7 +101,7 @@ fn the_plist_round_trips_through_its_parsed_form() -> Result<()> {
         path: "/usr/bin:/bin".into(),
         env: vec![("PI_CODING_AGENT_DIR".into(), "/u/.config/pi/agent".into())],
     };
-    let wanted = launch_agent::plist(&install, Path::new("/tmp/rexume & co.log"));
+    let (wanted, _) = launch_agent::plist(&install, Path::new("/tmp/rexume & co.log"))?;
     let env = wanted
         .as_dictionary()
         .and_then(|d| d.get("EnvironmentVariables"))
@@ -127,9 +127,9 @@ fn the_unit_quotes_what_systemd_would_expand() {
         rex: r#"/opt/"rex"\bin/rex"#.into(),
         server: "unix:///tmp/a%20b/$HOME.sock".into(),
         path: "/opt/100%/bin:$PATH".into(),
-        env: Vec::new(),
+        env: vec![("PI_CODING_AGENT_DIR".into(), r#"/u/"pi"\agent"#.into())],
     };
-    let unit = systemd_unit::unit(&install);
+    let (unit, _) = systemd_unit::unit(&install);
     let line = |key: &str| {
         unit.lines()
             .find_map(|line| line.strip_prefix(key))
@@ -140,6 +140,18 @@ fn the_unit_quotes_what_systemd_would_expand() {
         r#""/opt/my $apps/rexume" "daemon" "--rex" "/opt/\"rex\"\\bin/rex" "--server" "unix:///tmp/a%%20b/$$HOME.sock""#
     );
     assert_eq!(line("Environment="), r#""PATH=/opt/100%%/bin:$PATH""#);
+    let env: Vec<String> = unit
+        .lines()
+        .filter_map(|line| systemd_unit::unquote(line.strip_prefix("Environment=")?))
+        .collect();
+    assert_eq!(
+        env[..2],
+        [
+            "PATH=/opt/100%/bin:$PATH",
+            r#"PI_CODING_AGENT_DIR=/u/"pi"\agent"#
+        ],
+        "the daemon reads back the values install wrote"
+    );
 }
 
 struct FakeClaude {

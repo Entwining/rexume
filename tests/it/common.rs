@@ -242,3 +242,27 @@ pub fn shell_block(label: &str, cwd: &Path) -> Value {
     json!({ "block": { "flavor": "com.superlogical.terminal.shell", "label": label,
                        "options": { "cwd": cwd } } })
 }
+
+/// macOS withholds a process's start environment, which Rexume reads, for its own binaries such as
+/// `/usr/bin/perl`, but not for a copy signed by anyone else, as Claude Code is.
+#[cfg(target_os = "macos")]
+pub fn readable(dir: &Path, program: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    // Only the bytes: `codesign` intermittently failed with `Attribute not found` on a copy that
+    // `fs::copy` made with the original's extended attributes.
+    let copy = dir.join(Path::new(program).file_name().unwrap());
+    std::fs::write(&copy, std::fs::read(program).unwrap()).unwrap();
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let signed = Command::new("codesign")
+        .args(["--sign", "-", "--force"])
+        .arg(&copy)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    copy
+}
+
+#[cfg(target_os = "linux")]
+pub fn readable(_: &Path, program: &str) -> PathBuf {
+    PathBuf::from(program)
+}

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::common::claude::readable_perl;
+use crate::common::readable;
 use crate::common::{Daemon, REXUME, SHELL, Server, claude, db, query, rex_bin, wait_until};
 use crate::restore::{WAIT, agents, restart, restores};
 
@@ -51,7 +51,7 @@ fn wrapped_agent(dir: &Path, state: &Path) -> (PathBuf, PathBuf) {
         &wrapper,
         WRAPPER
             .replace("DEFAULT", &dir.join("default").to_string_lossy())
-            .replace("PERL", &readable_perl(dir).to_string_lossy())
+            .replace("PERL", &readable(dir, "/usr/bin/perl").to_string_lossy())
             .replace("AGENT", &native.join("claude").to_string_lossy()),
     )
     .unwrap();

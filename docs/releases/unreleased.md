@@ -1,0 +1,3 @@
+After an upgrade, the daemon now rewrites the LaunchAgent plist or systemd unit when the new version writes it differently, keeping the `--rex`, `--server`, `PATH`, and directory variables install wrote and dropping the ignored `--theme-*` arguments of installs before 0.1.12, so a change to the job no longer waits for `rexume install`. The running job takes the new definition at its next load, such as the next login on macOS, or at once when you run `rexume install`, which now also reloads a job whose daemon was started from an older definition.
+
+An installation still on the `Background` process type that 0.1.33 removed gets the change this way, at the next login after upgrading.
