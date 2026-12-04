@@ -4,7 +4,7 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-use crate::common::{REXUME, readable};
+use crate::common::REXUME;
 
 const SERVER: &str = "unix:///tmp/rex.sock";
 const OTHER_SERVER: &str = "unix:///tmp/other-rex.sock";
@@ -45,14 +45,12 @@ impl Home {
         for (path, script) in [
             (
                 dir.path().join("job"),
-                format!(
-                    r#"#!{}
+                r#"#!/bin/sh
 trap 'kill $sleeper; sleep 0.3; rm "$1"; exit 0' TERM
 echo $$ > "$1"
 while :; do sleep 60 & sleeper=$!; wait $sleeper; done
-"#,
-                    readable(dir.path(), manager::SHELL).display()
-                ),
+"#
+                .to_owned(),
             ),
             (
                 home.join("bin").join(manager::TOOL),

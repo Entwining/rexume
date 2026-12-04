@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
-/// Carries the identity of the job's definition into its daemon's environment, since neither
-/// launchd nor systemd tells install which definition the running job was loaded from, and the
-/// daemon can rewrite the file without reloading the job.
+/// Names the job's definition in the job's environment, where install reads which definition the
+/// job runs: the daemon rewrites the file without reloading the job, so the file cannot tell.
 pub(super) const DEFINITION_VAR: &str = "REXUME_JOB_DEFINITION";
 
 pub struct Install {
@@ -55,11 +54,4 @@ pub(super) fn definition_id(definition: &[u8]) -> String {
             (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
         });
     format!("{hash:016x}")
-}
-
-/// Whether the job's daemon was started from the definition `id` names.
-pub(super) fn runs(pid: Option<i64>, id: &str) -> bool {
-    pid.and_then(|pid| u32::try_from(pid).ok())
-        .and_then(crate::proc::launch)
-        .is_some_and(|launch| launch.var(DEFINITION_VAR) == Some(id))
 }

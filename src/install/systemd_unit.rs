@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::definition::{DEFINITION_VAR, definition_id, runs};
+use super::definition::{DEFINITION_VAR, definition_id};
 use super::{Install, Outcome, remove_file, run_manager, write};
 
 pub(super) const KEY: &str = "systemd_unit";
@@ -247,4 +247,13 @@ fn state() -> Result<State> {
 
 fn systemctl(args: &[&str]) -> Result<String> {
     run_manager("systemctl", &[&["--user"], args].concat())
+}
+
+/// Whether the service's daemon was started from the definition `id` names. Read from the process,
+/// because systemd's own view of the unit follows the file at the `daemon-reload` the daemon runs
+/// after rewriting it.
+fn runs(pid: Option<i64>, id: &str) -> bool {
+    pid.and_then(|pid| u32::try_from(pid).ok())
+        .and_then(crate::proc::launch)
+        .is_some_and(|launch| launch.var(DEFINITION_VAR) == Some(id))
 }

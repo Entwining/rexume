@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use super::definition::{DEFINITION_VAR, definition_id, runs};
+use super::definition::{DEFINITION_VAR, definition_id};
 use super::{Install, Outcome, remove_file, run_manager, write};
 use crate::event::Queue;
 
@@ -36,7 +36,7 @@ pub(super) fn install(install: &Install, home: &Path) -> Result<&'static str> {
     };
     let changed = current.as_ref() != Some(&wanted);
     let job = loaded()?;
-    if !changed && job.as_ref().is_some_and(|job| runs(job.pid, &id)) {
+    if !changed && job.as_ref().and_then(|job| job.definition.as_deref()) == Some(&*id) {
         return Ok("unchanged");
     }
     // Stopping the old job before writing means that whichever step fails, the plist still
@@ -105,6 +105,9 @@ pub(super) fn remove(home: &Path) -> Result<Outcome> {
 
 struct Loaded {
     pid: Option<i64>,
+    /// The `REXUME_JOB_DEFINITION` of the plist launchd loaded, which the plist on disk no longer
+    /// shows once the daemon has rewritten it.
+    definition: Option<String>,
 }
 
 /// `bootout` returns once launchd has sent `SIGTERM`, but the job stays loaded until its process
@@ -192,10 +195,17 @@ fn loaded() -> Result<Option<Loaded>> {
         return Ok(None);
     }
     // The service's own properties are indented by one tab, those of its sections by more.
-    let pid = String::from_utf8_lossy(&output.stdout)
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let pid = stdout
         .lines()
         .find_map(|line| line.strip_prefix("\tpid = ")?.parse().ok());
-    Ok(Some(Loaded { pid }))
+    let entry = format!("\t\t{DEFINITION_VAR} => ");
+    let definition = stdout
+        .lines()
+        .skip_while(|line| *line != "\tenvironment = {")
+        .take_while(|line| *line != "\t}")
+        .find_map(|line| Some(line.strip_prefix(&entry)?.to_owned()));
+    Ok(Some(Loaded { pid, definition }))
 }
 
 fn launchctl(args: &[&str]) -> Result<()> {

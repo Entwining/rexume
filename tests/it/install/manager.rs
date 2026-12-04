@@ -12,8 +12,6 @@ mod platform {
     pub const NAME_KEY: &str = "launch_agent_label";
     pub const NAME: &str = "io.github.entwining.rexume";
     pub const TOOL: &str = "launchctl";
-    /// The fake job's shell: `/bin/sh` runs macOS's own `bash`, whose environment it hides.
-    pub const SHELL: &str = "/bin/bash";
     pub const STARTS: &[&str] = &["bootstrap"];
     pub const STOPS: &[&str] = &["bootout"];
 
@@ -61,11 +59,15 @@ mod platform {
 cd '{dir}'
 echo "$*" >> calls.log
 case "$1" in
-  print) test -e loaded && printf '\tpid = %s\n' "$(cat loaded)" ;;
+  print)
+    test -e loaded || exit 113
+    printf '\tpid = %s\n\tenvironment = {{\n' "$(cat loaded)"
+    test -s definition && printf '\t\tREXUME_JOB_DEFINITION => %s\n' "$(cat definition)"
+    printf '\t}}\n' ;;
   bootstrap)
     if test -e loaded; then echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi
-    REXUME_JOB_DEFINITION=$(plutil -extract EnvironmentVariables.REXUME_JOB_DEFINITION raw "$3" 2>/dev/null) \
-      ./job loaded < /dev/null > /dev/null 2>&1 &
+    plutil -extract EnvironmentVariables.REXUME_JOB_DEFINITION raw "$3" > definition 2>/dev/null
+    ./job loaded < /dev/null > /dev/null 2>&1 &
     until test -e loaded; do sleep 0.01; done ;;
   bootout)
     if test -e fail-stop; then rm fail-stop; echo 'Boot-out failed: 5: Input/output error' >&2; exit 5; fi
@@ -88,7 +90,6 @@ mod platform {
     pub const NAME_KEY: &str = "systemd_unit_name";
     pub const NAME: &str = "rexume.service";
     pub const TOOL: &str = "systemctl";
-    pub const SHELL: &str = "/bin/sh";
     pub const STARTS: &[&str] = &["enable"];
     pub const STOPS: &[&str] = &["stop", "disable"];
 
@@ -183,7 +184,7 @@ esac
 }
 
 pub use platform::{
-    KEY, NAME, NAME_KEY, SHELL, STARTS, STOPS, TOOL, definition, outdate, quoted, reload, script,
+    KEY, NAME, NAME_KEY, STARTS, STOPS, TOOL, definition, outdate, quoted, reload, script,
 };
 
 pub fn calls(dir: &Path, verbs: &[&str]) -> usize {
