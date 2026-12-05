@@ -37,7 +37,7 @@ Rexume types nothing into a pane where Rex resumed the conversation. It keeps fo
 Rex's resume of Claude Code brings back less than Rexume's:
 
 - The conversation starts with the flags it was launched with, so a model, effort, or permission mode changed later comes back as it was at launch. Without such flags, Claude Code's own resume keeps neither the effort nor a Manual or bypass permission mode.
-- Rex saves the command line, not variables set for one launch, such as a provider chosen that way.
+- If you chose a provider through a launch variable, Rex keeps its value only if the matching [resume rule](https://www.superlogical.com/rex/docs/customize/resume-rules) lists it in `kept_env` (`rex config check --json`). Otherwise the resumed conversation uses the new terminal's environment.
 
 To have Rexume reopen an agent's conversations, [turn off Rex's rule](setup.md#server-and-terminal-settings) for it.
 

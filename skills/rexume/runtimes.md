@@ -30,7 +30,7 @@ While Codex is running a turn, choose between queueing for the next turn and ste
 codex queue --thread <verified-session-uuid> --message '<follow-up>'
 ```
 
-To steer an unblocked running turn immediately, with no question card pending, paste the message into the composer and press `enter`.
+To steer an unblocked running turn immediately, with no question card pending, submit the message in the composer.
 
 Retain thread and message receipt IDs. Queue acceptance proves enqueueing, not consumption: a required result needs the new message's response. For a recipient under another `CODEX_HOME` or on another machine, or after an explicit rejection before enqueueing, steer only when mid-turn delivery is acceptable and no card is pending; otherwise follow the turn until it settles and prompt then. An uncertain queue or submission result requires reconciliation before this fallback or any retry.
 
@@ -42,6 +42,13 @@ Take both `--provider` and `--model` from the same `pi --list-models` row and pa
 
 `env PI_CACHE_RETENTION=long` before `pi` in the launch command lengthens the cache where the provider supports it, to an hour on Anthropic models; what it gives on other providers varies with their API.
 
-While Pi is working, a message entered and submitted with `enter` steers the active run after the current tool batch. To queue a follow-up for after the run instead, confirm on the screen that the editor is empty, paste the text, and submit it with `alt+enter`. Abort a running turn with `esc`; Ctrl+C clears the editor. Editor-only slash commands start no turn, so verify them on the screen.
+While Pi is working, a message entered and submitted with `enter` steers the active run after the current tool batch. To queue a follow-up for after the run instead, confirm on the screen that the editor is empty, then send the paste and `alt+enter` in one write:
+
+```sh
+jq -n --rawfile t "$text_file" '{parts: [{paste: ($t | rtrimstr("\n"))}, {key: "alt+enter"}]}' |
+  rex block call -s "$session" -b "$block" input -
+```
+
+Abort a running turn with `esc`; Ctrl+C clears the editor. Editor-only slash commands start no turn, so verify them on the screen.
 
 An idle prompt can mean completed or never delivered: reconcile the submitted task with its actual answer or receipt, collect completed output, and resend only after proven non-delivery or when a repeat is harmless; otherwise report the ambiguity.

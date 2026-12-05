@@ -1,0 +1,1 @@
+The skill now sends commands and prompts with `rex send --submit`. If your CLI or target server predates [Rex Server & CLI 1.0.2-preview.1](https://www.superlogical.com/rex/changelog#server-1.0.2-preview.1), update it before using the skill to send input.

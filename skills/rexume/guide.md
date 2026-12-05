@@ -98,14 +98,7 @@ After a `rex wait` timeout, keep following the same block while its program runs
 
 Rex accepts input even while the program reports that it is blocked on a question, and accepting it does not show that the program took it in. Read the target's screen right before you send, then verify the screen or receipt before sending more. Text in an agent's input box that you did not enter is the user's draft, which your text would join: leave it, and deliver through a path that bypasses the input box, such as `rexume task send` to a task's worker or Codex's queue, or once the box is empty. When delivery is uncertain, reconcile the screen, program, and result before any resend.
 
-Enter text as a paste event and press keys separately with `rex send-key`. `rex send` types its text as keystrokes, which leaves the program to guess where the text ends: Codex takes a quickly typed prompt for a paste and turns the Enter that follows into a newline, and every newline in typed text acts as Enter. A program that turns on bracketed paste, as Claude Code, Codex, Pi, and zsh do, receives a paste event as one delimited paste, newlines included, so the next key acts on the whole text; a program whose `rex block call ... modes` shows `bracketed_paste` unset receives it as typed text, each newline as Enter. Write the text to a task-owned file and let `jq` build the event, so no shell quoting touches the text; for a short line without shell syntax, `--arg t '<text>'` replaces `--rawfile`:
-
-```sh
-jq -n --arg b "$block" --rawfile t "$text_file" \
-  '{block_id: $b, event: {type: "paste", payload: {text: ($t | rtrimstr("\n"))}}}' |
-  rex api call -s "$session" block.event - &&
-  rex send-key -s "$session" -b "$block" enter
-```
+Submit commands and prompts with `rex send --submit`. For multiline text, check `bracketed_paste` in `rex block call -s <session> -b <block> modes`. When it is off, Rex sends each embedded newline as Return.
 
 ## Drive the Rex app
 
@@ -115,7 +108,7 @@ Besides the actions Rex's guide gates, open a session on the web or call API met
 
 Once results are collected and no further work needs the other terminals, close in one operation the largest resource this task created and still owns exclusively. Reuse the creation IDs and current evidence already gathered; inspect only unresolved ownership, occupant, or completion details, including detached blocks when closing a session (`rex block ls -s <session> --json`). Collecting helper results does not complete a session or tab being handed back to the user: close a container only when its own purpose is complete. Keep terminals handed to the user, requested services, anything the user took over, and containers with user additions or uncertain ownership; report what remains and why.
 
-Cancel an owned helper's obsolete turn instead of waiting for it. Rex keeps a session whose last pane or tab the CLI closed, with no tab, where closing it in the app removes the session: when the pane or tab to close holds every block left in its session, detached ones included, close the session with `rex kill` instead. A successful close at the chosen level completes cleanup; inspect that same level to reconcile an uncertain result before retrying.
+Cancel an owned helper's obsolete turn instead of waiting for it. When the pane or tab you are closing holds every remaining block, including detached blocks, close the session with `rex kill` to avoid leaving it empty. A successful close at the chosen level completes cleanup; inspect that same level to reconcile an uncertain result before retrying.
 
 When the user asks you to close the pane, tab, or session you run in, a direct close ends your program before the call returns or your final reply reaches the user. Start the waiter below in a separate process session so shell-tool cleanup does not kill it, then give your final reply, saying the terminal will close, and end the turn. The waiter closes once your pane stops reporting `working` or after five minutes, and closes the session instead when your pane is the last block in it. To close your tab instead, have the test ask whether every block's `window_id` is your tab's and the `else` branch run `rex window close` for that tab; to close the session, replace the `if` command with `rex kill "$REX_BLOCK"`. Outside a Rex terminal, as "Find the target" decides, `$REX_BLOCK` may name another pane: ask the user which pane is yours and start the waiter with `REX_BLOCK=<that block ID>` before `python3`, because both its status query and Rex's default session for the close come from `REX_BLOCK`.
 
