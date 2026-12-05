@@ -11,7 +11,7 @@ Rex's [Program Resume](https://www.superlogical.com/rex/docs/features/session-re
 | After a server restart | Program Resume | Rexume |
 | --- | --- | --- |
 | Reopen agents that report to Rex | Yes | Yes |
-| Reopen agents that don't report to Rex | With your own rule | Yes |
+| Reopen agents that don't report to Rex | No | Yes |
 | Keep Claude Code's last model and effort | No | Yes |
 | Continue an interrupted turn | No | Yes |
 | Return worker results to the orchestrator | Out of scope | Yes |
