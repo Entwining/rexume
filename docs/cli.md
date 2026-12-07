@@ -226,18 +226,9 @@ A snapshot that cannot be taken never fails the command or changes the round; `n
 
 ```sh
 rexume skill show [TOPIC]
-rexume skill status
 ```
 
 `skill show` prints the guide that Rexume's skill gives agents, as Markdown: the skill install writes is a stub that runs this command, so an agent reads the guide of the installed version, and an agent without the skill can run it to read the same guide. Without `TOPIC` it prints the main guide, which names the topic to read before each action a topic covers: `agents` for starting, prompting, and collecting from other coding agents and running a panel, `runtimes` for what differs between Claude Code, Codex, and Pi, and `task` for this file's opening conventions followed by its `task` section. The texts are `skills/rexume` and this file as the executable was built with them.
-
-The guide tells agents to read Rex's own guide first and to follow Rexume's where the two differ, so each difference holds for the Rex guide it was reviewed against. `skill status` prints that review's record, built in from `skills/rexume/rex-guide.json`, for a check that compares it with the running Rex:
-
-```json
-{ "version": 1, "rex_version": "…", "rex_guide_sha256": "…" }
-```
-
-`rex_version` is the `rex_version` that `rex version --json` reported for the Rex the review used, and `rex_guide_sha256` the SHA-256, in lowercase hex, of that Rex's complete `rex skill show` output. Only a finished review changes them. They are not a minimum Rex version, and an equal hash from a later Rex shows that the guide text is the same, not that the later Rex behaves the same.
 
 ## Environment
 

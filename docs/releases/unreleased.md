@@ -1,0 +1,1 @@
+`rexume skill status` is removed. It printed the Rex version and guide hash that the skill's guide was last reviewed against, for a check outside Rexume that has since been retired; Rexume's maintainers now compare that record with Rex before each release.

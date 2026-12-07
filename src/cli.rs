@@ -140,8 +140,7 @@ enum Command {
         #[command(flatten)]
         state: StateDir,
     },
-    /// Print the guide that Rexume's skill gives agents, or the record of the Rex guide it was
-    /// reviewed against
+    /// Print the guide that Rexume's skill gives agents
     ///
     /// The skill install writes runs this, so an agent reads the guide of the installed version;
     /// an agent without the skill can run it to read the same guide. The guide names the topic to
@@ -179,8 +178,6 @@ enum SkillCommand {
         #[arg(value_name = "TOPIC")]
         topic: Option<skill::Topic>,
     },
-    /// Print the Rex version and guide hash that the guide's last review used, as JSON
-    Status,
 }
 
 pub fn main() -> ExitCode {
@@ -267,9 +264,6 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());
             export::run(&state.resolve()?, &mut out).map(|()| None)
         }
-        Command::Skill {
-            command: SkillCommand::Status,
-        } => skill::status().map(|value| Some((value, 0))),
         Command::Task { command, state } => task::run(command, &state.resolve()?).map(Some),
         Command::Relay {
             socket,
@@ -279,11 +273,7 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
             socket,
             legacy_token: Some(_),
         } => rex::relay::hand_over(&socket).map(|()| None),
-        Command::Report { .. }
-        | Command::Gate { .. }
-        | Command::Skill {
-            command: SkillCommand::Show { .. },
-        } => {
+        Command::Report { .. } | Command::Gate { .. } | Command::Skill { .. } => {
             unreachable!("handled in main")
         }
     }

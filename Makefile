@@ -1,6 +1,6 @@
 CARGO ?= cargo
 
-.PHONY: build check version
+.PHONY: build check rex-guide version
 
 target_dir = $(or $(CARGO_TARGET_DIR),target)
 # A target triple, such as x86_64-unknown-linux-musl, builds and checks that target instead of the host.
@@ -25,6 +25,24 @@ build:
 # The package version, which a release tag and its notes must match.
 version:
 	@$(CARGO) metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version'
+
+# A jq filter that passes a Rex version, major.minor.patch with an optional prerelease, and fails on any other string.
+rex_version_check = if test("\\A[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z") then . else error("rex_version is not a Rex version") end
+
+# Fails when the Rex on PATH prints a guide other than the one skills/rexume/rex-guide.json records a review of, unless that Rex is older than the reviewed one. CI has no Rex, so `check` leaves it out.
+# A Rex counts as older only when that is certain: a lower major.minor.patch, an earlier build on the same channel, or a preview of the reviewed release. Rex sorts a snapshot below a preview of the same version, but a snapshot can be built after that preview, so that pair, any other, and a version in another form fail the check.
+rex-guide:
+	@guide=$$(mktemp) && trap 'rm -f "$$guide"' EXIT && \
+	rex skill show > "$$guide" && \
+	sha256=$$(shasum -a 256 < "$$guide") && sha256=$${sha256%% *} && \
+	version=$$(rex version --json) && version=$$(printf '%s\n' "$$version" | jq -er '.rex_version | $(rex_version_check)') && \
+	reviewed=$$(jq -er '.rex_version | $(rex_version_check)' skills/rexume/rex-guide.json) && \
+	recorded=$$(jq -er '.rex_guide_sha256 | if test("\\A[0-9a-f]{64}\\z") then . else error("rex_guide_sha256 is not a lowercase hex SHA-256") end' skills/rexume/rex-guide.json) && \
+	if [ "$$sha256" = "$$recorded" ]; then exit 0; fi && \
+	if perl -e 'my ($$local, $$reviewed) = map { [/^(\d+)\.(\d+)\.(\d+)-?(.*)/] } @ARGV; for (0 .. 2) { exit($$local->[$$_] > $$reviewed->[$$_]) if $$local->[$$_] != $$reviewed->[$$_] } exit 0 if $$local->[3] =~ /^preview\.\d+\z/ && $$reviewed->[3] eq ""; my ($$l, $$r) = map { /^([a-z]+)\.(\d+)\z/ ? [$$1, $$2] : exit 1 } $$local->[3], $$reviewed->[3]; exit !($$l->[0] eq $$r->[0] && $$l->[1] < $$r->[1])' "$$version" "$$reviewed"; then \
+		printf 'Rex %s is older than Rex %s, which the guide was reviewed against, so this machine has no newer guide to compare.\n' "$$version" "$$reviewed" >&2; exit 0; \
+	fi && \
+	printf 'Rex %s prints a different guide from Rex %s, which the guide was reviewed against. Review it as AGENTS.md says, then record rex_version %s and rex_guide_sha256 %s.\n' "$$version" "$$reviewed" "$$version" "$$sha256" >&2 && exit 1
 
 # The checks CI runs; cargo-deny fetches the RustSec advisory database, so this needs network access.
 check:
