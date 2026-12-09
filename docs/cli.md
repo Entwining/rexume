@@ -197,6 +197,7 @@ When the daemon starts observing the server, it archives a task with its results
 
 - `worker` is the pane's current Rex block ID, or `null` once it is not on the server.
 - `result_ref` is, for a completed round, the record ID of an interactive worker's answer (for Claude Code, the ID of the stop in its turn record) or a non-interactive run's result file.
+- `result` is a completed round's result, as a string: the answer's text or the result file's. It is `null` in every other state.
 - `note` says why the round ended without a result.
 - `unread` is the number of finished turns in an interactive worker's record, from where the task started reading it, that no round has taken, which `task next` takes in order. It is `null` for a non-interactive or released task, before the worker's conversation is known, and when its record cannot be read or was replaced.
 - `queued` lists, in the order they start, the numbers of the request rounds waiting behind the open round.

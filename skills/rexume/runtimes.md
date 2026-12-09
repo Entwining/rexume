@@ -14,7 +14,7 @@ For a foreground `rex wait --for`, set Bash's timeout above that duration and wi
 
 ## Codex
 
-`codex --no-alt-screen -c 'tui.terminal_title=["activity","model-name","thread-name"]' '<task>'` starts an interactive session on the primary screen with the model and the name Codex generates for the thread from its task in its terminal title. `codex exec '<task>'` runs non-interactively, shows its progress in the pane, and with `-o <file>` also writes its final message to a file. Set effort with `-c 'model_reasoning_effort="<level>"'`.
+`codex --no-alt-screen -c 'tui.terminal_title=["activity","model-name","thread-name"]' '<task>'` starts an interactive session on the primary screen with the model and the name Codex generates for the thread from its task in its terminal title. `codex exec '<task>'` runs non-interactively, shows its progress in the pane, and with `-o <file>` also writes its final message to a file; outside a Git checkout it exits at once unless given `--skip-git-repo-check`, even in a directory its configuration trusts. Set effort with `-c 'model_reasoning_effort="<level>"'`.
 
 Use the profile selected by `default_permissions`; pass no `-s`/`--sandbox` unless the user names a sandbox mode. That flag substitutes legacy sandbox settings rather than narrowing the profile. Where the flag takes effect, read-only disables the profile's network access.
 

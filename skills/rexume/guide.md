@@ -10,7 +10,7 @@ Read each topic before its first action with `rexume skill show TOPIC`, the same
 
 - Before starting, prompting, or collecting from another coding agent, read `agents`; for several participants on one question, also its "Run a panel" section.
 - When Claude Code is the host, read the "Claude Code host" section of `runtimes` before the first `rex` call. Before launching or sending input to Claude Code, Codex, or Pi, read its section of `runtimes`.
-- Before acting on a task field, state, or exit status this guide does not explain, read `task`, the task commands' contract.
+- Before acting on a task field, state, exit status, or JSON shape this guide does not explain, read `task`, the task commands' contract.
 
 ## Find the target
 
@@ -18,7 +18,7 @@ Read each topic before its first action with `rexume skill show TOPIC`, the same
 
 When your startup context says Rex can't tell which pane you're in, or current caller IDs cannot otherwise be verified, treat this agent as outside a Rex terminal. In the first case `REX_BLOCK` and `rex whoami` still name a pane, but it may be another agent's, and task commands run from there would act for that pane's conversation instead of yours. There, with no named or matching session, create one labelled for the task when you launch its first program, as "Launch" shows; the user sees that work only in the Rex app, so report the session's label, and show it with `session.select` only when the user asks.
 
-Inspect with `--autostart=false` so that probing for an absent server does not start one.
+Inspect with `--autostart=false` so that probing for an absent server does not start one. Each `--json` listing is an object holding its array: `rex ls` in `.sessions`, `rex window ls` in `.windows`, `rex block ls` in `.blocks`, `rex client ls` in `.clients`, and `rex hosts` in `.hosts`.
 
 ## Label and place work
 
@@ -41,12 +41,13 @@ Start a detached pane with `session.new_block`, its program and task in `command
 ```sh
 jq -n --arg label '<participant>' --arg cwd "$PWD" \
   '{flavor: "com.superlogical.terminal.shell", label: $label,
-    options: {cwd: $cwd, command: ["<program>", "<argument>"],
-      exit: {on_completion: false}}}' |
+    options: {cwd: $cwd, command: $ARGS.positional,
+      exit: {on_completion: false}}}' \
+  --args -- <program> [args...] |
   rex api call -s "$REX_BLOCK" session.new_block -
 ```
 
-The reply's `block_id` is the pane, which starts at 80 columns by 24 rows. For a session that holds only detached work, `session.create` with a `label` and no `initial_windows` returns its ID without opening a tab.
+`--args --` hands jq the program and its arguments as given, so an argument starting with `-` does not reach jq as an option. The reply's `block_id` is the pane, which starts at 80 columns by 24 rows. For a session that holds only detached work, `session.create` with a `label` and no `initial_windows` returns its ID without opening a tab.
 
 A delegated worker that starts a new tab needs that tab muted on every Rex app attached to the session before it runs, because each app alerts on its own and a worker that stops on a question alerts at once in an unmuted tab. Hold it until then: give the command that creates the tab `--keep-open` and the program `sh -c 'read -r _; exec "$@"' sh <program> [args...]`, register the reply's pane as "Collect the result" directs, mute the tab, and then press Enter in the pane with `rex send-key -s <session> -b <block> enter`. The worker replaces `sh` in that pane and process, with its task in its arguments, so the registered task, the result, and the exit status are the worker's.
 
