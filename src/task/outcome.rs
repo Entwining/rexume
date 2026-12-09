@@ -47,11 +47,9 @@ pub(super) fn evaluate(tx: &Transaction, id: &str, round: i64, evidence: Evidenc
                         pid: worker_pid,
                     };
                     match (pane.ended(&run), pane.last_exit) {
-                        (true, Some(-1)) => {
-                            Some(("terminated", None, Some("ended by a signal".into())))
-                        }
                         (true, Some(code)) if code != 0 => {
-                            Some(("failed", None, Some(format!("exited {code}"))))
+                            let (state, note) = exit_outcome(code);
+                            Some((state, None, Some(note)))
                         }
                         _ => None,
                     }
@@ -64,6 +62,16 @@ pub(super) fn evaluate(tx: &Transaction, id: &str, round: i64, evidence: Evidenc
                 None => Ok(()),
             }
         }
+    }
+}
+
+/// The round state and note for a run that exited with `code` and gave no result; Rex reports -1
+/// for a program a signal ended.
+pub(super) fn exit_outcome(code: i64) -> (&'static str, String) {
+    if code == -1 {
+        ("terminated", "ended by a signal".into())
+    } else {
+        ("failed", format!("exited {code}"))
     }
 }
 

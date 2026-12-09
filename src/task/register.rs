@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::acknowledge::acknowledge_all;
 use super::blocked::START_STATE;
+use super::outcome::exit_outcome;
 use super::{caller, finished, latest_finished, owned, round_state, shown, snapshot, unread};
 use super::{notice, queue};
 use crate::runtime::Runtime;
@@ -32,9 +33,17 @@ pub fn add(state_dir: &Path, new: &NewTask) -> Result<Value> {
     let foreground = process.pointer("/foreground/pid").and_then(Value::as_i64);
     if new.result_file.is_some()
         && foreground.is_none()
-        && process.get("last_exit").is_some_and(|exit| !exit.is_null())
+        && let Some(exit) = process.get("last_exit").filter(|exit| !exit.is_null())
     {
-        bail!("the program in pane {} has already exited", new.worker);
+        let how = exit
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .map_or_else(|| "exited".into(), |code| exit_outcome(code).1);
+        bail!(
+            "the program in pane {worker} already {how}; \
+             `rex capture -s {session} -b {worker} --trim` shows its last output",
+            worker = new.worker
+        );
     }
     let id = new_id();
     let (worktree, worktree_note) = snapshot::worktree(&process);

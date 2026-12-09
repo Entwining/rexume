@@ -1,0 +1,1 @@
+When `rexume task add --result-file` refuses a run whose program already exited, its error now says how the program ended, with its exit code or that a signal ended it, and gives the `rex capture` command that shows the program's last output.
