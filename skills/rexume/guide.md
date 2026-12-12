@@ -66,7 +66,7 @@ jq -n --arg label '<participant>' --arg cwd "$PWD" \
 
 A delegated worker that starts a new tab needs that tab muted on every Rex app attached to the session before it runs, because each app alerts on its own and a worker that stops on a question alerts at once in an unmuted tab. Hold it until then: give the command that creates the tab `--keep-open` and the program `sh -c 'read -r _; exec "$@"' sh <program> [args...]`, register the reply's pane as "Collect the result" directs, mute the tab, and then press Enter in the pane with `rex send-key -s <session> -b <block> enter`. The worker replaces `sh` in that pane and process, with its task in its arguments, so the registered task, the result, and the exit status are the worker's.
 
-To mute a tab, list the apps with `rex client ls -s <session> -q --short=false`, where `<session>` is the session's full ID, not a block ID, and run `rex -C <app> do client.tab.mute window_id=<window_id> muted=true` for each. Muting needs no device choice from the user, unlike showing a session. When an app lacks the action or refuses it, go on with the other apps and the launch, and name that app once in your report.
+To mute a tab, list the apps with `rex client ls -s <session> -q --short=false`, where `<session>` is the session's full ID, not a block ID, and run `rex -C <app> do client.tab.mute window_id=<window_id> muted=true` for each. Muting needs no device choice from the user. When an app lacks the action or refuses it, go on with the other apps and the launch, and name that app once in your report.
 
 Name each pane for its participant, and place the rest of a round beside a participant in that tab.
 
