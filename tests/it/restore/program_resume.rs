@@ -12,6 +12,7 @@ use crate::common::{
 /// Code, then itself to Rexume with a messaging socket, as Claude Code does, and keeps what
 /// reaches its terminal in `runs/PID` and what reaches its socket in `sent/PID`.
 const AGENT: &str = r#"use Digest::SHA qw(sha256_hex);
+use IO::Select;
 use IO::Socket::UNIX;
 use MIME::Base64 qw(encode_base64);
 use Socket qw(SOCK_STREAM);
@@ -20,29 +21,27 @@ my $token = $ENV{OSC7577_TOKEN} or die "no OSC7577_TOKEN";
 my $argv = join(',', map { encode_base64($_, '') } ($^X, $0, @ARGV));
 my $body = "pid=$$:time=" . time() . ":argv=$argv";
 print "\e]7577;$body:mac=" . sha256_hex("$body:$token") . "\e\\";
-my $me = $$;
-my $socket = "SOCKETS/$me";
+my $socket = "SOCKETS/$$";
 my $listener = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $socket, Listen => 5) or die $!;
 $ENV{CLAUDE_CODE_MESSAGING_SOCKET} = $socket;
-if (!fork) {
-    while (my $c = $listener->accept) {
-        local $/;
-        my $got = <$c>;
-        open(my $f, '>>', "SENT/$me") or die $!;
-        print $f $got;
-        close $f;
-    }
-    exit;
-}
 open(my $r, '|-', 'REXUME', 'report', 'claude', '--state-dir', 'STATE') or die $!;
 print $r 'HOOK';
 close $r;
 open(my $f, '>', "RUNS/$$") or die $!;
 close $f;
-while (sysread(STDIN, my $got, 4096)) {
-    open(my $f, '>>', "RUNS/$$") or die $!;
-    print $f $got;
-    close $f;
+my $inputs = IO::Select->new(\*STDIN, $listener);
+while (my @ready = $inputs->can_read) {
+    for my $input (@ready) {
+        if ($input == $listener) {
+            my $c = $listener->accept or die $!;
+            open(my $out, '>>', "SENT/$$") or die $!;
+            print $out $_ while <$c>;
+        } else {
+            sysread(STDIN, my $got, 4096) or exit;
+            open(my $out, '>>', "RUNS/$$") or die $!;
+            print $out $got;
+        }
+    }
 }
 "#;
 
