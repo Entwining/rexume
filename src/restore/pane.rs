@@ -1,7 +1,72 @@
+use std::time::{Duration, Instant};
+
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthChar;
 
+use super::{FOREGROUND, Foreground, Restorer};
 use crate::rex::{CallError, Rex, items, str_at};
+use crate::store::Store;
+
+pub(super) const STARTING: &str = "the shell is in canonical mode";
+
+impl Restorer {
+    pub(super) fn unchanged(
+        &mut self,
+        store: &Store,
+        block: &str,
+        until: i64,
+        now: i64,
+    ) -> anyhow::Result<bool> {
+        let foreground: Foreground = store
+            .conn()
+            .query_row(FOREGROUND, params![block], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .unwrap_or_default();
+        if now < until && self.read.get(block) == Some(&foreground) {
+            return Ok(true);
+        }
+        self.starting.remove(block);
+        self.read.insert(block.to_owned(), foreground);
+        Ok(false)
+    }
+
+    pub(super) fn schedule_probe(&mut self) {
+        if self.starting.is_empty() {
+            self.probe = None;
+        } else {
+            self.probe
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(200));
+        }
+    }
+
+    pub fn probe_deadline(&self) -> Option<Instant> {
+        self.probe
+    }
+
+    // Only a mode change should wake unrelated pending continuations and task deliveries.
+    pub fn startup_changed(&mut self, rex: &mut Rex, now: Instant) -> bool {
+        if self.probe.is_none_or(|at| at > now) {
+            return false;
+        }
+        let before = self.starting.len();
+        self.starting.retain(|block, (session, live)| {
+            let changed = match rex.block_method(session, live, "input_mode") {
+                Ok(mode) => mode.get("canonical") == Some(&Value::Bool(false)),
+                Err(e) => e.not_found(),
+            };
+            if changed {
+                self.read.remove(block);
+            }
+            !changed
+        });
+        self.probe = None;
+        self.schedule_probe();
+        before != self.starting.len()
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -10,6 +75,7 @@ pub enum Pane {
     Shell {
         typed_after: bool,
     },
+    Starting,
     Busy(String),
     Gone,
 }
@@ -20,6 +86,11 @@ pub fn read(rex: &mut Rex, session: &str, block: &str) -> Result<Pane, CallError
             Err(e) if e.not_found() => Ok(None),
             result => result.map(Some),
         };
+    // Rex can start a resumed program after this same shell reads its startup files.
+    // A line queued in canonical mode would then go to the program.
+    let Some(input) = call("input_mode", json!({}))? else {
+        return Ok(Pane::Gone);
+    };
     let Some(process) = call("process", json!({}))? else {
         return Ok(Pane::Gone);
     };
@@ -28,13 +99,8 @@ pub fn read(rex: &mut Rex, session: &str, block: &str) -> Result<Pane, CallError
     }) {
         return Ok(Pane::Busy(busy));
     }
-    // A line editor reads keys with canonical mode off; with it on, the shell still runs its
-    // startup files, and the terminal holds a typed line for its first prompt.
-    let Some(input) = call("input_mode", json!({}))? else {
-        return Ok(Pane::Gone);
-    };
-    if input.get("canonical").and_then(Value::as_bool) == Some(true) {
-        return Ok(Pane::Shell { typed_after: false });
+    if input.get("canonical") != Some(&Value::Bool(false)) {
+        return Ok(Pane::Starting);
     }
     let (Some(text), Some(vt)) = (
         call("format", json!({}))?,
@@ -67,8 +133,7 @@ pub fn read(rex: &mut Rex, session: &str, block: &str) -> Result<Pane, CallError
 }
 
 /// The login shell Rex starts has at most one ancestor, the terminal's own program (`login` on
-/// macOS), and no arguments: a login shell with arguments was given a command, as Rex starts a
-/// program it resumes, and canonical mode holds a typed line for that program before it draws.
+/// macOS). A shell with arguments already has a command to run.
 fn foreground(process: &Value, argc: impl FnOnce(u32) -> Option<usize>) -> Option<String> {
     if !process.get("last_exit").is_none_or(Value::is_null) {
         return Some("the pane's shell has exited".into());
@@ -142,7 +207,6 @@ fn cursor(vt: &str) -> Option<(usize, usize)> {
 
 /// In zsh and bash emacs keymaps, Ctrl-E then Ctrl-U clears the current line and saves it for
 /// Ctrl-Y; vi insert mode leaves text after the cursor to run with the gate.
-/// Before the first prompt, the terminal's Ctrl-U clears pending input, including Ctrl-E.
 pub fn line(gate: &[String]) -> Result<String, shlex::QuoteError> {
     let command = shlex::try_join(gate.iter().map(String::as_str))?;
     Ok(format!("\u{5}\u{15} {command}\r"))

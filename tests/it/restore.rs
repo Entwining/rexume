@@ -80,6 +80,23 @@ pub fn screen(server: &Server, session: &str, block: &str) -> String {
         .to_owned()
 }
 
+// Keep the login shell itself in the foreground. An external sleep would make the pane busy.
+fn slow_startup(dir: &Path) {
+    if SHELL == "zsh" {
+        std::fs::write(
+            dir.join("home/.zlogin"),
+            "zmodload zsh/datetime\nlocal t=$EPOCHREALTIME\nwhile (( EPOCHREALTIME - t < 3 )); do :; done\n",
+        )
+        .unwrap();
+    } else {
+        std::fs::write(
+            dir.join("home/.bash_profile"),
+            ". ~/.profile\nend=$((SECONDS + 3))\nwhile (( SECONDS < end )); do :; done\n",
+        )
+        .unwrap();
+    }
+}
+
 pub fn restart(server: &mut Server, state: &Path, bin: &Path, ended: i64, crash: bool) {
     std::thread::sleep(REX_SAVES);
     if crash {
@@ -131,6 +148,7 @@ fn a_turn_the_crash_cut_off_continues_once_in_its_own_pane() {
     let (session, blocks, fg) = agents(&server, &state, dir.path());
     report(&state, &transcript, &blocks, &fg);
 
+    slow_startup(dir.path());
     restart(&mut server, &state, &bin, 1, true);
     let claimed = wait_until("the gate to claim the restore", WAIT, || {
         Some(restores(&server, &state))

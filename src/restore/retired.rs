@@ -89,6 +89,12 @@ impl Restorer {
             (Pane::Shell { typed_after: true }, _) => {
                 Some("text is typed after the cursor in the pane".into())
             }
+            (Pane::Starting, Some(location)) => {
+                if now < retired.until {
+                    self.starting.insert(retired.block.clone(), location);
+                }
+                Some(pane::STARTING.into())
+            }
             (Pane::Busy(reason), _) => Some(reason),
             _ => None,
         };

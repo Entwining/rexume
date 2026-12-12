@@ -134,7 +134,11 @@ impl Daemon<'_> {
             follow_due |= recorded;
             let now = Instant::now();
             let changed = self.store.data_version()?;
-            if recorded || changed != version || restorer.deadline().is_some_and(|at| at <= now) {
+            if restorer.deadline().is_some_and(|at| at <= now)
+                || restorer.startup_changed(rex, now)
+                || recorded
+                || changed != version
+            {
                 version = changed;
                 restorer.reconcile(rex, &mut self.store, instance);
                 follow_due = true;
@@ -150,10 +154,14 @@ impl Daemon<'_> {
             if follow_due || pipe_of(rex).pending() {
                 continue;
             }
-            let deadline = [restorer.deadline(), follow.deadline()]
-                .into_iter()
-                .flatten()
-                .min();
+            let deadline = [
+                restorer.deadline(),
+                restorer.probe_deadline(),
+                follow.deadline(),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             match self.sleep_until(deadline)? {
                 Some(woken) => follow_due = woken,
                 None => return Ok(()),

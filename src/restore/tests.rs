@@ -97,44 +97,52 @@ fn a_detached_pane_is_restored() -> Result<()> {
 }
 
 #[test]
-fn a_pane_with_text_at_its_prompt_is_left_to_the_user() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (mut store, server, mut rex) = restarted(dir.path(), SHELL.as_str(), SHELL.as_str())?;
-    server.lock().unwrap().screen = Some(TYPED);
-    let mut restorer = new_restorer();
-    restorer.start(&mut rex, &mut store, "i2")?;
-    restorer.reconcile(&mut rex, &mut store, "i2");
-    assert_eq!(restore_of(&store, "a")?.1, "planned");
-    store.conn().execute(
-        "UPDATE restore SET created_at = created_at - ?1",
-        params![millis(PANE_WAIT)],
-    )?;
-    restorer.reconcile(&mut rex, &mut store, "i2");
-    let (_, state, note) = restore_of(&store, "a")?;
-    assert_eq!(
-        (state.as_str(), note.as_deref()),
+fn a_shell_still_starting_or_showing_typed_text_at_the_deadline_gets_no_line() -> Result<()> {
+    for (startup, note) in [
+        (true, pane::STARTING),
         (
-            "skipped",
-            Some("text is typed in the pane, or its prompt does not end in a space")
-        )
-    );
-    assert!(server.lock().unwrap().written.is_empty());
+            false,
+            "text is typed in the pane, or its prompt does not end in a space",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let (mut store, server, mut rex) = restarted(dir.path(), SHELL.as_str(), SHELL.as_str())?;
+        server.lock().unwrap().startup = startup;
+        server.lock().unwrap().screen = Some(TYPED);
+        let mut restorer = new_restorer();
+        restorer.start(&mut rex, &mut store, "i2")?;
+        restorer.reconcile(&mut rex, &mut store, "i2");
+        assert_eq!(restore_of(&store, "a")?.1, "planned");
+        assert_eq!(restorer.probe_deadline().is_some(), startup);
+        store
+            .conn()
+            .execute("UPDATE restore SET created_at = 0", [])?;
+        restorer.reconcile(&mut rex, &mut store, "i2");
+        let (_, state, reason) = restore_of(&store, "a")?;
+        assert_eq!((state.as_str(), reason.as_deref()), ("skipped", Some(note)));
+        assert!(server.lock().unwrap().written.is_empty());
+        assert!(restorer.deadline().is_none());
+        assert!(restorer.probe_deadline().is_none());
+    }
     Ok(())
 }
 
 #[test]
-fn a_shell_reading_its_startup_files_takes_the_line() -> Result<()> {
+fn the_same_shell_can_reach_its_prompt_without_a_foreground_event() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut store, server, mut rex) = restarted(dir.path(), SHELL.as_str(), SHELL.as_str())?;
-    {
-        let mut server = server.lock().unwrap();
-        server.screen = Some(TYPED);
-        server.startup = true;
-    }
+    server.lock().unwrap().startup = true;
     let mut restorer = new_restorer();
     restorer.start(&mut rex, &mut store, "i2")?;
     restorer.reconcile(&mut rex, &mut store, "i2");
+    assert!(!restorer.startup_changed(&mut rex, restorer.probe_deadline().unwrap()));
+    server.lock().unwrap().startup = false;
+    restorer.reconcile(&mut rex, &mut store, "i2");
+    assert!(server.lock().unwrap().written.is_empty());
+    assert!(restorer.startup_changed(&mut rex, restorer.probe_deadline().unwrap()));
+    restorer.reconcile(&mut rex, &mut store, "i2");
     assert_eq!(restore_of(&store, "a")?.1, "typed");
+    assert_eq!(server.lock().unwrap().written.len(), 1);
     Ok(())
 }
 
@@ -162,7 +170,16 @@ fn a_typed_line_ends_by_its_answer_or_its_gate() -> Result<()> {
     restorer.reconcile(&mut rex, &mut store, "i2");
     assert_eq!(restore_of(&store, "a")?.1, "unknown");
     assert!(restorer.deadline().is_none());
+    assert!(restorer.probe_deadline().is_none());
     Ok(())
+}
+
+fn worker_pane(store: &Store) -> Result<(String, Option<String>)> {
+    Ok(store
+        .conn()
+        .query_row("SELECT pane_state, pane_note FROM task", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?)
 }
 
 #[test]
@@ -238,28 +255,28 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
         )?;
         let mut restorer = new_restorer();
         restorer.start(&mut rex, &mut store, "i2")?;
+        if kept.is_none() {
+            server.lock().unwrap().startup = true;
+            restorer.reconcile(&mut rex, &mut store, "i2");
+            assert!(server.lock().unwrap().closed.is_empty());
+            server.lock().unwrap().startup = false;
+            assert!(restorer.startup_changed(&mut rex, restorer.probe_deadline().unwrap()));
+        }
         server.lock().unwrap().refuse = refuse;
         if reported {
             let opened = "UPDATE occupant SET instance_id = 'i2' WHERE block_lineage = 'b'";
             store.conn().execute_batch(opened)?;
         }
         restorer.reconcile(&mut rex, &mut store, "i2");
-        let pane = |store: &Store| -> Result<(String, Option<String>)> {
-            Ok(store
-                .conn()
-                .query_row("SELECT pane_state, pane_note FROM task", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?)
-        };
         let Some(kept) = kept else {
-            assert_eq!(pane(&store)?, ("closed".into(), None));
+            assert_eq!(worker_pane(&store)?, ("closed".into(), None));
             assert_eq!(server.lock().unwrap().closed, ["b"]);
             continue;
         };
-        assert_eq!(pane(&store)?.0, "closing");
+        assert_eq!(worker_pane(&store)?.0, "closing");
         restorer.retired[0].until -= millis(PANE_WAIT);
         restorer.reconcile(&mut rex, &mut store, "i2");
-        let (state, note) = pane(&store)?;
+        let (state, note) = worker_pane(&store)?;
         assert_eq!(state, "kept");
         assert!(note.is_some_and(|n| n.contains(kept)), "{kept}");
         assert!(server.lock().unwrap().closed.is_empty());
@@ -280,18 +297,13 @@ fn a_pane_held_by_an_earlier_epoch_is_let_go() -> Result<()> {
            finished_at = 100, finished_instance_id = 'i1', finished_fg_changes = 0, acked_at = 120;",
     )?;
     new_restorer().start(&mut rex, &mut store, "i2")?;
-    let pane = |store: &Store| -> Result<String> {
-        Ok(store
-            .conn()
-            .query_row("SELECT pane_state FROM task", [], |row| row.get(0))?)
-    };
-    assert_eq!(pane(&store)?, "closing");
+    assert_eq!(worker_pane(&store)?.0, "closing");
     store
         .conn()
         .execute("UPDATE block SET instance_id = 'i2'", [])?;
     let mut next = new_restorer();
     next.start(&mut rex, &mut store, "i2")?;
-    assert_eq!(pane(&store)?, "open");
+    assert_eq!(worker_pane(&store)?.0, "open");
     assert!(next.retired.is_empty());
     Ok(())
 }
