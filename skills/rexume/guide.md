@@ -20,6 +20,21 @@ When your startup context says Rex can't tell which pane you're in, or current c
 
 Inspect with `--autostart=false` so that probing for an absent server does not start one. Each `--json` listing is an object holding its array: `rex ls` in `.sessions`, `rex window ls` in `.windows`, `rex block ls` in `.blocks`, `rex client ls` in `.clients`, and `rex hosts` in `.hosts`.
 
+## Read from another host
+
+For a short command on another host whose output only you need, such as reading a file, a version, or `git status`, call Lua's `rex.exec.session` in one `rex do` instead of opening a pane. Rex runs the command on the host of the session `-s` names, in a terminal it places in no window and removes when the command exits or times out, and replies with `code`, `ok`, `timed_out`, and `output`, which holds stdout and stderr together:
+
+```sh
+jq -n --arg cwd '<directory on the host>' '{cwd: $cwd, argv: $ARGS.positional}' \
+  --args -- <program> [args...] |
+  rex -S '<host>' do -s <session> --args - --json \
+    -e 'return assert(rex.exec.session(rex.args.argv, {cwd = rex.args.cwd, timeout = 20}))'
+```
+
+`rex do` exits 0 whenever the command ran, whatever its status, so judge the command by `.ok` and `.code`; `assert` makes `rex do` fail with Rex's reason when the command could not run, where it would otherwise print `null`. Pass a shell script as `sh -c '<script>'`. Raise `timeout`, in seconds, above the command's expected time, since a command still running then is stopped and reported with `timed_out`. Keep the output bounded, as with `git log -n 20`: `output` holds only what the terminal's scrollback keeps, so a long one loses its start with nothing marking it; copy a large file with `rex cp` instead.
+
+With `-S`, `-s` must name a session on that host, and the script cannot create one for itself. Use a session this task already has there; otherwise borrow any session `rex -S '<host>' ls --json` lists, since the command leaves nothing in it. Only when the host lists none, create one with `rex -S '<host>' api call session.create '{"label":"<purpose>"}'`, which opens no tab, and close it with `rex -S '<host>' kill <session>` once the lookups are done.
+
 ## Label and place work
 
 What your commands create belongs to this task until the user takes it over. Nothing else does, including the caller's tab and panes, the original pane that `rex split` also returns, and agents you only inspected or prompted: leave them unclosed and unmoved, and change their size only by splitting beside them, unless the user asks.
