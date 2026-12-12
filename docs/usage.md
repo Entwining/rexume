@@ -57,10 +57,10 @@ A pane's `note` says why it is in its state:
 
 | State | What it means |
 | --- | --- |
-| `planned` | Rexume waits for the shell to read its startup files or show a prompt with nothing typed. A prompt that does not end in a space keeps it waiting. |
+| `planned` | Rexume waits for the shell to finish reading its startup files and show a prompt with nothing typed. A prompt that does not end in a space keeps it waiting. |
 | `typed`, `unknown` | The line is about to be written or may have reached the shell, but its gate has not claimed the restore. After 5 seconds without a claim it is `unknown`. Rexume does not type it again, because the line may still be running. |
 | `opened` | The conversation already ran in this pane, as after Rex resumes it, so nothing was typed. Listed only while the continuation prompt for a turn the server's end cut off has not been sent: `continuation` is `pending` while Rexume waits for the conversation to take it, `unknown` when it may have arrived, and `skipped` when it was not sent; then ask the conversation to go on if you want it to. |
-| `skipped` | The pane closed, the conversation opened in another pane, or no empty prompt appeared within 30 seconds. A conversation the note says was opened in another pane had reported from there when the restore checked, so look there before starting it again; otherwise start it yourself if you want it there. |
+| `skipped` | The pane closed, the conversation opened in another pane, or the shell was not ready for input at an empty prompt within 30 seconds. A conversation the note says was opened in another pane had reported from there when the restore checked, so look there before starting it again; otherwise start it yourself if you want it there. |
 | `failed` | The line could not be sent or the server refused it. |
 
 The daemon [records each restore step before its side effect](design.md#restore).
@@ -90,7 +90,7 @@ rexume task show ID --round N
 rexume task ack ID --round N
 ```
 
-Once you have handled every round and are done with the worker, `rexume task release ID` also acknowledges its rounds. The daemon can then close a disposable worker's pane, but only if nothing has happened in it since the result. After a restart, it closes a released worker's restored pane once it shows its shell with nothing typed. Otherwise it keeps the pane.
+Once you have handled every round and are done with the worker, `rexume task release ID` also acknowledges its rounds. The daemon can then close a disposable worker's pane, but only if nothing has happened in it since the result. After a restart, it closes a released worker's restored pane once the shell's line editor is active at an empty prompt. Otherwise it keeps the pane.
 
 To wait in the orchestrator's own turn, run `rexume task wait ID`. Its JSON identifies the round it waited on and includes the result when its state is `completed`. Exit status 0 also covers a round that ended without a result. When the worker stops on a question or permission dialog, Rexume sends one notice for that stop or returns it to the waiter with exit status 3. A blocked notice needs no acknowledgement.
 
@@ -122,13 +122,13 @@ Register a non-interactive run that writes its result to a file with `--result-f
 
 Rex starts a shell in every restored pane, or a program its own rules resume. It offers no way to start the program Rexume chooses there instead, so Rexume types its line into that shell. You can start typing between Rexume's check and the line.
 
-The line begins with Ctrl-E and Ctrl-U. These clear what you typed instead of running it with the line. At a zsh or bash prompt, Ctrl-Y brings it back. Text typed before the shell's first prompt is lost.
+The line begins with Ctrl-E and Ctrl-U. These clear what you typed instead of running it with the line. At a zsh or bash prompt, Ctrl-Y brings it back.
 
 In a vi keymap, Ctrl-U clears only what stands before the cursor. Text you typed and then moved back before stays on the line and runs with it. A shell left in vi command mode takes the line as commands. The conversation does not reopen.
 
 At a prompt, Rexume reads what stands before the cursor and the rows below it. A prompt that does not end in a space keeps the pane waiting. Text after the cursor on its row is left to the line. The line clears it or, in a vi keymap, runs it as described above. In zsh, earlier lines of a command of several lines run with the line when the cursor is after a blank on a later one.
 
-While the shell reads its startup files, Rexume types the line at once. The terminal holds it for the shell's first prompt. A startup file that reads from the terminal, such as one that asks a question, takes the line instead. The conversation does not reopen.
+Rexume waits for the terminal to leave canonical mode, as it does when the shell's line editor starts. If the terminal stays in canonical mode, as it can when a startup file asks a question or line editing is disabled, Rexume leaves the pane alone after 30 seconds.
 
 ### Panes and server state
 

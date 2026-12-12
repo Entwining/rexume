@@ -249,6 +249,7 @@ fn a_turn_cut_off_in_a_conversation_rex_resumed_continues_once_through_its_socke
         )
         .unwrap();
 
+    super::slow_startup(&dir);
     restart(&mut server, &state, &dir, 1, true);
     let ended = wait_until("the continuation to be sent", WAIT, || {
         query::<String>(

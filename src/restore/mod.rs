@@ -39,6 +39,8 @@ pub struct Restorer {
     gate: Vec<String>,
     open: bool,
     read: HashMap<String, Foreground>,
+    starting: HashMap<String, (String, String)>,
+    probe: Option<Instant>,
     retired: Vec<retired::Retired>,
     deadline: Option<Instant>,
 }
@@ -51,6 +53,8 @@ impl Restorer {
             gate,
             open: true,
             read: HashMap::new(),
+            starting: HashMap::new(),
+            probe: None,
             retired: Vec::new(),
             deadline: None,
         }
@@ -142,6 +146,8 @@ impl Restorer {
         self.read.retain(|block, _| {
             open.iter().any(|o| &o.block == block) || self.retired.iter().any(|r| &r.block == block)
         });
+        self.starting
+            .retain(|block, _| self.read.contains_key(block));
         for restore in open {
             let result = match restore.typed_at {
                 _ if restore.continues => continue_opened(store, &restore),
@@ -154,6 +160,7 @@ impl Restorer {
                 Err(e) => log::error!("restore {}: {e:#}", restore.id),
             }
         }
+        self.schedule_probe();
         let now = now_ms();
         self.deadline = due
             .into_iter()
@@ -172,6 +179,7 @@ impl Restorer {
         let until = restore.created_at + millis(PANE_WAIT);
         let now = now_ms();
         if let Some(found) = opened(store.conn(), &restore.id)? {
+            self.starting.remove(&restore.block);
             return record_opened(store, restore, found);
         }
         if self.unchanged(store, &restore.block, until, now)? {
@@ -180,22 +188,28 @@ impl Restorer {
         let Some((session, live)) = located(rex, store, instance, &restore.block)? else {
             return skip(store, instance, restore, "the pane closed");
         };
-        match pane::read(rex, &session, &live)? {
-            Pane::Shell { .. } => {}
+        let pane = pane::read(rex, &session, &live)?;
+        let waiting = match &pane {
+            Pane::Shell { .. } => None,
             Pane::Gone => return skip(store, instance, restore, "the pane closed"),
-            Pane::Busy(reason) if now >= until => {
-                return skip(store, instance, restore, &reason);
-            }
-            Pane::Busy(reason) => {
-                let tx = store.write()?;
-                tx.execute(
-                    "UPDATE restore SET note = ?1 WHERE id = ?2 AND state = 'planned'",
-                    params![reason, restore.id],
-                )?;
-                tx.commit()?;
-                return Ok(Some(until));
-            }
+            Pane::Starting => Some(pane::STARTING),
+            Pane::Busy(reason) => Some(reason.as_str()),
         };
+        if let Some(reason) = waiting {
+            if now >= until {
+                return skip(store, instance, restore, reason);
+            }
+            let tx = store.write()?;
+            tx.execute(
+                "UPDATE restore SET note = ?1 WHERE id = ?2 AND state = 'planned'",
+                params![reason, restore.id],
+            )?;
+            tx.commit()?;
+            if pane == Pane::Starting {
+                self.starting.insert(restore.block.clone(), (session, live));
+            }
+            return Ok(Some(until));
+        }
         let mut gate = self.gate.clone();
         gate.push(restore.id.clone());
         let line = pane::line(&gate)?;
@@ -226,23 +240,6 @@ impl Restorer {
                 Ok(None)
             }
         }
-    }
-
-    /// Rex reports no change of a pane's screen, so a pane is read again only when its recorded
-    /// foreground changes or at `until`.
-    fn unchanged(&mut self, store: &Store, block: &str, until: i64, now: i64) -> Result<bool> {
-        let foreground: Foreground = store
-            .conn()
-            .query_row(FOREGROUND, params![block], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?
-            .unwrap_or_default();
-        if now < until && self.read.get(block) == Some(&foreground) {
-            return Ok(true);
-        }
-        self.read.insert(block.to_owned(), foreground);
-        Ok(false)
     }
 }
 
