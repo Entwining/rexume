@@ -1,15 +1,18 @@
+use std::collections::BTreeMap;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common::{
     Daemon, Server, children, claude, db, query, shell_block, shell_pids, wait_until,
 };
 
 const SESSIONS: usize = 20;
+const TITLE_CHANGES: usize = 50;
+const IDLE: Duration = Duration::from_secs(30);
 const WAIT: Duration = Duration::from_secs(60);
 
 fn output(program: &str, args: &[&str]) -> String {
@@ -86,43 +89,57 @@ fn memory(pids: &[u32]) -> Vec<(u64, u64)> {
 }
 
 fn idle_wakeups(pid: u32, window: Duration) -> Option<i64> {
-    let output = Command::new("top")
-        .args([
+    let (pid, window) = (pid.to_string(), window.as_secs().to_string());
+    let text = output(
+        "top",
+        &[
             "-l",
             "2",
             "-s",
-            &window.as_secs().to_string(),
+            &window,
             "-pid",
-            &pid.to_string(),
+            &pid,
             "-stats",
             "pid,idlew",
-        ])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
+        ],
+    );
     let samples: Vec<i64> = text
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
-            (fields.next()? == pid.to_string())
-                .then(|| fields.next()?.trim_end_matches('+').parse().ok())?
+            (fields.next()? == pid).then(|| fields.next()?.trim_end_matches('+').parse().ok())?
         })
         .collect();
-    samples.last().copied()
+    // Only the second sample covers the window.
+    samples.get(1).copied()
 }
 
-fn calls(daemon: &Daemon, method: &str) -> usize {
-    daemon.log().matches(&format!("call {method}")).count()
+/// The log up to its last newline. The daemon only appends, so a later read extends these records
+/// and their length marks where a window starts.
+fn complete_log(daemon: &Daemon) -> Vec<u8> {
+    let mut log = std::fs::read(&daemon.log).expect("the daemon's log");
+    log.truncate(log.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
+    log
 }
 
-fn slowest_call<'a>(lines: impl Iterator<Item = &'a str>) -> Option<(&'a str, u64)> {
-    lines
-        .filter_map(|line| {
-            let (_, call) = line.split_once("] call ")?;
-            let (name, took) = call.rsplit_once(" took ")?;
-            Some((name, took.strip_suffix(" ms")?.parse().ok()?))
-        })
-        .max_by_key(|(_, ms)| *ms)
+fn adapter_calls(log: &[u8], from: usize) -> Vec<Value> {
+    let text = String::from_utf8_lossy(&log[from..]);
+    let mut methods = BTreeMap::<&str, (u64, u64)>::new();
+    for line in text.lines() {
+        let Some((method, ms)) = line.split_once("] call ").and_then(|(_, call)| {
+            let (method, took) = call.rsplit_once(" took ")?;
+            Some((method, took.strip_suffix(" ms")?.parse::<u64>().ok()?))
+        }) else {
+            continue;
+        };
+        let (count, max_ms) = methods.entry(method).or_default();
+        *count += 1;
+        *max_ms = (*max_ms).max(ms);
+    }
+    methods
+        .into_iter()
+        .map(|(method, (count, max_ms))| json!({ "method": method, "count": count, "max_ms": max_ms }))
+        .collect()
 }
 
 #[test]
@@ -146,6 +163,7 @@ fn bench() {
         query::<i64>(&state, "SELECT id FROM epoch")
     });
     let mut sessions = Vec::new();
+    let mut panes = 0;
     for i in 0..SESSIONS {
         let cwd = dir.path().join(format!("s{i}"));
         std::fs::create_dir_all(&cwd).unwrap();
@@ -156,10 +174,11 @@ fn bench() {
                 "ratio": 0.5, "before": shell_block("b", &cwd), "after": shell_block("c", &cwd) } } } } }] }),
         );
         let session = created["session_id"].as_str().unwrap().to_owned();
-        let first = created["initial_windows"][0]["block_ids"][0]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let blocks = created["initial_windows"][0]["block_ids"]
+            .as_array()
+            .unwrap();
+        panes += blocks.len();
+        let first = blocks[0].as_str().unwrap().to_owned();
         let pid = shell_pids(&server, &state, &session, &[&first])[0];
         db(&state)
             .execute_batch(&format!(
@@ -175,7 +194,7 @@ fn bench() {
         (query::<i64>(
             &state,
             "SELECT COUNT(*) FROM block WHERE fg_pid IS NOT NULL",
-        ) == Some(3 * SESSIONS as i64))
+        ) == Some(panes as i64))
         .then_some(())
     });
     std::thread::sleep(Duration::from_secs(2));
@@ -188,32 +207,37 @@ fn bench() {
         .expect("the relay");
 
     let before = usage(daemon_pid).1;
-    let wakeups = idle_wakeups(daemon_pid, Duration::from_secs(30));
+    let wakeups = idle_wakeups(daemon_pid, IDLE);
     let idle_cpu = usage(daemon_pid).1 - before;
     let memory = memory(&[daemon_pid, adapter, relay]);
 
-    let seen = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
     let stop = Arc::new(AtomicBool::new(false));
     let sampler = {
-        let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
+        let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
+            // A child's name changes when it execs; keep one row per PID with the last name.
+            let mut seen = BTreeMap::new();
             while !stop.load(Ordering::Relaxed) {
-                seen.lock().unwrap().extend(children(daemon_pid));
+                seen.extend(children(daemon_pid));
                 std::thread::sleep(Duration::from_millis(5));
             }
+            seen.into_iter()
+                .map(|(pid, name)| json!({ "pid": pid, "name": name }))
+                .collect::<Vec<_>>()
         })
     };
 
-    let views_before = calls(&daemon, "");
-    server
+    let titles_from = complete_log(&daemon).len();
+    let sent = server
         .cli()
         .args(["send", "-s", &sessions[0], "-b"])
         .arg(server.call("session.view", &json!({ "session_id": sessions[0] }))["windows"][0]["layers"][0]["blocks"][1]["block_id"].as_str().unwrap())
-        .arg("for i in $(seq 50); do printf '\\033]0;t%s\\007' $i; sleep 0.02; done\n")
+        .arg(format!("for i in $(seq {TITLE_CHANGES}); do printf '\\033]0;t%s\\007' $i; sleep 0.02; done\n"))
         .status()
         .unwrap();
+    assert!(sent.success(), "rex send: {sent}");
     std::thread::sleep(Duration::from_secs(3));
-    let title_calls = calls(&daemon, "") - views_before;
+    let title_calls = adapter_calls(&complete_log(&daemon), titles_from);
 
     server.kill();
     wait_until("the epoch to end", WAIT, || {
@@ -222,7 +246,7 @@ fn bench() {
             "SELECT end_reason FROM epoch WHERE end_reason IS NOT NULL",
         )
     });
-    let logged = daemon.log().lines().count();
+    let restore_from = complete_log(&daemon).len();
     let started = Instant::now();
     server = Server::start(dir.path(), Some(&bin));
     let instance = server.instance();
@@ -232,11 +256,13 @@ fn bench() {
         .then_some(())
     });
     let restore = started.elapsed();
-    let log = daemon.log();
+    let restore_calls = adapter_calls(&complete_log(&daemon), restore_from);
     stop.store(true, Ordering::Relaxed);
-    sampler.join().unwrap();
-    let (slowest, slowest_ms) =
-        slowest_call(log.lines().skip(logged)).expect("the restore's calls in the daemon's log");
+    let daemon_children = sampler.join().unwrap();
+    assert!(
+        !restore_calls.is_empty(),
+        "no restore calls in the daemon's log"
+    );
     let rex_version = server.call("server.version", &json!({}))["rex_version"].clone();
 
     let totals = |measure: fn(&(u64, u64)) -> u64| {
@@ -246,12 +272,20 @@ fn bench() {
     let report = json!({
         "rex_version": rex_version,
         "gogc": gogc,
-        "idle_30s": { "daemon_cpu_seconds": idle_cpu, "daemon_idle_wakeups": wakeups },
+        "idle": {
+            "window_seconds": IDLE.as_secs(),
+            "daemon_cpu_seconds": idle_cpu,
+            "daemon_idle_wakeups": wakeups,
+        },
         "memory_kib": { "rss": totals(|m| m.0), "phys_footprint": totals(|m| m.1) },
-        "title_changes_50_calls": title_calls,
-        "daemon_children": seen.lock().unwrap().iter().map(|(pid, name)| format!("{pid} {name}")).collect::<Vec<_>>(),
-        "resume_20_conversations_ms": restore.as_millis(),
-        "resume_slowest_call": { "call": slowest, "ms": slowest_ms },
+        "title_changes": { "requested": TITLE_CHANGES, "adapter_calls": title_calls },
+        "daemon_children": daemon_children,
+        "restore": {
+            "panes": panes,
+            "conversations": sessions.len(),
+            "elapsed_ms": restore.as_millis(),
+            "adapter_calls": restore_calls,
+        },
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }

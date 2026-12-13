@@ -163,9 +163,10 @@ impl Drop for Daemon {
 
 pub fn children(pid: u32) -> Vec<(u32, String)> {
     let output = Command::new("ps")
-        .args(["-axo", "pid=,ppid=,comm="])
+        .args(["-axo", "pid=,ppid=,ucomm="])
         .output()
         .unwrap();
+    assert!(output.status.success(), "ps: {}", output.status);
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
