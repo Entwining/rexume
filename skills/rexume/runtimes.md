@@ -20,7 +20,9 @@ Use the profile selected by `default_permissions`; pass no `-s`/`--sandbox` unle
 
 ### Answer a question card
 
-A Codex model's question appears as a collapsed card while its turn keeps running, and shows no options until opened. Open it with the key the card names, sent through `rex send-key`, then answer under the dialog rules in `agents`: choose an option, or paste free text into its free-text option, and submit; the reply is bound to that question. Enter pressed in the main composer instead removes the card and arrives as an unbound message, and Rex does not refuse that input. The card disappears when the asking turn ends; deliver an answer that arrives later, such as the user's, as next-turn input.
+Codex can ask a question while its turn keeps running. To catch new questions from one interactive worker, use `rexume task wait <id> --questions`. On exit 4, check the pane. If the card is gone, send no keystrokes. After answering or skipping the question, wait again for the result.
+
+A collapsed card shows no options. Open it with the key the card names, sent through `rex send-key`, then answer under the dialog rules in `agents`: choose an option, or paste free text into its free-text option, and submit; the reply is bound to that question. Enter pressed in the main composer instead removes the card and arrives as an unbound message, and Rex does not refuse that input. The card disappears when the asking turn ends; deliver an answer that arrives later, such as the user's, as next-turn input.
 
 ### Queue or steer a busy agent
 
