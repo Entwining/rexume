@@ -26,9 +26,9 @@ fn notice_world(dir: &Path, transcript: &Path, state: &str) -> Result<(Store, Un
         "UPDATE occupant SET transport = json_object('messaging_socket', ?1) WHERE block_lineage = 'a'",
         params![socket.to_string_lossy()],
     )?;
-    store.conn().execute(
-        "UPDATE task_round SET state = 'completed', result = 'Done.', result_ref = 'm1', finished_at = 0",
-        [],
+    store.conn().execute_batch(
+        "UPDATE block SET status = 'idle' WHERE lineage = 'a';
+         UPDATE task_round SET state = 'completed', result = 'Done.', result_ref = 'm1', finished_at = 0",
     )?;
     store.conn().execute(
         "INSERT INTO notice (id, task_id, round, kind, state, created_at)
