@@ -36,8 +36,7 @@ pub(super) fn register(
     id: &str,
     gate_pid: Option<i64>,
 ) -> Result<()> {
-    let session = caller.local_session(Some(new.worker))?;
-    let process = caller.rex.block_method(&session, new.worker, "process")?;
+    let process = caller.local_process(new.worker)?;
     let foreground = process.pointer("/foreground/pid").and_then(Value::as_i64);
     if new.result_file.is_some()
         && foreground.is_none()
@@ -49,7 +48,7 @@ pub(super) fn register(
             .map_or_else(|| "exited".into(), |code| exit_outcome(code).1);
         bail!(
             "the program in pane {worker} already {how}; \
-             `rex capture -s {session} -b {worker} --trim` shows its last output",
+             `rex capture -s {worker} -b {worker} --trim` shows its last output",
             worker = new.worker
         );
     }

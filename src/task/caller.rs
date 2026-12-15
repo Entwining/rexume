@@ -56,6 +56,18 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
 }
 
 impl Caller {
+    pub(super) fn local_process(&mut self, block: &str) -> Result<Value> {
+        if let Rex::Cli(cli) = &self.rex
+            && block.starts_with("block:")
+        {
+            let list = cli.call_in(Some(block), "session.list_blocks", &json!({}))?;
+            on_host(&list, block, self.host.as_deref())?;
+            return Ok(cli.block_method(block, "process")?);
+        }
+        let session = self.local_session(Some(block))?;
+        Ok(self.rex.block_method(&session, block, "process")?)
+    }
+
     pub(super) fn local_session(&mut self, block: Option<&str>) -> Result<String> {
         let block = block.unwrap_or(&self.block);
         let session = self
