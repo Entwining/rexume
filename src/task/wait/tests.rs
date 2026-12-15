@@ -238,48 +238,22 @@ fn with_codex(dir: &Path, transcript: &Path) -> Result<Store> {
 }
 
 #[test]
-fn a_new_wait_skips_old_cards_and_leaves_the_result_to_the_next_wait() -> Result<()> {
+fn a_watch_skips_old_cards_even_when_an_unrelated_record_arrives() -> Result<()> {
     use std::io::Write as _;
     let dir = tempfile::tempdir()?;
     let mut transcript = record(&[CARD])?;
-    let mut store = with_codex(dir.path(), transcript.path())?;
-    let wal = dir.path().join("state.db-wal");
-    let wait = |store: &mut Store, duration| {
-        wait_for(
-            store,
-            &wal,
-            "t",
-            1,
-            Instant::now() + duration,
-            Some(("i1", "a")),
-        )
-    };
-    let writer = thread::spawn(move || -> Result<_> {
-        thread::sleep(Duration::from_millis(300));
-        writeln!(transcript, "{}", CARD.replace("\"q\"", "\"second\""))?;
-        Ok(transcript)
-    });
-    let returned = wait(&mut store, Duration::from_secs(5))?;
-    let _file = writer
-        .join()
-        .map_err(|_| anyhow::anyhow!("writer panicked"))??;
-    assert_eq!(returned, Returned::Question);
-    let state: (String, Option<i64>) =
-        store
-            .conn()
-            .query_row("SELECT state, waiter_pid FROM task_round", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
-    assert_eq!(state, ("running".into(), None));
-    assert!(notice_states(&store)?.is_empty());
-    assert_eq!(
-        wait(&mut store, Duration::from_millis(50))?,
-        Returned::TimedOut
+    let store = with_codex(dir.path(), transcript.path())?;
+    let mut queue = Queue::new()?;
+    let mut watch = question::Watch::default();
+    watch.follow(
+        &mut queue,
+        question::worker(store.conn(), "t", 1, ("i1", "a"))?,
     );
-    store.conn().execute_batch(
-        "UPDATE task_round SET state='completed',finished_at=2,result='ok',result_ref='turn'",
-    )?;
-    assert_eq!(wait(&mut store, Duration::ZERO)?, Returned::Finished);
+    let wal = dir.path().join("state.db-wal");
+    writeln!(transcript, "{{}}")?;
+    assert!(!watch.wait(&mut queue, &wal, Instant::now() + Duration::from_millis(50))?);
+    writeln!(transcript, "{CARD}")?;
+    assert!(watch.wait(&mut queue, &wal, Instant::now() + Duration::from_secs(2))?);
     Ok(())
 }
 
@@ -296,8 +270,10 @@ fn a_card_read_before_a_takeover_or_server_restart_cannot_end_the_wait() -> Resu
     for change in [
         "UPDATE block SET fg_changes=1 WHERE lineage='b'",
         "UPDATE block SET fg_pid=101 WHERE lineage='b'",
-        "UPDATE occupant SET pid=101 WHERE block_lineage='b'",
-        "UPDATE occupant SET pid=11 WHERE block_lineage='a'",
+        "UPDATE occupant SET pid=101 WHERE block_lineage='b';
+         UPDATE block SET fg_pid=101,status_pid=101 WHERE lineage='b'",
+        "UPDATE occupant SET pid=11 WHERE block_lineage='a';
+         UPDATE block SET fg_pid=11 WHERE lineage='a'",
         "DELETE FROM live WHERE lineage='a'",
         "UPDATE epoch SET ended_at=5,end_reason='disconnected'",
         "INSERT INTO epoch(instance_id,started_at) VALUES ('i1',6)",

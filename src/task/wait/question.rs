@@ -106,9 +106,7 @@ impl Watch {
                 return Ok(());
             }
         }
-        let mut lines = Lines::new(path, path.metadata()?.len());
-        // Pin the inode now so the first write can detect a replacement too.
-        lines.read()?;
+        let lines = Lines::at_end(path)?;
         self.active = Some((worker, lines));
         Ok(())
     }
