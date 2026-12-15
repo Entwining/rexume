@@ -157,7 +157,7 @@ impl Cli {
         )
     }
 
-    fn call_in(
+    pub(crate) fn call_in(
         &self,
         session: Option<&str>,
         method: &str,

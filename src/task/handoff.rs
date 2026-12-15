@@ -25,8 +25,7 @@ pub fn handoff(dir: &Path, id: &str, to: &str) -> Result<Value> {
         target.lineage != owner.lineage,
         "pass a different pane to receive task {id}"
     );
-    let session = owner.local_session(Some(to))?;
-    let process = owner.rex.block_method(&session, to, "process")?;
+    let process = owner.local_process(to)?;
     ensure!(
         process.pointer("/foreground/pid").and_then(Value::as_i64) == Some(target.pid),
         "pane {to} no longer runs the recorded conversation in the foreground"
