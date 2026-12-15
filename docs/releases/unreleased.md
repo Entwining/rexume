@@ -1,0 +1,1 @@
+`rexume task wait ID --questions` can now return early with exit status 4 when a Codex worker asks a question while it keeps working. Check the pane before answering and wait again for the result. Without the flag, waiting works as before.

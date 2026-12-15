@@ -19,6 +19,7 @@ use clap::ValueEnum as _;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use serde_json::{Map, Value};
 
+pub use codex::asked;
 pub use lines::{Lines, Taken, Tracker, last_turn};
 use lines::{Sealed, Span};
 pub use receipt::Receipt;

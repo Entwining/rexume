@@ -1,3 +1,5 @@
+mod question;
+
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -17,6 +19,7 @@ use crate::store::{Store, now_ms};
 pub enum Returned {
     Finished,
     Blocked,
+    Question,
     TimedOut,
 }
 
@@ -24,7 +27,12 @@ const WAL: Token = 0;
 /// A waiter that dies writes nothing to the log, so the one behind it watches its exit.
 const HOLDER_EXIT: Token = 1;
 
-pub fn wait(state_dir: &Path, id: &str, timeout: Duration) -> Result<(Value, Returned)> {
+pub fn wait(
+    state_dir: &Path,
+    id: &str,
+    timeout: Duration,
+    questions: bool,
+) -> Result<(Value, Returned)> {
     let until = Instant::now() + timeout;
     let mut store = Store::open(state_dir)?;
     let caller = caller(&store)?;
@@ -36,12 +44,18 @@ pub fn wait(state_dir: &Path, id: &str, timeout: Duration) -> Result<(Value, Ret
         id,
         round,
         until,
+        questions.then_some((caller.instance.as_str(), caller.lineage.as_str())),
     )?;
     if returned == Returned::Finished {
         snapshot::after(&mut store, id)?;
     }
     let mut task = shown(store.conn(), store.dir(), &caller.instance, id, Some(round))?;
     task["timed_out"] = json!(returned == Returned::TimedOut);
+    if returned == Returned::Question {
+        task["question_hint"] = json!(
+            "The worker asked a question. Check the current pane before answering. Leave it alone if someone else is using it. Wait again for the result."
+        );
+    }
     Ok((task, returned))
 }
 
@@ -51,11 +65,14 @@ pub(super) fn wait_for(
     id: &str,
     round: i64,
     until: Instant,
+    owner: Option<(&str, &str)>,
 ) -> Result<Returned> {
     let pid = i64::from(std::process::id());
     let mut queue = Queue::new()?;
     queue.file(wal, WAL)?;
     let mut waiter = None;
+    let mut watch = question::Watch::default();
+    let mut asked = false;
     loop {
         // `proc::alive` reads `/proc` on Linux, so it runs before the write transaction, which
         // then replaces only the holder found gone here.
@@ -69,7 +86,15 @@ pub(super) fn wait_for(
         // too: a commit that wrote the log before the watch existed fires nothing.
         let tx = store.write()?;
         let now = stand(&tx, id, round, pid, gone, waiter.as_ref())?;
-        let returned = match returns(&tx, id, round, &now)? {
+        let outcome = returns(&tx, id, round, &now)?;
+        let worker = match owner {
+            Some(owner) if now == Waiter::Registered && outcome.is_none() => {
+                question::worker(&tx, id, round, owner)?
+            }
+            _ => None,
+        };
+        let returned = match outcome {
+            None if asked && watch.matches(worker.as_ref()) => Some(Returned::Question),
             None if Instant::now() >= until => Some(Returned::TimedOut),
             returned => returned,
         };
@@ -83,6 +108,7 @@ pub(super) fn wait_for(
         if let Some(returned) = returned {
             return Ok(returned);
         }
+        watch.follow(&mut queue, worker);
         let watched = match waiter {
             Some(Waiter::Behind { holder, .. }) => Some(holder),
             _ => None,
@@ -94,13 +120,11 @@ pub(super) fn wait_for(
             _ => false,
         };
         waiter = Some(now);
+        asked = false;
         if unwatched {
             continue;
         }
-        let fired = queue.wait(Some(until.saturating_duration_since(Instant::now())))?;
-        if fired.iter().any(|f| f.gone) {
-            queue.file(wal, WAL)?;
-        }
+        asked = watch.wait(&mut queue, wal, until)?;
     }
 }
 

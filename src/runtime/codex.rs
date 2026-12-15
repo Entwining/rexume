@@ -74,6 +74,42 @@ pub fn send(target: &Target, text: &str) -> Result<Sent> {
     })
 }
 
+/// Only completed cards count. A reply or turn boundary in the same read cancels the hint.
+/// A skipped card may leave no record at all.
+pub fn asked(lines: &mut Lines, thread: &str) -> Result<bool> {
+    let batch = lines.read()?;
+    anyhow::ensure!(!batch.restarted, "Codex replaced or cut its record");
+    let mut question = false;
+    for record in batch {
+        let record = record?;
+        if record["type"] != "event_msg" {
+            continue;
+        }
+        let payload = &record["payload"];
+        let item = &payload["item"];
+        let present = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+        match payload["type"].as_str() {
+            Some("task_started" | "task_complete" | "turn_aborted") => question = false,
+            Some("item_completed") if payload["thread_id"] == thread => {
+                if item["type"] == "UserMessage" {
+                    question = false;
+                } else if item["type"] == "AgentMessage"
+                    && item["delivery"] == "async"
+                    && present(&payload["turn_id"])
+                    && present(&item["id"])
+                    && item["questions"]
+                        .as_array()
+                        .is_some_and(|qs| !qs.is_empty() && qs.iter().all(|q| present(&q["title"])))
+                {
+                    question = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(question)
+}
+
 pub fn received(record: &Value) -> bool {
     record.get("type").and_then(Value::as_str) == Some("response_item")
         && record.pointer("/payload/role").and_then(Value::as_str) == Some("user")
@@ -139,6 +175,33 @@ mod tests {
     use super::super::tests::{settings, transcript};
     use super::super::{Runtime, last_turn, token};
     use super::*;
+
+    #[test]
+    fn only_new_complete_questions_in_the_workers_thread_count() -> Result<()> {
+        let card = r#"{"type":"event_msg","payload":{"type":"item_completed","thread_id":"w","turn_id":"t","item":{"type":"AgentMessage","id":"q","delivery":"async","questions":[{"title":"Order?"}]}}}"#;
+        let reply = r#"{"type":"event_msg","payload":{"type":"item_completed","thread_id":"w","item":{"type":"UserMessage"}}}"#;
+        let end = r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#;
+        let question = |rows: &[&str]| asked(&mut Lines::new(transcript(rows).path(), 0), "w");
+        assert!(question(&[card])?);
+        assert!(!question(&[card, reply])?);
+        assert!(!question(&[card, end])?);
+        for invalid in [
+            card.replace("async", "sync"),
+            card.replace("Order?", ""),
+            card.replace("item_completed", "item_started"),
+            card.replace("\"w\"", "\"other\""),
+        ] {
+            assert!(!question(&[&invalid])?);
+        }
+        let mut file = transcript(&[]);
+        let mut lines = Lines::new(file.path(), 0);
+        write!(file, "{card}")?;
+        assert!(!asked(&mut lines, "w")?);
+        writeln!(file)?;
+        assert!(asked(&mut lines, "w")?);
+        assert!(!asked(&mut lines, "w")?);
+        Ok(())
+    }
 
     #[test]
     fn turn_states_follow_the_records() -> Result<()> {
