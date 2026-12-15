@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::task;
 
 const BLOCKED: u8 = 3;
+const QUESTION: u8 = 4;
 /// The status coreutils `timeout` exits with when its time runs out.
 const TIMED_OUT: u8 = 124;
 const META_LIMIT: usize = 1024;
@@ -98,6 +99,9 @@ pub(super) enum Command {
         /// How long to wait before giving up
         #[arg(long, value_name = "SECONDS", default_value_t = 600)]
         timeout: u64,
+        /// Also exit 4 for a new optional question from a working Codex worker
+        #[arg(long)]
+        questions: bool,
     },
     /// Acknowledge a finished round's result
     ///
@@ -200,8 +204,13 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
         ),
         Command::List => task::list(dir),
         Command::Show { task, round } => task::show(dir, &task.id, round.round),
-        Command::Wait { task, timeout } => {
-            let (value, returned) = task::wait(dir, &task.id, Duration::from_secs(timeout))?;
+        Command::Wait {
+            task,
+            timeout,
+            questions,
+        } => {
+            let (value, returned) =
+                task::wait(dir, &task.id, Duration::from_secs(timeout), questions)?;
             return Ok((value, exit_status(returned)));
         }
         Command::Ack { task, round } => task::ack(dir, &task.id, round.round),
@@ -217,6 +226,7 @@ fn exit_status(returned: task::Returned) -> u8 {
     match returned {
         task::Returned::Finished => 0,
         task::Returned::Blocked => BLOCKED,
+        task::Returned::Question => QUESTION,
         task::Returned::TimedOut => TIMED_OUT,
     }
 }
@@ -230,6 +240,7 @@ mod tests {
         for (returned, status) in [
             (task::Returned::Finished, 0),
             (task::Returned::Blocked, 3),
+            (task::Returned::Question, 4),
             (task::Returned::TimedOut, 124),
         ] {
             assert_eq!(exit_status(returned), status, "{returned:?}");

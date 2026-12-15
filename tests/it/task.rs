@@ -12,6 +12,7 @@ mod abandon;
 mod blocked;
 mod detached;
 mod orchestration;
+mod question;
 mod queue;
 mod run;
 mod snapshot;
