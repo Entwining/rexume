@@ -9,6 +9,7 @@ use crate::store::{Store, lineage_of};
 pub(super) struct Caller {
     pub(super) rex: Rex,
     pub(super) instance: String,
+    pub(super) asked_at: i64,
     host: Option<String>,
     pub(super) block: String,
     pub(super) lineage: String,
@@ -24,6 +25,7 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
         .to_string_lossy()
         .into_owned();
     let mut rex = Rex::Cli(Cli::from_env()?);
+    let asked_at = crate::store::now_ms();
     let status = rex.call("server.status", &json!({}))?;
     let instance = require_str(&status, "/instance_id")?;
     let host = str_at(&status, "/host_id").map(str::to_owned);
@@ -44,6 +46,7 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
     Ok(Caller {
         rex,
         instance,
+        asked_at,
         host,
         block,
         lineage,
@@ -53,11 +56,17 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
 }
 
 impl Caller {
-    pub(super) fn refuse_remote(&mut self, session: &str, worker: &str) -> Result<()> {
+    pub(super) fn local_session(&mut self, block: Option<&str>) -> Result<String> {
+        let block = block.unwrap_or(&self.block);
+        let session = self
+            .rex
+            .block_session(block)?
+            .with_context(|| format!("pane {block} is not on the server"))?;
         let list = self
             .rex
             .call("session.list_blocks", &json!({ "session_id": session }))?;
-        on_host(&list, worker, self.host.as_deref())
+        on_host(&list, block, self.host.as_deref())?;
+        Ok(session)
     }
 }
 

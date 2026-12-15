@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::LazyLock;
 
 use anyhow::Result;
@@ -46,7 +47,14 @@ impl Reading {
 }
 
 pub(super) fn read_result(path: &str) -> Result<String, String> {
-    let file = match File::open(path) {
+    let file = match File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) if !file.metadata().is_ok_and(|m| m.is_file()) => {
+            return Err(format!("exited 0 but `{path}` is not a regular file"));
+        }
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(format!("exited 0 but `{path}` does not exist"));
@@ -168,4 +176,17 @@ pub(super) fn taken(conn: &Connection, task: &str) -> Result<Taken> {
         taken.answers.extend(answer);
     }
     Ok(taken)
+}
+
+#[test]
+fn a_result_must_be_a_regular_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("answer");
+    std::fs::write(&output, "ok")?;
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&output, &link)?;
+    assert!(read_result(&link.to_string_lossy()).is_err());
+    assert!(read_result(&dir.path().to_string_lossy()).is_err());
+    assert_eq!(read_result(&output.to_string_lossy()), Ok("ok".to_owned()));
+    Ok(())
 }

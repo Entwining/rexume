@@ -158,6 +158,12 @@ enum Command {
         #[command(flatten)]
         state: StateDir,
     },
+    /// Wait for task registration before executing a worker
+    #[command(hide = true)]
+    Worker {
+        /// The socket of the process registering the worker
+        socket: PathBuf,
+    },
     /// Carry the daemon's connection for the script `rex do` runs
     #[command(hide = true)]
     Relay {
@@ -226,6 +232,7 @@ pub fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<Option<(Value, u8)>> {
     match command {
+        Command::Worker { socket } => crate::task::worker(&socket).map(|()| None),
         Command::Install(server) => {
             server.warn_ignored();
             let dirs = install::Dirs::from_env(&home()?);

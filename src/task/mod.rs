@@ -5,12 +5,15 @@ mod cleanup;
 mod evidence;
 mod follow;
 mod gone;
+mod handoff;
 mod notice;
 mod outcome;
+mod output;
 mod queue;
 mod register;
 mod request;
 mod snapshot;
+mod start;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wait;
@@ -29,6 +32,7 @@ use crate::runtime::{Runtime, Tracker};
 use crate::store::Store;
 
 use caller::{caller, owned};
+use output::shown;
 
 pub use acknowledge::{abandon, ack, release};
 pub use blocked::{EndReason, end_blocked_episodes};
@@ -36,10 +40,12 @@ pub use cleanup::{close_unfocused, held, hold, keep, release_held, retired_worke
 pub use evidence::{is_run, is_worker};
 pub use follow::Follow;
 pub use gone::{block_gone, end_left_to_server};
+pub use handoff::handoff;
 pub use notice::{orphaned_sends, undelivered};
 pub use register::{MESSAGE_LIMIT, NewTask, add, next, refuse_too_large, send};
 pub use snapshot::sweep as sweep_snapshots;
-pub use wait::{Returned, wait};
+pub use start::{Launch, start, worker};
+pub use wait::{Returned, WaitMode, wait};
 
 pub const VERSION: u32 = 1;
 const LIST_VERSION: u32 = 2;
@@ -205,14 +211,6 @@ fn turns(conn: &Connection, state_dir: &Path, id: &str) -> Result<Option<Tracker
     Ok((!tracker.replaced()).then_some(tracker))
 }
 
-#[derive(Serialize)]
-struct Shown {
-    version: u32,
-    #[serde(flatten)]
-    task: Task,
-    result: Option<String>,
-}
-
 pub fn list(state_dir: &Path) -> Result<Value> {
     let store = Store::open(state_dir)?;
     let caller = caller(&store)?;
@@ -238,39 +236,6 @@ pub fn list(state_dir: &Path) -> Result<Value> {
     }
     let notices = notice::undelivered(store.conn(), Some((caller.runtime, &caller.native_id)))?;
     Ok(json!({ "version": LIST_VERSION, "tasks": tasks, "undelivered_notices": notices }))
-}
-
-fn shown(
-    conn: &Connection,
-    state_dir: &Path,
-    instance: &str,
-    id: &str,
-    round: Option<i64>,
-) -> Result<Value> {
-    let mut found = conn
-        .query_row(
-            &format!(
-                "SELECT {COLUMNS}, r.result FROM task t JOIN task_round r ON r.task_id = t.id
-                 {LIVE_WORKER} {request} WHERE t.id = ?2
-                   AND r.round = COALESCE(?3, {current})",
-                request = *ROUND_REQUEST,
-                current = *CURRENT_ROUND
-            ),
-            params![instance, id, round],
-            |row| {
-                Ok(Shown {
-                    version: VERSION,
-                    task: Task::from_row(row)?,
-                    result: row.get(21)?,
-                })
-            },
-        )
-        .optional()?
-        .with_context(|| format!("task {id} has no round {}", round.unwrap_or_default()))?;
-    found.task.unread = unread(conn, state_dir, id)?;
-    found.task.queued = queue::rounds(conn, id)?;
-    found.task.snapshot = snapshot::shown(conn, state_dir, id, found.task.round)?;
-    Ok(serde_json::to_value(found)?)
 }
 
 pub fn show(state_dir: &Path, id: &str, round: Option<i64>) -> Result<Value> {

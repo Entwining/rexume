@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use anyhow::{Result, bail};
+use rusqlite::{Connection, Transaction, params};
 use serde_json::Value;
 
 use super::acknowledge::acknowledge_all;
@@ -9,8 +9,10 @@ use super::blocked::START_STATE;
 use super::outcome::exit_outcome;
 use super::{caller, finished, latest_finished, owned, round_state, shown, snapshot, unread};
 use super::{notice, queue};
-use crate::runtime::Runtime;
 use crate::store::{Store, ensure_lineage, new_id, now_ms};
+
+mod worker;
+use worker::{occupant_of, refuse_shared_result, refuse_taken};
 
 pub struct NewTask<'a> {
     pub worker: &'a str,
@@ -20,15 +22,21 @@ pub struct NewTask<'a> {
     pub meta: &'a str,
 }
 
-pub fn add(state_dir: &Path, new: &NewTask) -> Result<Value> {
+pub fn add(state_dir: &Path, id: &str, new: &NewTask) -> Result<Value> {
     let mut store = Store::open(state_dir)?;
-    let asked_at = now_ms();
     let mut caller = caller(&store)?;
-    let session = caller
-        .rex
-        .block_session(new.worker)?
-        .with_context(|| format!("pane {} is not on the server", new.worker))?;
-    caller.refuse_remote(&session, new.worker)?;
+    register(&mut store, &mut caller, new, id, None)?;
+    shown(store.conn(), store.dir(), &caller.instance, id, None)
+}
+
+pub(super) fn register(
+    store: &mut Store,
+    caller: &mut super::caller::Caller,
+    new: &NewTask,
+    id: &str,
+    gate_pid: Option<i64>,
+) -> Result<()> {
+    let session = caller.local_session(Some(new.worker))?;
     let process = caller.rex.block_method(&session, new.worker, "process")?;
     let foreground = process.pointer("/foreground/pid").and_then(Value::as_i64);
     if new.result_file.is_some()
@@ -45,11 +53,16 @@ pub fn add(state_dir: &Path, new: &NewTask) -> Result<Value> {
             worker = new.worker
         );
     }
-    let id = new_id();
+    if gate_pid.is_some() && foreground != gate_pid {
+        bail!(
+            "the launch process in pane {} is no longer in the foreground",
+            new.worker
+        );
+    }
     let (worktree, worktree_note) = snapshot::worktree(&process);
     let before = worktree
         .as_deref()
-        .map(|worktree| snapshot::take(&mut store, &id, worktree));
+        .map(|worktree| snapshot::take(store, id, worktree));
     let registered = store.write().and_then(|tx| {
         let now = now_ms();
         let worker = ensure_lineage(&tx, &caller.instance, new.worker)?;
@@ -60,7 +73,8 @@ pub fn add(state_dir: &Path, new: &NewTask) -> Result<Value> {
             );
         }
         refuse_taken(&tx, &worker, new.worker)?;
-        refuse_stopped(&tx, &caller.instance, asked_at)?;
+        refuse_shared_result(&tx, new.result_file)?;
+        refuse_stopped(&tx, &caller.instance, caller.asked_at)?;
         let bound = match foreground {
             Some(pid) => occupant_of(&tx, &worker, &caller.instance, pid)?,
             None => None,
@@ -95,15 +109,15 @@ pub fn add(state_dir: &Path, new: &NewTask) -> Result<Value> {
                 worktree_note,
             ],
         )?;
-        insert_round(&tx, &id, 1, now)?;
+        insert_round(&tx, id, 1, now)?;
         if let Some(before) = &before {
-            snapshot::record_before(&tx, &id, 1, before)?;
+            snapshot::record_before(&tx, id, 1, before)?;
         }
         Ok(tx.commit()?)
     });
     if let Err(e) = registered {
         if before.is_some()
-            && let Err(cleanup) = snapshot::discard(&mut store, &id)
+            && let Err(cleanup) = snapshot::discard(store, id)
         {
             log::warn!(
                 "task {id}: failed to delete the snapshot of a failed registration: {cleanup:#}"
@@ -111,42 +125,7 @@ pub fn add(state_dir: &Path, new: &NewTask) -> Result<Value> {
         }
         return Err(e);
     }
-    shown(store.conn(), store.dir(), &caller.instance, &id, None)
-}
-
-fn occupant_of(
-    conn: &Connection,
-    lineage: &str,
-    instance: &str,
-    pid: i64,
-) -> Result<Option<(Runtime, String, i64)>> {
-    Ok(conn
-        .query_row(
-            "SELECT runtime, native_id, start_position FROM occupant
-             WHERE block_lineage = ?1 AND pid = ?2 AND (instance_id IS NULL OR instance_id = ?3)",
-            params![lineage, pid, instance],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?)
-}
-
-fn refuse_taken(conn: &Connection, lineage: &str, block: &str) -> Result<()> {
-    let holder: Option<(String, bool)> = conn
-        .query_row(
-            "SELECT id, released_at IS NULL FROM task
-             WHERE worker_lineage = ?1 AND (released_at IS NULL OR pane_state = 'closing')",
-            params![lineage],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    match holder {
-        Some((id, true)) => bail!(
-            "pane {block} is the worker of task {id}, which is not released; send that task another \
-             round, or release it first"
-        ),
-        Some((_, false)) => bail!("rexume is closing pane {block}"),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 /// `asked_at` is before `instance` answered. The daemon commits an epoch before it settles the
