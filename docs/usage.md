@@ -73,13 +73,13 @@ The skill starts a worker nobody needs to watch in a detached pane of the orches
 
 With Rex's Let agents name sessions setting on, Rex's session-start hook tells an agent that runs it to name the session that holds its pane, workers included; `rex skill status` lists the agents that run the hook, such as Claude Code and Codex. The skill begins the task of each worker agent it starts in the orchestrator's session by saying that the orchestrator owns the session name. That is an instruction the worker reads, not a restriction Rexume enforces, so a worker can still rename the session.
 
-Run task commands from the orchestrator's own Rex pane. They find the orchestrator through `REX_BLOCK`. Register the worker right after starting it, with its pane's block ID:
+Run task commands from the orchestrator's own Rex pane. They find the orchestrator through `REX_BLOCK`. Start a worker from there. Rexume records its task before the program runs.
 
 ```sh
-rexume task add --worker "$WORKER_BLOCK" --title 'review the parser'
+rexume task start --key parser-1 --title 'review the parser' --interactive -- claude 'Review the parser'
 ```
 
-`task add` prints the task. Its `id` is the `ID` the following commands take. The result is the first turn the worker finishes after it starts. That [can be an answer finished before registration](cli.md#task).
+Use `--tab Review` to watch the worker, or omit it to keep the worker out of the tab list. For a pane you just started yourself, use `rexume task add --worker "$WORKER_BLOCK" --title 'review the parser'`. Either command's `id` is the `ID` the following commands take. For a manually started worker, [the first turn can finish before registration](cli.md#task).
 
 ### Read, acknowledge, and release
 
@@ -93,6 +93,10 @@ rexume task ack ID --round N
 Once you have handled every round and are done with the worker, `rexume task release ID` also acknowledges its rounds. The daemon can then close a disposable worker's pane, but only if nothing has happened in it since the result. After a restart, it closes a released worker's restored pane once the shell's line editor is active at an empty prompt. Otherwise it keeps the pane.
 
 To wait in the orchestrator's own turn, run `rexume task wait ID`. Its JSON identifies the round it waited on and includes the result when its state is `completed`. Exit status 0 also covers a round that ended without a result. When the worker stops on a question or permission dialog, Rexume sends one notice for that stop or returns it to the waiter with exit status 3. A blocked notice needs no acknowledgement.
+
+With two reviews in flight, `rexume task wait ID1 ID2 --any` lets you read the first finished review while the other continues. Use `--all` when you need both. Check each returned state and read the indicated round with `task show ID --round N`. After a timeout, check `round_created_at` and `worker_status` before looking at the pane.
+
+Only the current owner can run `rexume task handoff ID --to BLOCK`. The recipient finds the task in `task list`.
 
 Codex can ask a question while it keeps working. To check for these questions while waiting, use `rexume task wait ID --questions`. On exit 4, inspect the worker's pane. The card may already be answered, skipped or gone. Leave it alone if someone else is using the pane. Answer only within the authority you already have, then keep waiting for the result. If you were busy or restarted, check the screen yourself. Rexume never queues these hints or replays earlier questions.
 

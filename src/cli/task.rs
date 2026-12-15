@@ -11,16 +11,17 @@ use serde_json::{Map, Value};
 use crate::task;
 
 const BLOCKED: u8 = 3;
-const QUESTION: u8 = 4;
 /// The status coreutils `timeout` exits with when its time runs out.
 const TIMED_OUT: u8 = 124;
 const META_LIMIT: usize = 1024;
 
 pub(super) const EXAMPLES: &str = "\
 Examples:
+  rexume task start --key parser-1 --title review --interactive -- claude 'Review the parser'
   rexume task add --worker \"$WORKER_BLOCK\" --title 'review the parser'
   rexume task add --worker \"$WORKER_BLOCK\" --title 'run the suite' --result-file /tmp/suite.md
   rexume task wait ID --timeout 300
+  rexume task wait ID1 ID2 --any
   rexume task show ID --round 2
   rexume task send ID --message-file /tmp/next-step.md
   rexume task next ID
@@ -28,7 +29,7 @@ Examples:
 
 #[derive(clap::Args)]
 pub(super) struct TaskId {
-    /// The task ID that `task add` printed
+    /// The task ID that `task start` or `task add` printed
     #[arg(value_name = "ID")]
     id: String,
 }
@@ -42,6 +43,45 @@ pub(super) struct Round {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
+    /// Register a worker before running it in a detached pane or a background tab
+    Start {
+        /// Unique request key for this owner, retained even after a failed launch
+        #[arg(long)]
+        key: String,
+        /// Task title and worker pane label
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        title: String,
+        /// Worker directory (defaults to this process's working directory)
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Open a background tab with this name instead of a detached pane
+        #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
+        tab: Option<String>,
+        /// Collect the first turn of an interactive agent
+        #[arg(
+            long,
+            required_unless_present = "result_file",
+            conflicts_with = "result_file"
+        )]
+        interactive: bool,
+        /// Collect an unused absolute file path after exit zero
+        #[arg(long, value_name = "PATH", value_parser = absolute_path)]
+        result_file: Option<PathBuf>,
+        /// Leave the worker's pane open after release
+        #[arg(long)]
+        keep_pane: bool,
+        /// Program and arguments, passed directly after --
+        #[arg(last = true, required = true, num_args=1.., value_name="COMMAND")]
+        command: Vec<String>,
+    },
+    /// Transfer this task to the recorded conversation in another pane
+    Handoff {
+        #[command(flatten)]
+        task: TaskId,
+        /// The recipient's Rex block ID
+        #[arg(long, value_name = "BLOCK")]
+        to: String,
+    },
     /// Register a worker pane working on a task for this conversation
     ///
     /// Without --result-file the worker is an interactive conversation, and the first turn it
@@ -91,17 +131,24 @@ pub(super) enum Command {
     /// Wait until the task's open or latest round finishes or its worker blocks, then show it
     ///
     /// Exits 3 when the worker is blocked on a dialog or a question that no notice or earlier wait
-    /// reported, and 124 when the timeout passes first; the task is printed either way, with
-    /// `timed_out`.
+    /// reported, and 124 when the timeout passes first. With --any or --all, prints a summary
+    /// of all selected rounds. Otherwise prints one task with its result and timed_out.
     Wait {
-        #[command(flatten)]
-        task: TaskId,
+        /// One task ID, or several distinct IDs with --any or --all
+        #[arg(required=true, value_name="ID", num_args=1..)]
+        ids: Vec<String>,
+        /// Return a summary when any selected round finishes
+        #[arg(long, conflicts_with = "all")]
+        any: bool,
+        /// Return a summary when all selected rounds finish
+        #[arg(long)]
+        all: bool,
+        /// Also exit 4 for a new optional question from a working Codex worker
+        #[arg(long, conflicts_with_all = ["any", "all"])]
+        questions: bool,
         /// How long to wait before giving up
         #[arg(long, value_name = "SECONDS", default_value_t = 600)]
         timeout: u64,
-        /// Also exit 4 for a new optional question from a working Codex worker
-        #[arg(long)]
-        questions: bool,
     },
     /// Acknowledge a finished round's result
     ///
@@ -186,31 +233,77 @@ fn absolute_path(text: &str) -> Result<PathBuf, &'static str> {
 }
 
 pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
+    let _locks = locks::acquire(&command, dir)?;
     let value = match command {
+        Command::Start {
+            key,
+            title,
+            cwd,
+            tab,
+            interactive: _,
+            result_file,
+            keep_pane,
+            command,
+        } => {
+            let cwd = std::fs::canonicalize(cwd.unwrap_or_else(|| PathBuf::from(".")))
+                .context("cannot resolve worker directory")?;
+            let meta = meta(std::env::var_os("REXUME_TASK_META"))?;
+            let (id, _lock) = locks::reserve(dir)?;
+            task::start(
+                dir,
+                &id,
+                &task::Launch {
+                    key: &key,
+                    title: &title,
+                    cwd: &cwd,
+                    tab: tab.as_deref(),
+                    result_file: result_file.as_deref(),
+                    keep_pane,
+                    command: &command,
+                    meta: &meta,
+                },
+            )
+        }
+        Command::Handoff { task, to } => task::handoff(dir, &task.id, &to),
         Command::Add {
             worker,
             title,
             result_file,
             keep_pane,
-        } => task::add(
-            dir,
-            &task::NewTask {
-                worker: &worker,
-                title: &title,
-                result_file: result_file.as_deref(),
-                keep_pane,
-                meta: &meta(std::env::var_os("REXUME_TASK_META"))?,
-            },
-        ),
+        } => {
+            let meta = meta(std::env::var_os("REXUME_TASK_META"))?;
+            let (id, _lock) = locks::reserve(dir)?;
+            task::add(
+                dir,
+                &id,
+                &task::NewTask {
+                    worker: &worker,
+                    title: &title,
+                    result_file: result_file.as_deref(),
+                    keep_pane,
+                    meta: &meta,
+                },
+            )
+        }
         Command::List => task::list(dir),
         Command::Show { task, round } => task::show(dir, &task.id, round.round),
         Command::Wait {
-            task,
-            timeout,
+            ids,
+            any,
+            all,
             questions,
+            timeout,
         } => {
-            let (value, returned) =
-                task::wait(dir, &task.id, Duration::from_secs(timeout), questions)?;
+            let mode = if any {
+                task::WaitMode::Any
+            } else if all {
+                task::WaitMode::All
+            } else if questions {
+                task::WaitMode::Questions
+            } else {
+                task::WaitMode::One
+            };
+            let (value, returned) = task::wait(dir, &ids, mode, Duration::from_secs(timeout))?;
             return Ok((value, exit_status(returned)));
         }
         Command::Ack { task, round } => task::ack(dir, &task.id, round.round),
@@ -226,70 +319,11 @@ fn exit_status(returned: task::Returned) -> u8 {
     match returned {
         task::Returned::Finished => 0,
         task::Returned::Blocked => BLOCKED,
-        task::Returned::Question => QUESTION,
+        task::Returned::Question => 4,
         task::Returned::TimedOut => TIMED_OUT,
     }
 }
 
+mod locks;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn task_wait_exits_by_why_it_returned() {
-        for (returned, status) in [
-            (task::Returned::Finished, 0),
-            (task::Returned::Blocked, 3),
-            (task::Returned::Question, 4),
-            (task::Returned::TimedOut, 124),
-        ] {
-            assert_eq!(exit_status(returned), status, "{returned:?}");
-        }
-    }
-
-    #[test]
-    fn task_meta_is_a_small_json_object_or_nothing() {
-        let meta = |value: Option<&str>| meta(value.map(OsString::from)).map_err(|e| e.to_string());
-        assert_eq!(meta(None), Ok("{}".to_owned()));
-        assert_eq!(meta(Some("")), Ok("{}".to_owned()));
-        let given = r#"{"eval": "e1", "arm": 2}"#;
-        assert_eq!(meta(Some(given)), Ok(given.to_owned()));
-        let at_limit = format!(r#"{{"k": "{}"}}"#, "x".repeat(META_LIMIT - 9));
-        assert_eq!(meta(Some(&at_limit)), Ok(at_limit.clone()));
-        let over = format!(r#"{{"k": "{}"}}"#, "x".repeat(META_LIMIT - 8));
-        assert_eq!(
-            meta(Some(&over)),
-            Err("REXUME_TASK_META is larger than 1 KiB".to_owned())
-        );
-        for refused in ["[1]", "\"e1\"", "eval=e1", "{\"eval\":"] {
-            assert_eq!(
-                meta(Some(refused)),
-                Err("REXUME_TASK_META is not a JSON object".to_owned()),
-                "{refused}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_message_over_the_limit_is_refused() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let limit = usize::try_from(task::MESSAGE_LIMIT)?;
-        let state = dir.path().join("state");
-        let error = task::send(&state, "t", &"x".repeat(limit + 1))
-            .err()
-            .map(|e| e.to_string());
-        assert_eq!(error.as_deref(), Some("the message is larger than 127 KiB"));
-        assert!(!state.exists());
-        let file = dir.path().join("message.md");
-        std::fs::write(&file, "é".repeat(limit))?;
-        let error = Message {
-            message: None,
-            message_file: Some(file),
-        }
-        .read()
-        .err()
-        .map(|e| e.to_string());
-        assert_eq!(error.as_deref(), Some("the message is larger than 127 KiB"));
-        Ok(())
-    }
-}
+mod tests;

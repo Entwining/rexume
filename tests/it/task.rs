@@ -16,6 +16,7 @@ mod question;
 mod queue;
 mod run;
 mod snapshot;
+mod start;
 
 use orchestration::Orchestration;
 

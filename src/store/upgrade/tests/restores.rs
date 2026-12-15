@@ -7,11 +7,12 @@ use crate::store::Store;
 /// Version 14 added a state to `restore`'s `CHECK`, which an upgrade rebuilds from each version that
 /// has the table, by way of each of the upgrade's paths.
 #[test]
-fn open_upgrades_restores_of_versions_7_to_13_as_they_were() -> Result<()> {
+fn open_upgrades_restores_of_versions_7_to_14_as_they_were() -> Result<()> {
     for fixture in [
         include_str!("../../../../tests/fixtures/schema-v7.sql"),
         include_str!("../../../../tests/fixtures/schema-v11.sql"),
         include_str!("../../../../tests/fixtures/schema-v13.sql"),
+        include_str!("../../../../tests/fixtures/schema-v14.sql"),
     ] {
         let dir = tempfile::tempdir()?;
         let conn = Connection::open(dir.path().join("state.db"))?;

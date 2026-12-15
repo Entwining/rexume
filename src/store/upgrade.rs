@@ -45,6 +45,7 @@ pub(super) fn from(tx: &Transaction, version: i64) -> Result<()> {
             "occupant",
         ],
         10 | 11 => &["restore", "notice", "blocked_episode", "occupant"],
+        14 => &[],
         _ => &["restore", "occupant"],
     };
     rebuild(tx, changed)?;

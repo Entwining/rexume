@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use rusqlite::params;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::follow::Follow;
 use super::gone::block_gone;
@@ -184,6 +184,74 @@ fn a_task_on_an_instance_a_later_one_followed_is_refused() -> Result<()> {
     refuse_stopped(store.conn(), "i3", 6)?;
     Ok(())
 }
+
+#[test]
+fn shown_distinguishes_the_bound_conversation_from_the_current_status() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[PROMPT])?;
+    let store = task_world(dir.path(), transcript.path(), None)?;
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO live (instance_id, live_id, lineage) VALUES ('i1', 'block:b', 'b');
+         UPDATE occupant SET instance_id = 'i1' WHERE block_lineage = 'b';
+         UPDATE task_round SET created_at = 60;
+         INSERT INTO task_round (task_id, round, state, created_at) VALUES ('t', 2, 'queued', 80);",
+    )?;
+    let show = |round| shown(conn, store.dir(), "i1", "t", round);
+    assert_eq!(
+        show(None)?["worker_status"],
+        Value::Null,
+        "before the report"
+    );
+    conn.execute_batch("UPDATE block SET status_at = 70 WHERE lineage = 'b'")?;
+    let task = show(None)?;
+    assert_eq!(task["worker"], "block:b");
+    assert_eq!(task["round_created_at"], 60);
+    assert_eq!(
+        task["worker_status"],
+        json!({"state":"working","updated_at":70})
+    );
+    let queued = show(Some(2))?;
+    assert_eq!(queued["round_created_at"], 80);
+    assert_eq!(queued["worker_status"], Value::Null);
+    conn.execute_batch("UPDATE block SET status_pid = 101 WHERE lineage = 'b'")?;
+    assert_eq!(show(None)?["worker_status"], Value::Null);
+    conn.execute_batch("UPDATE occupant SET agent_pid = 101 WHERE block_lineage = 'b'")?;
+    assert_eq!(show(None)?["worker_status"]["state"], "working");
+    conn.execute_batch("UPDATE block SET fg_pid = 102 WHERE lineage = 'b'")?;
+    assert_eq!(show(None)?["worker_status"], Value::Null);
+    conn.execute_batch(
+        "UPDATE block SET fg_pid = 100, status_pid = 100 WHERE lineage = 'b';
+         UPDATE occupant SET native_id = 'owner' WHERE block_lineage = 'b';",
+    )?;
+    let changed = show(None)?;
+    assert_eq!(changed["worker_status"], Value::Null);
+    assert_eq!(
+        changed["worker_conversation"],
+        json!({"runtime":"claude","native_id":"worker"})
+    );
+    Ok(())
+}
+
+#[test]
+fn a_run_does_not_inherit_status_after_a_server_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[])?;
+    let store = task_world(dir.path(), transcript.path(), Some("/r"))?;
+    let conn = store.conn();
+    conn.execute_batch(
+        "UPDATE task SET worker_runtime = 'claude', worker_native_id = 'worker';
+         INSERT INTO live (instance_id, live_id, lineage) VALUES ('i2', 'block:b', 'b');
+         UPDATE occupant SET instance_id = 'i2' WHERE block_lineage = 'b';
+         UPDATE block SET instance_id = 'i2', status_at = 80 WHERE lineage = 'b';",
+    )?;
+    let task = shown(conn, store.dir(), "i2", "t", None)?;
+    assert_eq!(task["worker"], "block:b");
+    assert_eq!(task["worker_conversation"]["native_id"], "worker");
+    assert_eq!(task["worker_status"], Value::Null);
+    Ok(())
+}
+
 #[test]
 fn a_closed_worker_pane_ends_its_unbound_round_and_every_task_on_it() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -201,10 +269,9 @@ fn a_closed_worker_pane_ends_its_unbound_round_and_every_task_on_it() -> Result<
     block_gone(&tx, "b")?;
     tx.commit()?;
     assert_eq!(round(&store)?.0, "worker_closed");
-    assert_eq!(
-        shown(store.conn(), store.dir(), "i1", "t", None)?["worker"],
-        Value::Null
-    );
+    let task = shown(store.conn(), store.dir(), "i1", "t", None)?;
+    assert_eq!(task["worker"], Value::Null);
+    assert_eq!(task.get("worker_conversation"), Some(&Value::Null));
     let panes: Vec<(String, bool, Option<String>)> = store
         .conn()
         .prepare("SELECT pane_state, pane_closed_at IS NOT NULL, pane_note FROM task ORDER BY id")?

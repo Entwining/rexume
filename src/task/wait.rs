@@ -1,11 +1,13 @@
 mod question;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Transaction, params};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::blocked::OPEN_EPISODE;
@@ -15,7 +17,8 @@ use crate::event::{Queue, Token};
 use crate::proc;
 use crate::store::{Store, now_ms};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Returned {
     Finished,
     Blocked,
@@ -27,109 +30,216 @@ const WAL: Token = 0;
 /// A waiter that dies writes nothing to the log, so the one behind it watches its exit.
 const HOLDER_EXIT: Token = 1;
 
-pub fn wait(
-    state_dir: &Path,
-    id: &str,
-    timeout: Duration,
-    questions: bool,
-) -> Result<(Value, Returned)> {
-    let until = Instant::now() + timeout;
-    let mut store = Store::open(state_dir)?;
-    let caller = caller(&store)?;
-    owned(store.conn(), id, &caller)?;
-    let (round, _) = round_state(store.conn(), id, None)?;
-    let returned = wait_for(
-        &mut store,
-        &state_dir.join("state.db-wal"),
-        id,
-        round,
-        until,
-        questions.then_some((caller.instance.as_str(), caller.lineage.as_str())),
-    )?;
-    if returned == Returned::Finished {
-        snapshot::after(&mut store, id)?;
-    }
-    let mut task = shown(store.conn(), store.dir(), &caller.instance, id, Some(round))?;
-    task["timed_out"] = json!(returned == Returned::TimedOut);
-    if returned == Returned::Question {
-        task["question_hint"] = json!(
-            "The worker asked a question. Check the current pane before answering. Leave it alone if someone else is using it. Wait again for the result."
-        );
-    }
-    Ok((task, returned))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WaitMode {
+    One,
+    Questions,
+    Any,
+    All,
 }
 
-pub(super) fn wait_for(
-    store: &mut Store,
-    wal: &Path,
-    id: &str,
+pub fn wait(
+    state_dir: &Path,
+    ids: &[String],
+    mode: WaitMode,
+    timeout: Duration,
+) -> Result<(Value, Returned)> {
+    let until = Instant::now()
+        .checked_add(timeout)
+        .context("the wait timeout is too large")?;
+    let single = matches!(mode, WaitMode::One | WaitMode::Questions);
+    ensure!(
+        !single || ids.len() == 1,
+        "choose --any or --all when waiting for multiple tasks"
+    );
+    let mut unique = HashSet::new();
+    for id in ids {
+        ensure!(unique.insert(id), "task {id} was given twice");
+    }
+    let mut store = Store::open(state_dir)?;
+    let caller = caller(&store)?;
+    // Pin the rounds together, before taking a notice for any of them.
+    let tx = store.conn().unchecked_transaction()?;
+    let mut tasks = Vec::with_capacity(ids.len());
+    for id in ids {
+        owned(&tx, id, &caller)?;
+        let (round, _) = round_state(&tx, id, None)?;
+        tasks.push(Target::new(id, round));
+    }
+    tx.commit()?;
+    let owner = (mode == WaitMode::Questions)
+        .then_some((caller.instance.as_str(), caller.lineage.as_str()));
+    let returned = wait_for(&mut store, &mut tasks, mode == WaitMode::Any, until, owner)?;
+    for task in &tasks {
+        if finished(&task.state) {
+            snapshot::after(&mut store, task.id)?;
+        }
+    }
+    if single {
+        let Target { id, round, .. } = tasks[0];
+        let mut task = shown(store.conn(), store.dir(), &caller.instance, id, Some(round))?;
+        task["timed_out"] = json!(returned == Returned::TimedOut);
+        if returned == Returned::Question {
+            task["question_hint"] = json!(
+                "The worker asked a question. Check the current pane before answering. Leave it alone if someone else is using it. Wait again for the result."
+            );
+        }
+        return Ok((task, returned));
+    }
+    Ok((
+        json!({ "version": 1, "reason": returned, "tasks": tasks }),
+        returned,
+    ))
+}
+
+#[derive(Serialize)]
+struct Target<'a> {
+    id: &'a str,
     round: i64,
+    state: String,
+    #[serde(skip)]
+    waiter: Waiter,
+    #[serde(skip)]
+    episode: Option<String>,
+}
+
+impl<'a> Target<'a> {
+    fn new(id: &'a str, round: i64) -> Self {
+        Self {
+            id,
+            round,
+            state: String::new(),
+            waiter: Waiter::Registered,
+            episode: None,
+        }
+    }
+}
+
+fn wait_for(
+    store: &mut Store,
+    tasks: &mut [Target],
+    any: bool,
     until: Instant,
     owner: Option<(&str, &str)>,
 ) -> Result<Returned> {
     let pid = i64::from(std::process::id());
+    let wal = store.dir().join("state.db-wal");
     let mut queue = Queue::new()?;
-    queue.file(wal, WAL)?;
-    let mut waiter = None;
+    queue.file(&wal, WAL)?;
+    let mut watched = HashSet::new();
     let mut watch = question::Watch::default();
     let mut asked = false;
     loop {
         // `proc::alive` reads `/proc` on Linux, so it runs before the write transaction, which
         // then replaces only the holder found gone here.
-        let seen: Option<i64> = store.conn().query_row(
-            "SELECT waiter_pid FROM task_round WHERE task_id = ?1 AND round = ?2",
-            params![id, round],
-            |row| row.get(0),
-        )?;
-        let gone = seen.filter(|holder| *holder != pid && !proc::alive(*holder));
+        let mut gone = Vec::with_capacity(tasks.len());
+        {
+            let mut query = store.conn().prepare_cached(
+                "SELECT waiter_pid FROM task_round WHERE task_id = ?1 AND round = ?2",
+            )?;
+            for task in tasks.iter() {
+                let seen: Option<i64> =
+                    query.query_row(params![task.id, task.round], |row| row.get(0))?;
+                gone.push(seen.filter(|&h| h != pid && !proc::alive(h)));
+            }
+        }
         // The write lock settles the store as `Store::settle` does, which the first look needs
         // too: a commit that wrote the log before the watch existed fires nothing.
         let tx = store.write()?;
-        let now = stand(&tx, id, round, pid, gone, waiter.as_ref())?;
-        let outcome = returns(&tx, id, round, &now)?;
-        let worker = match owner {
-            Some(owner) if now == Waiter::Registered && outcome.is_none() => {
-                question::worker(&tx, id, round, owner)?
+        let mut holders = HashSet::new();
+        for (task, gone) in tasks.iter_mut().zip(gone) {
+            stand(&tx, task, pid, gone)?;
+            if let Waiter::Behind { holder, .. } = task.waiter {
+                holders.insert(holder);
+            }
+        }
+        let worker = match (owner, &*tasks) {
+            (Some(owner), [task])
+                if task.waiter == Waiter::Registered && task.state == "running" =>
+            {
+                question::worker(&tx, task.id, task.round, owner)?
             }
             _ => None,
         };
-        let returned = match outcome {
-            None if asked && watch.matches(worker.as_ref()) => Some(Returned::Question),
-            None if Instant::now() >= until => Some(Returned::TimedOut),
-            returned => returned,
-        };
-        if returned.is_some() && now == Waiter::Registered {
-            tx.execute(
-                "UPDATE task_round SET waiter_pid = NULL WHERE task_id = ?1 AND round = ?2",
-                params![id, round],
-            )?;
-        }
+        let question = asked && watch.matches(worker.as_ref());
+        let returned = decide(&tx, tasks, any, until, question)?;
         tx.commit()?;
         if let Some(returned) = returned {
             return Ok(returned);
         }
-        watch.follow(&mut queue, worker);
-        let watched = match waiter {
-            Some(Waiter::Behind { holder, .. }) => Some(holder),
-            _ => None,
-        };
-        let unwatched = match now {
-            Waiter::Behind { holder, .. } if watched != Some(holder) => {
-                !queue.exit(holder, HOLDER_EXIT)?
+        watched.retain(|&holder| {
+            if holders.contains(&holder) {
+                return true;
             }
-            _ => false,
-        };
-        waiter = Some(now);
-        asked = false;
-        if unwatched {
+            queue.forget_exit(holder);
+            false
+        });
+        for &holder in &holders {
+            if !watched.contains(&holder) && queue.exit(holder, HOLDER_EXIT)? {
+                watched.insert(holder);
+            }
+        }
+        if watched != holders {
             continue;
         }
-        asked = watch.wait(&mut queue, wal, until)?;
+        if owner.is_some() {
+            watch.follow(&mut queue, worker);
+        }
+        asked = watch.wait(&mut queue, &wal, until)?;
     }
 }
 
+fn decide(
+    tx: &Transaction,
+    tasks: &[Target],
+    any: bool,
+    until: Instant,
+    question: bool,
+) -> Result<Option<Returned>> {
+    let taken = "taken by task wait";
+    let done = tasks.iter().filter(|task| finished(&task.state)).count();
+    let mut outcome = (done == tasks.len() || (any && done > 0)).then_some(Returned::Finished);
+    if outcome.is_none() {
+        for task in tasks {
+            if task.state != "blocked" {
+                continue;
+            }
+            let blocked = match &task.waiter {
+                Waiter::Registered => notice::supersede_blocked(tx, task.id, taken, now_ms())?,
+                Waiter::Behind { episode, .. } => {
+                    task.episode.is_some() && task.episode != *episode
+                }
+            };
+            if blocked {
+                outcome = Some(Returned::Blocked);
+            }
+        }
+    }
+    if outcome.is_none() && question {
+        outcome = Some(Returned::Question);
+    }
+    if outcome.is_none() && Instant::now() >= until {
+        outcome = Some(Returned::TimedOut);
+    }
+    if outcome.is_some() {
+        // An unfinished --all wait may die. Leave finished notices pending until we return.
+        for task in tasks {
+            if task.waiter == Waiter::Registered {
+                if finished(&task.state) {
+                    notice::supersede_finished(tx, task.id, task.round, taken, now_ms())?;
+                }
+                tx.prepare_cached(
+                    "UPDATE task_round SET waiter_pid = NULL WHERE task_id = ?1 AND round = ?2",
+                )?
+                .execute(params![task.id, task.round])?;
+            }
+        }
+    }
+    Ok(outcome)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Waiter {
+enum Waiter {
     Registered,
     Behind {
         holder: i64,
@@ -147,61 +257,35 @@ static ROUND: LazyLock<String> = LazyLock::new(|| {
 });
 
 fn round(tx: &Transaction, id: &str, round: i64) -> Result<(Option<i64>, String, Option<String>)> {
-    Ok(tx.query_row(&ROUND, params![id, round], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-    })?)
+    Ok(tx
+        .prepare_cached(&ROUND)?
+        .query_row(params![id, round], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?)
 }
 
-pub(super) fn stand(
-    tx: &Transaction,
-    id: &str,
-    round: i64,
-    pid: i64,
-    gone: Option<i64>,
-    before: Option<&Waiter>,
-) -> Result<Waiter> {
-    let (holder, _, episode) = self::round(tx, id, round)?;
-    match holder {
-        Some(holder) if holder == pid => Ok(Waiter::Registered),
+fn stand(tx: &Transaction, task: &mut Target, pid: i64, gone: Option<i64>) -> Result<()> {
+    let (holder, state, episode) = round(tx, task.id, task.round)?;
+    task.state = state;
+    task.episode = episode;
+    task.waiter = match holder {
+        Some(holder) if holder == pid => Waiter::Registered,
         Some(holder) if Some(holder) != gone => {
-            let episode = match before {
-                Some(Waiter::Behind { episode, .. }) => episode.clone(),
-                _ => episode,
+            let episode = match &task.waiter {
+                Waiter::Behind { episode, .. } => episode.clone(),
+                Waiter::Registered => task.episode.clone(),
             };
-            Ok(Waiter::Behind { holder, episode })
+            Waiter::Behind { holder, episode }
         }
         _ => {
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE task_round SET waiter_pid = ?1 WHERE task_id = ?2 AND round = ?3",
-                params![pid, id, round],
-            )?;
-            Ok(Waiter::Registered)
+            )?
+            .execute(params![pid, task.id, task.round])?;
+            Waiter::Registered
         }
-    }
-}
-
-pub(super) fn returns(
-    tx: &Transaction,
-    id: &str,
-    round: i64,
-    waiter: &Waiter,
-) -> Result<Option<Returned>> {
-    let (_, state, episode) = self::round(tx, id, round)?;
-    let taken = "taken by task wait";
-    let now = now_ms();
-    Ok(match waiter {
-        Waiter::Registered if finished(&state) => {
-            notice::supersede_finished(tx, id, round, taken, now)?;
-            Some(Returned::Finished)
-        }
-        Waiter::Registered => {
-            notice::supersede_blocked(tx, id, taken, now)?.then_some(Returned::Blocked)
-        }
-        Waiter::Behind { .. } if finished(&state) => Some(Returned::Finished),
-        Waiter::Behind { episode: seen, .. } => {
-            (episode.is_some() && episode != *seen).then_some(Returned::Blocked)
-        }
-    })
+    };
+    Ok(())
 }
 
 #[cfg(test)]

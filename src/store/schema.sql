@@ -576,6 +576,17 @@ CREATE TABLE IF NOT EXISTS archive (
   PRIMARY KEY (entity_type, entity_id)
 ) STRICT;
 
+-- A caller reserves its request key before asking Rex to create a worker. Keep the original
+-- identity across handoff and the reservation across archival. A missing task can mean the
+-- launcher died before binding a pane. Reusing the key must never run the program again.
+CREATE TABLE IF NOT EXISTS task_start (
+  owner_runtime   TEXT NOT NULL,
+  owner_native_id TEXT NOT NULL,
+  request_key     TEXT NOT NULL CHECK (length(CAST(request_key AS BLOB)) BETWEEN 1 AND 128),
+  task_id         TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (owner_runtime, owner_native_id, request_key)
+) STRICT;
+
 -- 'rexu' in ASCII, which Store::open checks before it uses a database.
 PRAGMA application_id = 0x72657875;
-PRAGMA user_version = 14;
+PRAGMA user_version = 15;
