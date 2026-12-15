@@ -19,6 +19,9 @@ fn a_blocked_notice_waits_for_a_live_waiter_and_goes_once_otherwise() -> Result<
     let dir = tempfile::tempdir()?;
     let transcript = tempfile::NamedTempFile::new()?;
     let (mut store, listener) = blocked_world(dir.path(), transcript.path(), "pending")?;
+    store
+        .conn()
+        .execute("UPDATE notice SET created_at = ?1", params![now_ms()])?;
     store.conn().execute_batch(
         "INSERT INTO request (id, task_id, round, text) VALUES ('q', 't', 1, 'go')",
     )?;

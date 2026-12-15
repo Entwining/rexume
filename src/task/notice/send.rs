@@ -87,7 +87,7 @@ pub(in crate::task) fn send_due(
     let mut next = None;
     for due in pending {
         let due_at = due.since + GRACE_MS;
-        if due_at > now {
+        if due.kind != Kind::Blocked && due_at > now {
             let at = Instant::now() + Duration::from_millis(u64::try_from(due_at - now)?);
             next = Some(next.map_or(at, |n: Instant| n.min(at)));
             continue;
