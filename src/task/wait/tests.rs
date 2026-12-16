@@ -20,10 +20,12 @@ fn taken(kind: &str) -> (String, String, Option<String>) {
     )
 }
 
-const BLOCKED: &str = "UPDATE task_round SET state = 'blocked' WHERE task_id = 't';
+const BLOCKED: &str = "BEGIN;
+  UPDATE task_round SET state = 'blocked' WHERE task_id = 't';
   INSERT INTO blocked_episode (id, task_id, started_at) VALUES ('eb1', 't', 5);
   INSERT INTO notice (id, task_id, round, kind, blocked_episode_id, state, created_at)
-    VALUES ('b1', 't', 1, 'blocked', 'eb1', 'pending', 5)";
+    VALUES ('b1', 't', 1, 'blocked', 'eb1', 'pending', 5);
+  COMMIT;";
 
 const FINISHED: &str = "UPDATE task_round SET state = 'completed', result = 'Done.',
     result_ref = 'm1', finished_at = 9;
