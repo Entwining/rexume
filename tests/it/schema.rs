@@ -24,5 +24,5 @@ fn schema_changes_are_deliberate() {
         env!("CARGO_MANIFEST_DIR")
     );
     let fixture = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    assert_eq!(schema, definitions(&fixture).1);
+    assert_eq!((version, schema), definitions(&fixture));
 }

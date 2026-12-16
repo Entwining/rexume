@@ -81,10 +81,11 @@ fn a_snapshot_takes_no_more_than_its_paths() -> Result<()> {
 #[test]
 fn a_note_quotes_the_beginning_of_what_a_command_printed() -> Result<()> {
     let mut git = Git::new(BUDGET)?;
-    let print = "head -c 5000000 /dev/zero | tr '\\0' e >&2; exit 3";
+    let print = "printf start >&2; head -c 5000000 /dev/zero | tr '\\0' e >&2; exit 3";
     let ran = git.run(Command::new("sh"), &["-c", print], Stdio::null(), false)?;
     let quoted = ran.stderr.as_deref().unwrap_or_default();
     assert_eq!(quoted.len(), 4 << 10);
+    assert!(quoted.starts_with("start"));
     assert!(ran.check().is_err());
     Ok(())
 }

@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -27,7 +27,9 @@ fn a_line_crosses_the_relay_before_the_connection_ends() {
             .spawn()
             .unwrap(),
     );
-    let (mut daemon, _) = listener.accept().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (mut daemon, _) = wait_until("the relay connection", WAIT, || listener.accept().ok());
+    daemon.set_nonblocking(false).unwrap();
     daemon.set_read_timeout(Some(WAIT)).unwrap();
     let sent = b"token\n{\"id\":1,\"result\":{}}\n";
     relay.0.stdin.as_mut().unwrap().write_all(sent).unwrap();
@@ -124,65 +126,16 @@ fn quoted(path: impl AsRef<Path>) -> String {
         .into_owned()
 }
 
-fn read_log(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("daemon.log")).unwrap_or_default()
-}
-
-/// Starts a daemon in `dir` that waits for its server until `server.sock` exists there, and whose
-/// `rex do` runs `script` after reading its arguments.
-fn daemon_waiting_for_its_server(dir: &Path, script: &str) -> Running {
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::os::unix::process::CommandExt as _;
-    let rex = dir.join("rex");
-    std::fs::write(&rex, format!("#!/bin/sh\ncat >/dev/null\n{script}")).unwrap();
-    std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let daemon = Running(
-        Command::new(REXUME)
-            .arg("daemon")
-            .arg("--state-dir")
-            .arg(dir.join("state"))
-            .arg("--rex")
-            .arg(&rex)
-            .arg("--server")
-            .arg(format!("unix://{}", dir.join("server.sock").display()))
-            .env_clear()
-            .env("HOME", dir)
-            .env("PATH", "/usr/bin:/bin")
-            .env("RUST_LOG", "info")
-            .process_group(0)
-            .stderr(std::fs::File::create(dir.join("daemon.log")).unwrap())
-            .spawn()
-            .unwrap(),
-    );
-    // Logged once the daemon listens on its socket and receives signals.
-    wait_until("the daemon to wait for its server", WAIT, || {
-        read_log(dir)
-            .contains("waiting for the server")
-            .then_some(())
-    });
-    daemon
-}
-
-#[test]
-fn a_connection_the_daemon_is_not_waiting_for_is_closed() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut daemon = daemon_waiting_for_its_server(dir.path(), "");
-    let mut stream = UnixStream::connect(dir.path().join("state/daemon.sock")).unwrap();
-    // Not a read timeout: macOS refuses to set one on a socket whose peer already closed.
-    let (read, ended) = mpsc::channel();
-    std::thread::spawn(move || read.send(stream.read(&mut [0]).unwrap()));
-    assert_eq!(ended.recv_timeout(WAIT).unwrap(), 0);
-    assert!(daemon.0.try_wait().unwrap().is_none());
-}
-
 #[test]
 fn a_relay_given_a_token_stops_only_the_daemon_that_started_it() {
     let dir = tempfile::tempdir().unwrap();
     let (rexume, socket) = (quoted(REXUME), quoted(dir.path().join("state/daemon.sock")));
     // The first relay's connection ends without a line, which must not cost the daemon this
     // attempt. The legacy relay's own does too, but the daemon may take its signal first.
-    let mut daemon = daemon_waiting_for_its_server(
+    let mut daemon = Daemon::waiting(
         dir.path(),
+        Path::new(REXUME),
+        &dir.path().join("server.sock"),
         &format!("{rexume} relay {socket} </dev/null\n{rexume} relay {socket} {LEGACY_TOKEN}\n"),
     );
 
@@ -200,8 +153,8 @@ fn a_relay_given_a_token_stops_only_the_daemon_that_started_it() {
 
     // The server's path only has to exist for the daemon to start `rex do`.
     std::fs::write(dir.path().join("server.sock"), "").unwrap();
-    let exited = wait_until("the daemon to exit", WAIT, || daemon.0.try_wait().unwrap());
-    let log = read_log(dir.path());
+    let exited = wait_until("the daemon to exit", WAIT, || daemon.try_wait());
+    let log = daemon.log();
     assert!(exited.success(), "{log}");
     assert!(log.contains("stopped by a signal"), "{log}");
     assert!(

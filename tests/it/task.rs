@@ -62,10 +62,15 @@ fn message(listener: &UnixListener, what: &str) -> String {
     let stream = wait_until(what, WAIT, || {
         listener.accept().ok().map(|(stream, _)| stream)
     });
-    stream.set_nonblocking(false).unwrap();
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).unwrap();
-    let message: Value = serde_json::from_str(&line).unwrap();
+    stream.set_nonblocking(true).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    wait_until(what, WAIT, || match reader.read_until(b'\n', &mut line) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+        result => Some(result.unwrap()),
+    });
+    assert!(line.ends_with(b"\n"));
+    let message: Value = serde_json::from_slice(&line).unwrap();
     message["message"]["content"].as_str().unwrap().to_owned()
 }
 
@@ -105,7 +110,6 @@ fn a_worker_answers_each_round_tells_its_owner_once_and_closes_after_release() {
     let Orchestration {
         server,
         state,
-        session,
         owner,
         worker,
         id,
@@ -175,14 +179,15 @@ fn a_worker_answers_each_round_tells_its_owner_once_and_closes_after_release() {
         )
         .filter(|s| s == "closed")
     });
-    assert!(
-        server
-            .try_call(
-                "block.method",
-                &json!({ "session_id": session, "block_id": worker, "method": "process" })
-            )
-            .is_err()
+    assert_closed(server, worker);
+}
+
+fn assert_closed(server: &Server, worker: &str) {
+    let reply = server.call(
+        "target.resolve",
+        &json!({"kinds":["block"],"queries":[worker]}),
     );
+    assert_eq!(reply["results"][0]["status"], "not_found", "{reply}");
 }
 
 #[test]
@@ -245,4 +250,5 @@ fn a_released_worker_whose_process_changed_directory_closes() {
         )
     });
     assert_eq!(pane, "closed: ");
+    assert_closed(server, worker);
 }

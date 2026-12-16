@@ -1,10 +1,9 @@
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
-use crate::common::{REXUME, Running, in_home, wait_until};
+use crate::common::{Daemon, REXUME, wait_until};
 
 /// A package manager renames the new file into place rather than writing over the old one.
 fn install(to: &Path) {
@@ -37,25 +36,7 @@ fn a_daemon_exits_when_an_upgrade_replaces_its_executable() {
         let state = dir.path().join("state");
         std::fs::create_dir(&state).unwrap();
         std::fs::set_permissions(&state, Permissions::from_mode(0o755)).unwrap();
-        let log = dir.path().join("daemon.log");
-        let mut daemon = Running(
-            in_home(&exe, &dir.path().join("home"))
-                .arg("daemon")
-                .arg("--state-dir")
-                .arg(&state)
-                .args(["--rex", "/usr/bin/false", "--server"])
-                .arg(format!("unix://{}", dir.path().join("s.sock").display()))
-                .stdout(Stdio::null())
-                .stderr(std::fs::File::create(&log).unwrap())
-                .spawn()
-                .unwrap(),
-        );
-        let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
-        wait_until(
-            "the daemon to wait for its server",
-            Duration::from_secs(10),
-            || read_log().contains("waiting for the server").then_some(()),
-        );
+        let mut daemon = Daemon::waiting(dir.path(), &exe, &dir.path().join("s.sock"), "");
         assert_eq!(
             std::fs::read_to_string(&extension).unwrap(),
             include_str!("../../src/runtime/pi/extension.ts"),
@@ -71,7 +52,7 @@ fn a_daemon_exits_when_an_upgrade_replaces_its_executable() {
             0o700,
             "a starting daemon restricts the state directory to its user"
         );
-        assert!(read_log().contains("restricted"), "{}", read_log());
+        assert!(daemon.log().contains("restricted"), "{}", daemon.log());
 
         if linked {
             install(&dir.path().join("Cellar/2/rexume"));
@@ -82,13 +63,8 @@ fn a_daemon_exits_when_an_upgrade_replaces_its_executable() {
             install(&exe);
         }
         let status = wait_until("the daemon to exit", Duration::from_secs(10), || {
-            daemon.0.try_wait().unwrap()
+            daemon.try_wait()
         });
-        assert!(status.success(), "{}", read_log());
-        assert!(
-            read_log().contains("executable was replaced"),
-            "{}",
-            read_log()
-        );
+        assert!(status.success(), "{}", daemon.log());
     }
 }

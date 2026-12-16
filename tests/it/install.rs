@@ -174,6 +174,11 @@ fn outcomes(out: &Value) -> [(&str, Option<&str>); 6] {
 #[test]
 fn install_converges_and_uninstall_removes_only_its_own_entries() {
     let home = Home::new();
+    let codex = home.home().join(".codex/hooks.json");
+    let claude = home.home().join(".claude/settings.json");
+    let settings =
+        |path: &Path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap();
+    let original = settings(&codex);
     let first = home.install(SERVER);
     assert!(outcomes(&first).iter().all(|o| *o == ("created", None)));
     assert_eq!(first[manager::NAME_KEY], manager::NAME);
@@ -187,10 +192,7 @@ fn install_converges_and_uninstall_removes_only_its_own_entries() {
     );
     let installed = home.targets();
     assert!(installed.iter().all(|(_, bytes)| bytes.is_some()));
-    assert_eq!(
-        session_start(&home.home().join(".claude/settings.json")),
-        ["rex-hook", "rexume report claude"]
-    );
+    assert_eq!(session_start(&claude), ["rex-hook", "rexume report claude"]);
     let job = String::from_utf8(installed[5].1.clone().unwrap()).unwrap();
     assert!(job.contains(&manager::quoted("daemon")) && job.contains("/opt/rex/bin/rex"));
     let path = format!("{}:/usr/bin:/bin", home.home().join("bin").display());
@@ -202,18 +204,19 @@ fn install_converges_and_uninstall_removes_only_its_own_entries() {
     assert_eq!(home.starts_and_stops(), (1, 0));
 
     std::fs::remove_file(home.home().join(".pi/agent/extensions/rexume.ts")).unwrap();
-    std::fs::write(
-        home.home().join(".codex/hooks.json"),
-        json!({ "hooks": {} }).to_string(),
-    )
-    .unwrap();
+    let mut edited = settings(&codex);
+    let groups = edited["hooks"]["SessionStart"].as_array_mut().unwrap();
+    let group = groups.pop().unwrap();
+    assert_eq!(group["hooks"][0]["command"], "rexume report codex");
+    assert_eq!(edited, original);
+    std::fs::write(&codex, edited.to_string()).unwrap();
     let repaired = home.install(SERVER);
     let repaired = outcomes(&repaired);
     assert_eq!(
         repaired[..3],
         [("unchanged", None), ("created", None), ("created", None)]
     );
-    assert_eq!(home.targets()[0], installed[0]);
+    assert_eq!(home.targets(), installed);
     assert_eq!(home.starts_and_stops(), (1, 0));
 
     let moved = home.install(OTHER_SERVER);
@@ -223,14 +226,9 @@ fn install_converges_and_uninstall_removes_only_its_own_entries() {
     let removed = home.run(&["uninstall"]);
     assert!(outcomes(&removed).iter().all(|o| *o == ("removed", None)));
     assert_eq!(removed["claude_plugin"], "absent");
-    assert_eq!(
-        session_start(&home.home().join(".claude/settings.json")),
-        ["rex-hook"]
-    );
-    let settings: Value =
-        serde_json::from_slice(&std::fs::read(home.home().join(".claude/settings.json")).unwrap())
-            .unwrap();
-    assert_eq!(settings["model"], "opus");
+    assert_eq!(session_start(&claude), ["rex-hook"]);
+    assert_eq!(settings(&claude)["model"], "opus");
+    assert_eq!(settings(&codex), original);
     let left = home.targets();
     assert!(left[2..].iter().all(|(_, bytes)| bytes.is_none()));
     assert_eq!(home.starts_and_stops(), (2, 2));

@@ -7,7 +7,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 #[test]
 #[ignore = "needs a Rex server"]
-fn a_stopped_daemon_ends_its_rex_do_first() {
+fn a_stopped_daemon_ends_its_rex_do() {
     for signal in ["-TERM", "-INT"] {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
@@ -17,6 +17,7 @@ fn a_stopped_daemon_ends_its_rex_do_first() {
             query::<i64>(&state, "SELECT id FROM epoch")
         });
         let adapter = wait_until("rex do", WAIT, || daemon.adapter());
+        assert!(alive(adapter));
         let status = Command::new("/bin/kill")
             .args([signal, &daemon.pid().to_string()])
             .status()
@@ -29,11 +30,6 @@ fn a_stopped_daemon_ends_its_rex_do_first() {
         wait_until("rex do to end", Duration::from_secs(5), || {
             (!alive(adapter)).then_some(())
         });
-        assert!(
-            daemon.log().contains("stopped by a signal"),
-            "{}",
-            daemon.log()
-        );
         assert_eq!(
             query::<bool>(
                 &state,

@@ -1,6 +1,5 @@
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::os::unix::net::UnixListener;
-use std::thread::JoinHandle;
 
 use anyhow::Result;
 use serde_json::{Map, json};
@@ -13,9 +12,8 @@ use crate::runtime::Runtime;
 use crate::store::Store;
 use crate::task::tests::{PROMPT, PROMPT_2};
 
-/// A Claude Code conversation cut off mid-turn in pane `b` on instance `i1`, whose messaging socket
-/// on the next instance accepts one connection and hands back what it read.
-fn cut_off(dir: &std::path::Path) -> Result<(Store, Rex, std::path::PathBuf, JoinHandle<String>)> {
+/// A Claude Code conversation cut off mid-turn in pane `b` on instance `i1`.
+fn cut_off(dir: &std::path::Path) -> Result<(Store, Rex, std::path::PathBuf, UnixListener)> {
     let (store, _server, rex) = restarted(dir, STARTUP, STARTUP)?;
     std::fs::write(dir.join("worker.jsonl"), format!("{PROMPT}\n"))?;
     store.conn().execute_batch(
@@ -24,14 +22,8 @@ fn cut_off(dir: &std::path::Path) -> Result<(Store, Rex, std::path::PathBuf, Joi
     )?;
     let socket = dir.join("messaging.sock");
     let listener = UnixListener::bind(&socket)?;
-    let received = std::thread::spawn(move || {
-        let mut got = String::new();
-        if let Ok((mut stream, _)) = listener.accept() {
-            stream.read_to_string(&mut got).unwrap();
-        }
-        got
-    });
-    Ok((store, rex, socket, received))
+    listener.set_nonblocking(true)?;
+    Ok((store, rex, socket, listener))
 }
 
 /// The conversation Rex resumed in pane `b` reports on `i2`, with its socket, as the report of a
@@ -81,7 +73,7 @@ fn continuation_of(store: &Store) -> Result<(String, Option<String>, Option<Stri
 fn a_cut_off_turn_rex_resumed_gets_one_continuation_whichever_comes_first() -> Result<()> {
     for report_first in [true, false] {
         let dir = tempfile::tempdir()?;
-        let (mut store, mut rex, socket, received) = cut_off(dir.path())?;
+        let (mut store, mut rex, socket, listener) = cut_off(dir.path())?;
         let mut restorer = new_restorer();
         if report_first {
             resumed_report(&mut store, dir.path(), &socket)?;
@@ -104,7 +96,11 @@ fn a_cut_off_turn_rex_resumed_gets_one_continuation_whichever_comes_first() -> R
             ("continue", Some("sent")),
             "report first: {report_first}"
         );
-        let got = received.join().unwrap();
+        let mut got = String::new();
+        let mut stream = listener.accept()?.0;
+        stream.set_nonblocking(true)?;
+        stream.read_to_string(&mut got)?;
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
         assert_eq!(got.lines().count(), 1, "{got}");
         assert!(got.contains("[rexume i2/b]"), "{got}");
         let state: String = store.conn().query_row(
@@ -122,7 +118,7 @@ fn a_continuation_waits_for_the_conversation_and_gives_up_on_a_new_prompt_or_the
 -> Result<()> {
     for case in ["prompt", "deadline", "no socket"] {
         let dir = tempfile::tempdir()?;
-        let (mut store, mut rex, socket, _received) = cut_off(dir.path())?;
+        let (mut store, mut rex, socket, listener) = cut_off(dir.path())?;
         let mut restorer = new_restorer();
         restorer.start(&mut rex, &mut store, "i2")?;
         resumed_report(&mut store, dir.path(), &socket)?;
@@ -160,6 +156,7 @@ fn a_continuation_waits_for_the_conversation_and_gives_up_on_a_new_prompt_or_the
         assert_eq!(continuation.as_deref(), Some(expected.0), "{case}");
         let note = note.unwrap_or_default();
         assert!(note.contains(expected.1), "{case}: {note}");
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
         if case == "no socket" {
             let tx = store.write()?;
             tx.execute(
@@ -206,7 +203,7 @@ fn opened_as(store: &Store, dir: &std::path::Path, runtime: Runtime) -> Result<(
 fn a_cut_off_turn_found_opened_continues_through_its_runtimes_inbox() -> Result<()> {
     let runtime = Runtime::Pi;
     let dir = tempfile::tempdir()?;
-    let (mut store, mut rex, _socket, _received) = cut_off(dir.path())?;
+    let (mut store, mut rex, _, _) = cut_off(dir.path())?;
     let mut restorer = new_restorer();
     restorer.start(&mut rex, &mut store, "i2")?;
     opened_as(&store, dir.path(), runtime)?;
@@ -235,7 +232,7 @@ fn a_cut_off_turn_of_a_runtime_that_takes_no_prompt_when_opened_gets_no_continua
         (Runtime::Omp, "goes on with a cut-off turn itself"),
     ] {
         let dir = tempfile::tempdir()?;
-        let (mut store, mut rex, _socket, _received) = cut_off(dir.path())?;
+        let (mut store, mut rex, _, _) = cut_off(dir.path())?;
         let mut restorer = new_restorer();
         restorer.start(&mut rex, &mut store, "i2")?;
         opened_as(&store, dir.path(), runtime)?;
@@ -257,7 +254,7 @@ fn a_cut_off_turn_of_a_runtime_that_takes_no_prompt_when_opened_gets_no_continua
 fn a_conversation_that_had_left_the_pane_before_the_servers_end_gets_no_continuation() -> Result<()>
 {
     let dir = tempfile::tempdir()?;
-    let (mut store, mut rex, socket, _received) = cut_off(dir.path())?;
+    let (mut store, mut rex, socket, _listener) = cut_off(dir.path())?;
     store
         .conn()
         .execute("UPDATE block SET last_exit = 0 WHERE lineage = 'b'", [])?;

@@ -45,15 +45,13 @@ mod tests {
 
     #[test]
     fn the_task_topic_is_the_conventions_and_the_whole_task_section() -> Result<()> {
-        let task = text(Some(Topic::Task))?;
-        assert!(task.starts_with("# Rexume command line\n"));
-        let sections: Vec<&str> = task.lines().filter(|l| l.starts_with("## ")).collect();
-        assert_eq!(sections, ["## task"], "only the task section follows");
-        assert!(
-            task.contains("`task wait` exits 3"),
-            "the exit codes are kept"
+        let conventions = CLI.split_once("\n## ").unwrap().0;
+        let after = CLI.split_once("\n## task\n").unwrap().1;
+        let body = after.split_once("\n## ").map_or(after, |(task, _)| task);
+        assert_eq!(
+            text(Some(Topic::Task))?,
+            format!("{conventions}\n## task\n{body}\n")
         );
-        assert!(task.contains("`TASK` has `id`"), "the section is whole");
         Ok(())
     }
 }

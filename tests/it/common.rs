@@ -1,4 +1,5 @@
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -12,26 +13,6 @@ mod server;
 pub use server::{SHELL, Server, rex_bin};
 
 pub const REXUME: &str = env!("CARGO_BIN_EXE_rexume");
-
-/// The variables that move a runtime's configuration directory away from the home's default.
-const RUNTIME_DIRS: [&str; 4] = [
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "PI_CODING_AGENT_DIR",
-    "PI_CONFIG_DIR",
-];
-
-/// `program` run with `home` as its home and none of the developer's own runtime directories, so
-/// that what it writes into a runtime's configuration stays in `home`. Install, uninstall, status,
-/// and the daemon read those directories from the variables, not from `HOME` alone.
-pub fn in_home(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Command {
-    let mut command = Command::new(program);
-    command.env("HOME", home).env_remove("RUST_LOG");
-    for var in RUNTIME_DIRS {
-        command.env_remove(var);
-    }
-    command
-}
 
 pub fn rexume(args: &[&str], vars: &[(&str, &str)], stdin: &str) -> Output {
     let mut child = Command::new(REXUME)
@@ -89,17 +70,34 @@ impl Daemon {
     }
 
     pub fn start_with(server: &Server, state: &Path, vars: &[(&str, &str)]) -> Self {
+        Self::spawn(
+            &server.dir,
+            Path::new(REXUME),
+            state,
+            &rex_bin(),
+            &server.endpoint(),
+            vars,
+        )
+    }
+
+    fn spawn(
+        dir: &Path,
+        exe: &Path,
+        state: &Path,
+        rex: &Path,
+        endpoint: &str,
+        vars: &[(&str, &str)],
+    ) -> Self {
         use std::os::unix::process::CommandExt;
         let log = state.with_extension("log");
-        let child = Command::new(REXUME)
-            .arg("daemon")
-            .arg("--state-dir")
+        let child = Command::new(exe)
+            .args(["daemon", "--state-dir"])
             .arg(state)
             .arg("--rex")
-            .arg(rex_bin())
-            .args(["--server", &server.endpoint()])
+            .arg(rex)
+            .args(["--server", endpoint])
             .env_clear()
-            .env("HOME", server.dir.join("home"))
+            .env("HOME", dir.join("home"))
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .envs(vars.iter().copied())
             .process_group(0)
@@ -117,6 +115,38 @@ impl Daemon {
             child: Some(child),
             log,
         }
+    }
+
+    pub fn waiting(dir: &Path, exe: &Path, server: &Path, script: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let rex = dir.join("fake-rex");
+        std::fs::write(&rex, format!("#!/bin/sh\ncat >/dev/null\n{script}")).unwrap();
+        std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = dir.join("state");
+        let mut daemon = Self::spawn(
+            dir,
+            exe,
+            &state,
+            &rex,
+            &format!("unix://{}", server.display()),
+            &[],
+        );
+        // Binding precedes the watches. Closing an unexpected connection requires the event loop.
+        let wait = Duration::from_secs(5);
+        let mut stream = wait_until("the daemon socket", wait, || {
+            UnixStream::connect(state.join("daemon.sock")).ok()
+        });
+        // On macOS, setting a read timeout can fail if the daemon already closed its end.
+        stream.set_nonblocking(true).unwrap();
+        let bytes = wait_until("the daemon to close the connection", wait, || match stream
+            .read(&mut [0])
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+            result => Some(result.unwrap()),
+        });
+        assert_eq!(bytes, 0);
+        assert!(daemon.try_wait().is_none(), "{}", daemon.log());
+        daemon
     }
 
     pub fn log(&self) -> String {
