@@ -26,7 +26,7 @@ const RUNTIME_DIRS: [&str; 4] = [
 /// and the daemon read those directories from the variables, not from `HOME` alone.
 pub fn in_home(program: impl AsRef<std::ffi::OsStr>, home: &Path) -> Command {
     let mut command = Command::new(program);
-    command.env("HOME", home);
+    command.env("HOME", home).env_remove("RUST_LOG");
     for var in RUNTIME_DIRS {
         command.env_remove(var);
     }
