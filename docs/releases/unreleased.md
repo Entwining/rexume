@@ -1,6 +1,6 @@
-After a worker stays blocked for one second, Rexume can now notify an idle owner immediately. A registered `task wait` still takes priority. A wait started after delivery waits for the next event.
+After a worker stays blocked for one second, Rexume can now notify an idle owner immediately. A registered `task wait` still takes priority. **Update wait loops.** A wait started after delivery now returns 3 while the worker is still blocked. Pass `--seen EPISODE` with the returned `blocked_episode_id` on subsequent waits to skip that episode. Repeat the flag for multiple workers.
 
-`rexume task wait ID --questions` can now return early with exit status 4 when a Codex worker asks a question while it keeps working. Check the pane before answering and wait again for the result. Without the flag, waiting works as before.
+`rexume task wait ID --questions` can now return early with exit status 4 when a Codex worker asks a question while it keeps working. Check the pane before answering and wait again for the result.
 
 `rexume task start` registers a new worker before its program runs. It starts detached unless you give it a tab with `--tab`. A launch key prevents duplicate workers after a lost reply. Use `task add` for a pane you already started. Give each unreleased task its own regular result file. Rexume rejects symbolic links.
 

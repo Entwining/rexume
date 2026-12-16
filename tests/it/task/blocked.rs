@@ -18,7 +18,7 @@ fn report(world: &Orchestration, pairs: &str) {
 
 #[test]
 #[ignore = "needs a Rex server"]
-fn a_blocked_worker_is_reported_once_per_episode_and_its_result_still_arrives() {
+fn a_wait_can_skip_a_seen_block_and_its_result_still_arrives() {
     let world = Orchestration::start();
     let Orchestration {
         server,
@@ -61,7 +61,15 @@ fn a_blocked_worker_is_reported_once_per_episode_and_its_result_still_arrives() 
         (printed["state"].as_str(), printed["timed_out"].as_bool()),
         (Some("blocked"), Some(false))
     );
-    let again = run_task(server, state, owner, &["wait", id, "--timeout", "2"]);
+    let seen = printed["blocked_episode_id"].as_str().unwrap();
+    let same = run_task(server, state, owner, &["wait", id, "--timeout", "0"]);
+    assert_eq!(same.status.code(), Some(3));
+    let again = run_task(
+        server,
+        state,
+        owner,
+        &["wait", id, "--seen", seen, "--timeout", "2"],
+    );
     assert_eq!(failure(&again), (Some(124), String::new()));
 
     report(&world, "state=working");
@@ -146,12 +154,20 @@ fn a_worker_between_rounds_is_watched_until_its_task_is_released() {
     report(&world, "state=blocked:kind=permission");
     let text = message(listener, "the second blocked notice");
     assert!(text.contains("The worker has 1 unread turn"), "{text}");
+    let shown = task(server, state, owner, &["show", id]);
+    let seen = shown["worker_blocked"]["id"].as_str().unwrap();
     let next = task(server, state, owner, &["next", id]);
     assert_eq!(
         next["state"], "blocked",
         "a round started during an episode"
     );
-    let waited = task(server, state, owner, &["wait", id, "--timeout", "20"]);
+    assert_eq!(next["blocked"]["id"], seen);
+    let waited = task(
+        server,
+        state,
+        owner,
+        &["wait", id, "--seen", seen, "--timeout", "20"],
+    );
     assert_eq!(waited["result"], "Two files.", "{waited}");
     task(server, state, owner, &["ack", id]);
     task(server, state, owner, &["release", id]);
@@ -162,4 +178,40 @@ fn a_worker_between_rounds_is_watched_until_its_task_is_released() {
         )
     });
     assert_eq!(reason, "task_released");
+}
+
+#[test]
+#[ignore = "needs a Rex server"]
+fn a_late_wait_observes_the_dialog_without_resending_its_notice() {
+    let w = Orchestration::start();
+    let wait = |options: &[&str]| {
+        let mut args = vec!["wait", &w.id, "--timeout", "0"];
+        args.extend_from_slice(options);
+        run_task(&w.server, &w.state, &w.owner, &args)
+    };
+    report(&w, "state=blocked:kind=permission");
+    message(&w.listener, "the permission notice");
+    let late = wait(&[]);
+    assert_eq!(failure(&late), (Some(3), String::new()));
+    let task: Value = serde_json::from_slice(&late.stdout).unwrap();
+    let first = task["blocked_episode_id"].as_str().unwrap();
+    assert_eq!(task["blocked"]["id"], first);
+    assert_eq!(wait(&["--seen", first]).status.code(), Some(124));
+    report(&w, "state=working");
+    wait_until("the permission to clear", WAIT, || {
+        query::<String>(&w.state, "SELECT state FROM task_round").filter(|s| s == "running")
+    });
+    assert_eq!(wait(&[]).status.code(), Some(124));
+    report(&w, "state=blocked:kind=permission");
+    message(&w.listener, "the next permission notice");
+    let again = wait(&["--seen", first]);
+    assert_eq!(failure(&again), (Some(3), String::new()));
+    let next: Value = serde_json::from_slice(&again.stdout).unwrap();
+    let second = next["blocked_episode_id"].as_str().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        wait(&["--seen", second, "--seen", first]).status.code(),
+        Some(124)
+    );
+    assert!(w.listener.accept().is_err());
 }

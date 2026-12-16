@@ -43,6 +43,7 @@ pub fn wait(
     ids: &[String],
     mode: WaitMode,
     timeout: Duration,
+    seen: Vec<String>,
 ) -> Result<(Value, Returned)> {
     let until = Instant::now()
         .checked_add(timeout)
@@ -69,7 +70,14 @@ pub fn wait(
     tx.commit()?;
     let owner = (mode == WaitMode::Questions)
         .then_some((caller.instance.as_str(), caller.lineage.as_str()));
-    let returned = wait_for(&mut store, &mut tasks, mode == WaitMode::Any, until, owner)?;
+    let returned = wait_for(
+        &mut store,
+        &mut tasks,
+        mode == WaitMode::Any,
+        until,
+        owner,
+        &seen.into_iter().collect(),
+    )?;
     for task in &tasks {
         if finished(&task.state) {
             snapshot::after(&mut store, task.id)?;
@@ -78,6 +86,9 @@ pub fn wait(
     if single {
         let Target { id, round, .. } = tasks[0];
         let mut task = shown(store.conn(), store.dir(), &caller.instance, id, Some(round))?;
+        if let Some(id) = &tasks[0].blocked_episode_id {
+            task["blocked_episode_id"] = json!(id);
+        }
         task["timed_out"] = json!(returned == Returned::TimedOut);
         if returned == Returned::Question {
             task["question_hint"] = json!(
@@ -98,9 +109,9 @@ struct Target<'a> {
     round: i64,
     state: String,
     #[serde(skip)]
-    waiter: Waiter,
-    #[serde(skip)]
-    episode: Option<String>,
+    other_waiter: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked_episode_id: Option<String>,
 }
 
 impl<'a> Target<'a> {
@@ -109,8 +120,8 @@ impl<'a> Target<'a> {
             id,
             round,
             state: String::new(),
-            waiter: Waiter::Registered,
-            episode: None,
+            other_waiter: None,
+            blocked_episode_id: None,
         }
     }
 }
@@ -121,6 +132,7 @@ fn wait_for(
     any: bool,
     until: Instant,
     owner: Option<(&str, &str)>,
+    seen: &HashSet<String>,
 ) -> Result<Returned> {
     let pid = i64::from(std::process::id());
     let wal = store.dir().join("state.db-wal");
@@ -138,9 +150,9 @@ fn wait_for(
                 "SELECT waiter_pid FROM task_round WHERE task_id = ?1 AND round = ?2",
             )?;
             for task in tasks.iter() {
-                let seen: Option<i64> =
+                let holder: Option<i64> =
                     query.query_row(params![task.id, task.round], |row| row.get(0))?;
-                gone.push(seen.filter(|&h| h != pid && !proc::alive(h)));
+                gone.push(holder.filter(|&h| h != pid && !proc::alive(h)));
             }
         }
         // The write lock settles the store as `Store::settle` does, which the first look needs
@@ -149,20 +161,18 @@ fn wait_for(
         let mut holders = HashSet::new();
         for (task, gone) in tasks.iter_mut().zip(gone) {
             stand(&tx, task, pid, gone)?;
-            if let Waiter::Behind { holder, .. } = task.waiter {
+            if let Some(holder) = task.other_waiter {
                 holders.insert(holder);
             }
         }
         let worker = match (owner, &*tasks) {
-            (Some(owner), [task])
-                if task.waiter == Waiter::Registered && task.state == "running" =>
-            {
+            (Some(owner), [task]) if task.other_waiter.is_none() && task.state == "running" => {
                 question::worker(&tx, task.id, task.round, owner)?
             }
             _ => None,
         };
         let question = asked && watch.matches(worker.as_ref());
-        let returned = decide(&tx, tasks, any, until, question)?;
+        let returned = decide(&tx, tasks, any, until, question, seen)?;
         tx.commit()?;
         if let Some(returned) = returned {
             return Ok(returned);
@@ -195,56 +205,42 @@ fn decide(
     any: bool,
     until: Instant,
     question: bool,
+    seen: &HashSet<String>,
 ) -> Result<Option<Returned>> {
     let taken = "taken by task wait";
     let done = tasks.iter().filter(|task| finished(&task.state)).count();
-    let mut outcome = (done == tasks.len() || (any && done > 0)).then_some(Returned::Finished);
-    if outcome.is_none() {
-        for task in tasks {
-            if task.state != "blocked" {
-                continue;
+    let outcome = if done == tasks.len() || (any && done > 0) {
+        Returned::Finished
+    } else if tasks
+        .iter()
+        .filter_map(|task| task.blocked_episode_id.as_ref())
+        .any(|id| !seen.contains(id))
+    {
+        Returned::Blocked
+    } else if question {
+        Returned::Question
+    } else if Instant::now() >= until {
+        Returned::TimedOut
+    } else {
+        return Ok(None);
+    };
+    // An unfinished --all wait may die. Leave finished notices pending until we return.
+    for task in tasks {
+        if task.other_waiter.is_none() {
+            if finished(&task.state) {
+                notice::supersede_finished(tx, task.id, task.round, taken, now_ms())?;
+            } else if let Some(id) = &task.blocked_episode_id
+                && (outcome != Returned::Finished || seen.contains(id))
+            {
+                notice::supersede_blocked(tx, task.id, taken, now_ms())?;
             }
-            let blocked = match &task.waiter {
-                Waiter::Registered => notice::supersede_blocked(tx, task.id, taken, now_ms())?,
-                Waiter::Behind { episode, .. } => {
-                    task.episode.is_some() && task.episode != *episode
-                }
-            };
-            if blocked {
-                outcome = Some(Returned::Blocked);
-            }
+            tx.prepare_cached(
+                "UPDATE task_round SET waiter_pid = NULL WHERE task_id = ?1 AND round = ?2",
+            )?
+            .execute(params![task.id, task.round])?;
         }
     }
-    if outcome.is_none() && question {
-        outcome = Some(Returned::Question);
-    }
-    if outcome.is_none() && Instant::now() >= until {
-        outcome = Some(Returned::TimedOut);
-    }
-    if outcome.is_some() {
-        // An unfinished --all wait may die. Leave finished notices pending until we return.
-        for task in tasks {
-            if task.waiter == Waiter::Registered {
-                if finished(&task.state) {
-                    notice::supersede_finished(tx, task.id, task.round, taken, now_ms())?;
-                }
-                tx.prepare_cached(
-                    "UPDATE task_round SET waiter_pid = NULL WHERE task_id = ?1 AND round = ?2",
-                )?
-                .execute(params![task.id, task.round])?;
-            }
-        }
-    }
-    Ok(outcome)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Waiter {
-    Registered,
-    Behind {
-        holder: i64,
-        episode: Option<String>,
-    },
+    Ok(Some(outcome))
 }
 
 static ROUND: LazyLock<String> = LazyLock::new(|| {
@@ -267,24 +263,14 @@ fn round(tx: &Transaction, id: &str, round: i64) -> Result<(Option<i64>, String,
 fn stand(tx: &Transaction, task: &mut Target, pid: i64, gone: Option<i64>) -> Result<()> {
     let (holder, state, episode) = round(tx, task.id, task.round)?;
     task.state = state;
-    task.episode = episode;
-    task.waiter = match holder {
-        Some(holder) if holder == pid => Waiter::Registered,
-        Some(holder) if Some(holder) != gone => {
-            let episode = match &task.waiter {
-                Waiter::Behind { episode, .. } => episode.clone(),
-                Waiter::Registered => task.episode.clone(),
-            };
-            Waiter::Behind { holder, episode }
-        }
-        _ => {
-            tx.prepare_cached(
-                "UPDATE task_round SET waiter_pid = ?1 WHERE task_id = ?2 AND round = ?3",
-            )?
-            .execute(params![pid, task.id, task.round])?;
-            Waiter::Registered
-        }
-    };
+    task.blocked_episode_id = episode.filter(|_| task.state == "blocked");
+    task.other_waiter = holder.filter(|&h| h != pid && Some(h) != gone);
+    if task.other_waiter.is_none() && holder != Some(pid) {
+        tx.prepare_cached(
+            "UPDATE task_round SET waiter_pid = ?1 WHERE task_id = ?2 AND round = ?3",
+        )?
+        .execute(params![pid, task.id, task.round])?;
+    }
     Ok(())
 }
 

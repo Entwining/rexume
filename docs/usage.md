@@ -92,7 +92,7 @@ rexume task ack ID --round N
 
 Once you have handled every round and are done with the worker, `rexume task release ID` also acknowledges its rounds. The daemon can then close a disposable worker's pane, but only if nothing has happened in it since the result. After a restart, it closes a released worker's restored pane once the shell's line editor is active at an empty prompt. Otherwise it keeps the pane.
 
-To wait in the orchestrator's own turn, run `rexume task wait ID`. Its JSON identifies the round it waited on and includes the result when its state is `completed`. Exit status 0 also covers a round that ended without a result. When the worker stops on a question or permission dialog, Rexume sends one notice for that stop or returns it to the waiter with exit status 3. A blocked notice needs no acknowledgement.
+To wait in the orchestrator's own turn, run `rexume task wait ID`. Its JSON identifies the round it waited on and includes the result when its state is `completed`. Exit status 0 also covers a round that ended without a result. Exit status 3 means the worker was blocked, even if you already received a notice. Check the pane before answering. To keep waiting after handling that dialog, run `rexume task wait ID --seen EPISODE` with the returned `blocked_episode_id`. A blocked notice needs no acknowledgement.
 
 With two reviews in flight, `rexume task wait ID1 ID2 --any` lets you read the first finished review while the other continues. Use `--all` when you need both. Check each returned state and read the indicated round with `task show ID --round N`. After a timeout, check `round_created_at` and `worker_status` before looking at the pane.
 

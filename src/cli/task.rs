@@ -130,8 +130,7 @@ pub(super) enum Command {
     },
     /// Wait until the task's open or latest round finishes or its worker blocks, then show it
     ///
-    /// Exits 3 when the worker is blocked on a dialog or a question that no notice or earlier wait
-    /// reported, and 124 when the timeout passes first. With --any or --all, prints a summary
+    /// Exits 3 on a block not listed with --seen, or 124 on timeout. With --any or --all, prints a summary
     /// of all selected rounds. Otherwise prints one task with its result and timed_out.
     Wait {
         /// One task ID, or several distinct IDs with --any or --all
@@ -146,6 +145,9 @@ pub(super) enum Command {
         /// Also exit 4 for a new optional question from a working Codex worker
         #[arg(long, conflicts_with_all = ["any", "all"])]
         questions: bool,
+        /// Skip a blocked_episode_id already handled. Repeat for several workers
+        #[arg(long, value_name = "EPISODE", value_parser = NonEmptyStringValueParser::new())]
+        seen: Vec<String>,
         /// How long to wait before giving up
         #[arg(long, value_name = "SECONDS", default_value_t = 600)]
         timeout: u64,
@@ -292,6 +294,7 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
             any,
             all,
             questions,
+            seen,
             timeout,
         } => {
             let mode = if any {
@@ -303,7 +306,8 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
             } else {
                 task::WaitMode::One
             };
-            let (value, returned) = task::wait(dir, &ids, mode, Duration::from_secs(timeout))?;
+            let (value, returned) =
+                task::wait(dir, &ids, mode, Duration::from_secs(timeout), seen)?;
             return Ok((value, exit_status(returned)));
         }
         Command::Ack { task, round } => task::ack(dir, &task.id, round.round),

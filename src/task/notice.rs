@@ -111,18 +111,16 @@ pub(super) fn supersede_finished(
     round: i64,
     note: &str,
     now: i64,
-) -> Result<bool> {
-    Ok(tx
-        .prepare_cached(&SUPERSEDE_FINISHED)?
-        .execute(params![id, round, note, now])?
-        == 1)
+) -> Result<()> {
+    tx.prepare_cached(&SUPERSEDE_FINISHED)?
+        .execute(params![id, round, note, now])?;
+    Ok(())
 }
 
-pub(super) fn supersede_blocked(tx: &Transaction, id: &str, note: &str, now: i64) -> Result<bool> {
-    Ok(tx
-        .prepare_cached(&SUPERSEDE_BLOCKED)?
-        .execute(params![id, note, now])?
-        == 1)
+pub(super) fn supersede_blocked(tx: &Transaction, id: &str, note: &str, now: i64) -> Result<()> {
+    tx.prepare_cached(&SUPERSEDE_BLOCKED)?
+        .execute(params![id, note, now])?;
+    Ok(())
 }
 
 pub(super) fn supersede_unread(tx: &Transaction, id: &str, note: &str, now: i64) -> Result<()> {

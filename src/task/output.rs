@@ -66,19 +66,19 @@ pub(super) fn shown(
                 Ok(Shown {
                     version: VERSION,
                     task: Task::from_row(row)?,
-                    result: row.get(21)?,
-                    worker_conversation: match row.get(22)? {
+                    result: row.get(22)?,
+                    worker_conversation: match row.get(23)? {
                         Some(runtime) => Some(WorkerConversation {
                             runtime,
-                            native_id: row.get(23)?,
+                            native_id: row.get(24)?,
                         }),
                         None => None,
                     },
-                    round_created_at: row.get(24)?,
-                    worker_status: match row.get(25)? {
+                    round_created_at: row.get(25)?,
+                    worker_status: match row.get(26)? {
                         Some(state) => Some(WorkerStatus {
                             state,
-                            updated_at: row.get(26)?,
+                            updated_at: row.get(27)?,
                         }),
                         None => None,
                     },
