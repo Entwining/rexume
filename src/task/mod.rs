@@ -60,7 +60,7 @@ const OPEN: &str = "r.state IN ('running', 'blocked')";
 
 const COLUMNS: &str = "t.id, t.title, r.round, r.state, t.result_file IS NULL, t.keep_pane,
   l.live_id, r.result_ref, r.note, r.finished_at, r.acked_at, t.pane_state, t.pane_closed_at,
-  t.pane_note, t.released_at, q.id, q.state, q.note, e.started_at, e.kind, e.message";
+  t.pane_note, t.released_at, q.id, q.state, q.note, e.started_at, e.kind, e.message, e.id";
 
 static ROUND_REQUEST: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -104,6 +104,7 @@ struct Task {
 
 #[derive(Clone, Serialize)]
 struct Blocked {
+    id: String,
     kind: Option<String>,
     message: Option<String>,
     started_at: i64,
@@ -131,6 +132,7 @@ impl Task {
             .get::<_, Option<i64>>(18)?
             .map(|started_at| -> rusqlite::Result<Blocked> {
                 Ok(Blocked {
+                    id: row.get(21)?,
                     kind: row.get(19)?,
                     message: row.get(20)?,
                     started_at,

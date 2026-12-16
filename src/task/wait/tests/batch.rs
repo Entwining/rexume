@@ -4,13 +4,14 @@ use super::*;
 fn rejects_an_overflowing_deadline_and_duplicate_ids() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state");
-    assert!(wait(&path, &["t".into()], WaitMode::One, Duration::MAX).is_err());
+    assert!(wait(&path, &["t".into()], WaitMode::One, Duration::MAX, vec![]).is_err());
     assert!(
         wait(
             &path,
             &["t".into(), "t".into()],
             WaitMode::Any,
-            Duration::ZERO
+            Duration::ZERO,
+            vec![]
         )
         .is_err()
     );
@@ -39,30 +40,38 @@ fn any_leaves_a_simultaneous_block_for_the_next_wait() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT])?;
     let mut store = task_world(dir.path(), transcript.path(), None)?;
-    store.conn().execute_batch(&episode(5, "b1"))?;
+    store.conn().execute_batch(BLOCKED)?;
     store.conn().execute_batch(SECOND)?;
     store.conn().execute_batch(SECOND_FAILED)?;
     let mut tasks = [Target::new("u", 1), Target::new("t", 1)];
-    let reason = wait_for(&mut store, &mut tasks, true, Instant::now(), None)?;
+    let check = |store: &mut Store, tasks: &mut [Target], any, seen: &HashSet<String>| {
+        wait_for(store, tasks, any, Instant::now(), None, seen)
+    };
+    let reason = check(&mut store, &mut tasks, true, &HashSet::new())?;
     assert_eq!(reason, Returned::Finished);
     assert_eq!(
         json!(tasks),
         json!([
             {"id":"u","round":1,"state":"failed"},
-            {"id":"t","round":1,"state":"blocked"}
+            {"id":"t","round":1,"state":"blocked","blocked_episode_id":"eb1"}
         ])
     );
     assert_eq!(notice_states(&store)?[0].1, "pending");
+    let seen = HashSet::from(["eb1".into()]);
     assert_eq!(
-        wait_for(&mut store, &mut tasks, false, Instant::now(), None)?,
-        Returned::Blocked
+        check(&mut store, &mut tasks, true, &seen)?,
+        Returned::Finished
     );
     assert_eq!(
         notice_states(&store)?,
         [taken("blocked"), taken("finished")]
     );
     assert_eq!(
-        wait_for(&mut store, &mut tasks, false, Instant::now(), None)?,
+        check(&mut store, &mut tasks, false, &HashSet::new())?,
+        Returned::Blocked
+    );
+    assert_eq!(
+        check(&mut store, &mut tasks, false, &seen)?,
         Returned::TimedOut
     );
     assert_eq!(held(&store)?, 0);
@@ -79,7 +88,9 @@ fn all_keeps_a_finished_notice_pending_until_the_last_round() -> Result<()> {
     let mut tasks = [Target::new("t", 1), Target::new("u", 1)];
     let until = Instant::now() + Duration::from_secs(5);
     let mut other = Store::open(dir.path())?;
-    let waiting = thread::spawn(move || wait_for(&mut other, &mut tasks, false, until, None));
+    let waiting = thread::spawn(move || {
+        wait_for(&mut other, &mut tasks, false, until, None, &HashSet::new())
+    });
     while held(&store)? < 2 {
         assert!(Instant::now() < until);
         thread::sleep(Duration::from_millis(10));
