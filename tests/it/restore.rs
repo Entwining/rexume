@@ -248,7 +248,7 @@ fn text_typed_in_a_restored_pane_is_left_alone() {
             .contains("echo kept")
             .then_some(())
     });
-    daemon = Daemon::start(&server, &state);
+    let _daemon = Daemon::start(&server, &state);
     let note = wait_until("the restore to wait", WAIT, || {
         query::<String>(
             &state,
@@ -260,9 +260,10 @@ fn text_typed_in_a_restored_pane_is_left_alone() {
         "text is typed in the pane, or its prompt does not end in a space"
     );
     std::thread::sleep(Duration::from_secs(2));
-    assert!(!screen(&server, &session, &blocks[0]).contains("gate"));
+    let restored = screen(&server, &session, &blocks[0]);
+    assert!(restored.contains("echo kept"));
+    assert!(!restored.contains("gate"));
     assert!(std::fs::read_dir(&runs).unwrap().next().is_none());
-    drop(daemon);
 }
 
 #[test]

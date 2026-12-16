@@ -260,3 +260,31 @@ fn the_last_record_is_found_across_read_blocks_and_not_in_an_unfinished_line() -
     );
     Ok(())
 }
+
+#[test]
+fn tui_extensions_claim_before_delivery_and_retry_only_after_refusal() -> Result<()> {
+    let node = node()?;
+    for (runtime, source) in [(Runtime::Pi, pi::EXTENSION), (Runtime::Omp, omp::EXTENSION)] {
+        let home = tempfile::tempdir()?;
+        let state = home.path().join(".local/state/rexume");
+        let inbox = runtime.inbox(&state, "s").context("no inbox")?;
+        inbox::send(&inbox, "d", "[rexume d] go")?;
+        let extension = home.path().join("rexume.ts");
+        std::fs::write(&extension, source)?;
+        let out = std::process::Command::new(&node)
+            .args(["--input-type=module", "-e", include_str!("delivery.mjs")])
+            .arg(extension)
+            .arg(inbox)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", home.path())
+            .env("REX_BLOCK", "block:b")
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "{runtime:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}

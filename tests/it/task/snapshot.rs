@@ -9,8 +9,12 @@ use crate::common::{Daemon, Server, query, rex_bin, wait_until};
 
 mod killed;
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+fn git_command(dir: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.env_clear()
+        .env("HOME", dir.parent().unwrap())
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "-c",
             "commit.gpgsign=false",
@@ -21,10 +25,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
         ])
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
+        .arg(dir);
+    git
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = git_command(dir).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}");
     String::from_utf8(output.stdout)
         .unwrap()
@@ -109,13 +115,11 @@ fn a_round_is_snapshotted_at_registration_and_at_the_owners_next_command() {
         listing(&repo.join(".git")) == git_dir,
         "the Git directory changed"
     );
-    let diff = Command::new("git")
+    let diff = git_command(&repo)
         .env(
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             waited["snapshot"]["object_directory"].as_str().unwrap(),
         )
-        .arg("-C")
-        .arg(&repo)
         .args(["diff-tree", "-r", "-p"])
         .args([snapshot["before"]["tree"].as_str().unwrap(), &after])
         .output()
@@ -244,11 +248,9 @@ fn git_lfs_runs_with_the_configuration_the_environment_gives() {
         .to_owned();
     assert!(!progress.exists(), "Git LFS wrote its progress");
     let staged = |args: &[&str]| {
-        let output = Command::new("git")
+        let output = git_command(&repo)
             .envs(config)
             .env("PATH", &path)
-            .arg("-C")
-            .arg(&repo)
             .args(args)
             .output()
             .unwrap();

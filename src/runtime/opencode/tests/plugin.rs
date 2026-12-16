@@ -30,12 +30,11 @@ fn run_harness(home: &Path, block: Option<&str>, record: &[Value]) -> Result<Run
     let (bin, reports) = (home.join("bin"), home.join("reports.jsonl"));
     std::fs::create_dir(&bin)?;
     let fake = bin.join("rexume");
-    // The first session's report outlasts the TUI's switch to the next one.
     std::fs::write(
         &fake,
         format!(
             "#!/bin/sh\n[ \"$*\" = 'report opencode' ] || exit 2\ninput=$(/bin/cat)\n\
-             case $input in *ses_a*) /bin/sleep 1;; esac\nprintf '%s\\n' \"$input\" >> '{}'\n",
+             printf '%s\\n' \"$input\" >> '{}'\n",
             reports.display()
         ),
     )?;

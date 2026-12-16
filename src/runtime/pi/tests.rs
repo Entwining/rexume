@@ -92,7 +92,12 @@ const HARNESS: &str = r#"
       sessionManager: {
         getSessionId: () => "s",
         getSessionFile: () => {
-          while (!existsSync(ready)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+          const deadline = performance.now() + 5000;
+          const word = new Int32Array(new SharedArrayBuffer(4));
+          while (!existsSync(ready)) {
+            if (performance.now() >= deadline) throw new Error("report never signalled ready");
+            Atomics.wait(word, 0, 0, 5);
+          }
           return session;
         },
       },

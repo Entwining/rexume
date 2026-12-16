@@ -1,11 +1,10 @@
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::{WAIT, run_task, task, task_command};
-use crate::common::{Daemon, REXUME, Server, db, poll, query, shell_block, shell_pids, wait_until};
+use crate::common::{Daemon, REXUME, Server, db, query, shell_block, shell_pids, wait_until};
 
 #[test]
 #[ignore = "needs a Rex server"]
@@ -66,21 +65,6 @@ fn released_run_closes(alone: bool) {
         (waited["state"].as_str(), waited["result"].as_str()),
         (Some("completed"), Some("Reviewed."))
     );
-    // Rex has so far reported the pane once more within a second of the result; the pane closes
-    // either way.
-    let generation = || {
-        query::<i64>(
-            &state,
-            &format!(
-                "SELECT b.fg_generation FROM task t JOIN block b ON b.lineage = t.worker_lineage
-                 WHERE t.id = '{id}'"
-            ),
-        )
-    };
-    let at_result = generation();
-    poll(Duration::from_secs(5), || {
-        generation().filter(|now| Some(*now) > at_result)
-    });
     if alone {
         server.call(
             "session.detach_block",
@@ -102,14 +86,7 @@ fn released_run_closes(alone: bool) {
         )
     });
     assert_eq!(pane, "closed: ");
-    assert!(
-        server
-            .try_call(
-                "block.method",
-                &json!({ "session_id": session, "block_id": worker, "method": "process" })
-            )
-            .is_err()
-    );
+    super::assert_closed(&server, worker);
 }
 
 #[test]

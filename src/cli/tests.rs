@@ -81,7 +81,7 @@ fn help_fits_in_100_columns() {
         }
     }
     let mut problems = Vec::new();
-    check(&mut Args::command(), &mut problems);
+    check(&mut Args::command().term_width(100), &mut problems);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 

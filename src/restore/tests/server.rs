@@ -15,7 +15,7 @@ pub(super) struct Server {
     pub(super) process: HashMap<String, Value>,
     pub(super) screen: Option<(&'static str, &'static str)>,
     pub(super) startup: bool,
-    pub(super) refuse_write: Option<&'static str>,
+    pub(super) disconnect_after: Option<&'static str>,
     pub(super) written: Vec<(String, String)>,
     pub(super) closed: Vec<String>,
     pub(super) focused: Option<&'static str>,
@@ -92,9 +92,6 @@ fn answer(server: &Mutex<Server>, method: &str, params: &Value) -> Result<Value,
                 json!({ "content": if vt_wanted { vt } else { text } })
             }
             Some("write") => {
-                if let Some(error) = server.refuse_write {
-                    return Err(error.to_owned());
-                }
                 let data = params["args"]["data"]
                     .as_str()
                     .unwrap_or_default()
@@ -131,6 +128,12 @@ pub(super) fn connect(server: &Arc<Mutex<Server>>) -> Result<Rex> {
                 Ok(result) => json!({ "id": request["id"], "result": result }),
                 Err(error) => json!({ "id": request["id"], "error": error }),
             };
+            let action = request["params"]["method"]
+                .as_str()
+                .unwrap_or_else(|| request["method"].as_str().unwrap());
+            if server.lock().unwrap().disconnect_after == Some(action) {
+                break;
+            }
             writeln!(out, "{reply}")?;
         }
         Ok(())

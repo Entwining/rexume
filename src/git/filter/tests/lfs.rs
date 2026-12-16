@@ -86,6 +86,9 @@ fn git_lfs_in_another_form_runs_as_any_other_filter() -> Result<()> {
         write(&repo.join("first.bin"), "first\n")?;
         git(&repo, &["add", "-A"])?;
         git(&repo, &["commit", "-qm", "first"])?;
+        if key == "filter.lfs.clean" {
+            git(&repo, &["config", "--unset", "filter.lfs.process"])?;
+        }
         git(&repo, &["config", key, &value])?;
         if key.starts_with("lfs.extension.") {
             git(&repo, &["config", "lfs.extension.x.smudge", "cat"])?;

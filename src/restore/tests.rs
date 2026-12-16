@@ -150,7 +150,7 @@ fn the_same_shell_can_reach_its_prompt_without_a_foreground_event() -> Result<()
 fn a_typed_line_ends_by_its_answer_or_its_gate() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut store, server, mut rex) = restarted(dir.path(), SHELL.as_str(), SHELL.as_str())?;
-    server.lock().unwrap().refuse_write = Some("no (status=409 code=conflict)");
+    server.lock().unwrap().refuse = Some("write");
     let mut restorer = new_restorer();
     restorer.start(&mut rex, &mut store, "i2")?;
     restorer.reconcile(&mut rex, &mut store, "i2");
@@ -158,21 +158,33 @@ fn a_typed_line_ends_by_its_answer_or_its_gate() -> Result<()> {
 
     let dir = tempfile::tempdir()?;
     let (mut store, server, mut rex) = restarted(dir.path(), SHELL.as_str(), SHELL.as_str())?;
-    server.lock().unwrap().refuse_write = Some("the connection ended");
+    server.lock().unwrap().disconnect_after = Some("write");
     let mut restorer = new_restorer();
     restorer.start(&mut rex, &mut store, "i2")?;
     restorer.reconcile(&mut rex, &mut store, "i2");
     assert_eq!(restore_of(&store, "a")?.1, "typed");
+    assert_eq!(server.lock().unwrap().written.len(), 1);
+    let mut rex = connect(&server)?;
+    let mut restorer = new_restorer();
+    restorer.start(&mut rex, &mut store, "i2")?;
+    restorer.reconcile(&mut rex, &mut store, "i2");
     store.conn().execute(
         "UPDATE restore SET typed_at = typed_at - ?1",
         params![millis(CLAIM_WAIT)],
     )?;
     restorer.reconcile(&mut rex, &mut store, "i2");
     assert_eq!(restore_of(&store, "a")?.1, "unknown");
+    assert_eq!(server.lock().unwrap().written.len(), 1);
     assert!(restorer.deadline().is_none());
     assert!(restorer.probe_deadline().is_none());
     Ok(())
 }
+
+const RETIRED: &str = "UPDATE block SET fg_pid = NULL, last_exit = 0 WHERE lineage = 'b';
+         UPDATE task SET result_file = '/r', worker_runtime = NULL, worker_native_id = NULL,
+           released_at = 120;
+         UPDATE task_round SET state = 'completed', result = 'Done.', result_ref = '/r',
+           finished_at = 100, finished_instance_id = 'i1', finished_fg_changes = 0, acked_at = 120;";
 
 fn worker_pane(store: &Store) -> Result<(String, Option<String>)> {
     Ok(store
@@ -246,13 +258,7 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
         server.lock().unwrap().focused = focused;
         server.lock().unwrap().detached.extend(detached);
         server.lock().unwrap().screen = screen;
-        store.conn().execute_batch(
-            "UPDATE block SET fg_pid = NULL, last_exit = 0 WHERE lineage = 'b';
-             UPDATE task SET result_file = '/r', worker_runtime = NULL, worker_native_id = NULL,
-               released_at = 120;
-             UPDATE task_round SET state = 'completed', result = 'Done.', result_ref = '/r',
-               finished_at = 100, finished_instance_id = 'i1', finished_fg_changes = 0, acked_at = 120;",
-        )?;
+        store.conn().execute_batch(RETIRED)?;
         let mut restorer = new_restorer();
         restorer.start(&mut rex, &mut store, "i2")?;
         if kept.is_none() {
@@ -262,12 +268,19 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
             server.lock().unwrap().startup = false;
             assert!(restorer.startup_changed(&mut rex, restorer.probe_deadline().unwrap()));
         }
+        server.lock().unwrap().disconnect_after = detached.map(|_| "block.close");
         server.lock().unwrap().refuse = refuse;
         if reported {
             let opened = "UPDATE occupant SET instance_id = 'i2' WHERE block_lineage = 'b'";
             store.conn().execute_batch(opened)?;
         }
         restorer.reconcile(&mut rex, &mut store, "i2");
+        if detached.is_some() {
+            assert_eq!(worker_pane(&store)?.0, "closing");
+            restorer.retired[0].until -= millis(PANE_WAIT);
+            rex = connect(&server)?;
+            restorer.reconcile(&mut rex, &mut store, "i2");
+        }
         let Some(kept) = kept else {
             assert_eq!(worker_pane(&store)?, ("closed".into(), None));
             assert_eq!(server.lock().unwrap().closed, ["b"]);
@@ -289,13 +302,7 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
 fn a_pane_held_by_an_earlier_epoch_is_let_go() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut store, _server, mut rex) = restarted(dir.path(), SHELL.as_str(), STARTUP)?;
-    store.conn().execute_batch(
-        "UPDATE block SET fg_pid = NULL, last_exit = 0 WHERE lineage = 'b';
-         UPDATE task SET result_file = '/r', worker_runtime = NULL, worker_native_id = NULL,
-           released_at = 120;
-         UPDATE task_round SET state = 'completed', result = 'Done.', result_ref = '/r',
-           finished_at = 100, finished_instance_id = 'i1', finished_fg_changes = 0, acked_at = 120;",
-    )?;
+    store.conn().execute_batch(RETIRED)?;
     new_restorer().start(&mut rex, &mut store, "i2")?;
     assert_eq!(worker_pane(&store)?.0, "closing");
     store

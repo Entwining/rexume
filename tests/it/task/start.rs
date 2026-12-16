@@ -1,5 +1,43 @@
 use super::{Orchestration, failure, run_task, task};
 
+fn assert_reserved(w: &Orchestration, key: &str, id: &str) {
+    let blocks = || {
+        let list = w.server.call(
+            "session.list_blocks",
+            &serde_json::json!({"session_id":w.session}),
+        );
+        list["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["block_id"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = blocks();
+    let marker = w.state.join("retried");
+    let retry = run_task(
+        &w.server,
+        &w.state,
+        &w.owner,
+        &[
+            "start",
+            "--key",
+            key,
+            "--title",
+            "again",
+            "--interactive",
+            "--",
+            "touch",
+            marker.to_str().unwrap(),
+        ],
+    );
+    let (code, error) = failure(&retry);
+    assert_eq!(code, Some(1));
+    assert!(error.contains(id), "{error}");
+    assert_eq!(blocks(), before);
+    assert!(!marker.try_exists().unwrap());
+}
+
 #[test]
 #[ignore = "needs a Rex server"]
 fn fast_workers_register_before_exec_and_a_retry_cannot_start_another() {
@@ -45,22 +83,7 @@ fn fast_workers_register_before_exec_and_a_retry_cannot_start_another() {
                 .iter()
                 .any(|b| b["block_id"] == started["worker"] && b["placement"] == placement)
         );
-        let retry = run_task(
-            &w.server,
-            &w.state,
-            &w.owner,
-            &[
-                "start",
-                "--key",
-                key,
-                "--title",
-                "again",
-                "--interactive",
-                "--",
-                "false",
-            ],
-        );
-        assert!(failure(&retry).1.contains(id));
+        assert_reserved(&w, key, id);
         ids.push(id.to_owned());
     }
     let first = call(&["wait", &w.id, &ids[0], "--any", "--timeout", "15"]);
@@ -116,6 +139,7 @@ fn an_exec_failure_ends_an_interactive_round() {
         .find(|t| t["title"] == "missing")
         .unwrap();
     assert_eq!(failed["state"], "failed");
+    assert_reserved(&w, "missing", failed["id"].as_str().unwrap());
 }
 
 #[test]

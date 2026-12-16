@@ -1,38 +1,32 @@
-use std::process::Stdio;
+use std::path::Path;
 use std::time::Duration;
 
-use crate::common::{REXUME, Running, in_home, wait_until};
+use crate::common::{Daemon, REXUME, wait_until};
 
 #[test]
 fn a_daemon_starts_as_soon_as_a_server_appears_under_directories_that_did_not_exist() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("rex/run/s.sock");
-    let log = dir.path().join("daemon.log");
-    let _daemon = Running(
-        in_home(REXUME, &dir.path().join("home"))
-            .arg("daemon")
-            .arg("--state-dir")
-            .arg(dir.path().join("state"))
-            .args(["--rex", "/usr/bin/false", "--server"])
-            .arg(format!("unix://{}", socket.display()))
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).unwrap())
-            .spawn()
-            .unwrap(),
+    std::fs::create_dir(dir.path().join("home")).unwrap();
+    let marker = dir.path().join("home/started");
+    let daemon = Daemon::waiting(
+        dir.path(),
+        Path::new(REXUME),
+        &socket,
+        r#"if test "$4" = do && test -e "${3#unix://}"; then echo ready; else echo early; fi >> "$HOME/started""#,
     );
-    let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
-    wait_until(
-        "the daemon to wait for its server",
-        Duration::from_secs(10),
-        || read_log().contains("waiting for the server").then_some(()),
-    );
-
+    assert!(!marker.exists(), "{}", daemon.log());
     std::fs::create_dir(dir.path().join("rex")).unwrap();
     std::fs::create_dir(dir.path().join("rex/run")).unwrap();
     std::fs::write(&socket, "").unwrap();
-    wait_until(
+    let calls = wait_until(
         "the daemon to start its client",
         Duration::from_secs(2),
-        || read_log().contains("started rex do").then_some(()),
+        || {
+            std::fs::read_to_string(&marker)
+                .ok()
+                .filter(|s| s.ends_with('\n'))
+        },
     );
+    assert_eq!(calls.lines().next(), Some("ready"), "{}", daemon.log());
 }

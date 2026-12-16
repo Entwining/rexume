@@ -1,7 +1,10 @@
 // A TUI with the session service's messages, events, and routes in memory. A page's cursors name
 // its newest message, to list the messages after it, and its oldest, to list those before it, as
 // OpenCode's do.
-import { registerHooks } from "node:module";
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { setImmediate } from "node:timers/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const effects = [];
@@ -14,6 +17,15 @@ registerHooks({
     : next(specifier, context),
 });
 const [plugin, home] = process.argv.slice(1);
+// Hold the first report's completion across a switch to a different root session.
+const gate = Promise.withResolvers();
+const { execFile } = childProcess;
+let startedReports = 0;
+childProcess.execFile = (file, args, options, done) => {
+  startedReports++;
+  return execFile(file, args, options, (error) => gate.promise.then(() => done(error)));
+};
+syncBuiltinESMExports();
 const { default: definition } = await import(plugin);
 const messages = { ses_a: [], ses_b: [] };
 const created = {};
@@ -22,6 +34,7 @@ const page = (list) => ({
   cursor: list.length ? { previous: `c:${list.at(-1).id}`, next: `n:${list[0].id}` } : {},
 });
 const prompted = [];
+const nextPrompt = Promise.withResolvers();
 const warnings = [];
 let refuse = true;
 const handlers = {};
@@ -49,6 +62,7 @@ const ctx = {
       prompt: async (input) => {
         if (input.text.includes("refused") && refuse) throw new Error("busy");
         prompted.push(input);
+        if (input.id === "msg_e") nextPrompt.resolve();
         return { data: {} };
       },
     },
@@ -65,21 +79,21 @@ const ctx = {
     toast: { show: ({ message }) => warnings.push(message) },
   },
 };
-const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
 const emit = async (type, sessionID) => {
   for (const handler of handlers[type] ?? []) handler({ type, data: { sessionID } });
-  await settle();
+  await setImmediate();
 };
 const navigate = async (to) => {
   route = to;
   for (const effect of effects) effect();
-  await settle();
+  await setImmediate();
 };
-const now = () => ({ created: Date.now() });
+let clock = Date.now();
+const now = () => ({ created: ++clock });
 const user = (id, text) => ({ id, type: "user", text, time: now() });
 const answer = (id, text) => ({
   id, type: "assistant", finish: "stop", content: [{ type: "reasoning" }, { type: "text", text }],
-  time: { ...now(), completed: Date.now() },
+  time: { ...now(), completed: ++clock },
 });
 const idle = (id) => ({ id, type: "idle", outcome: "succeeded", time: now() });
 
@@ -96,12 +110,13 @@ await navigate({ type: "session", sessionID: "ses_a" });
 // An answer is created when its step started, but comes after a shell command the user ran while
 // it waited for the model, and before one the user runs while it is written.
 const shell = (id) => ({ id, type: "shell", time: now() });
-const started = { created: Date.now() - 1 };
-messages.ses_a.push(user("m4", "[rexume n] read this"), shell("m4s"));
+messages.ses_a.push(user("m4", "[rexume n] read this"));
+const started = now();
+messages.ses_a.push(shell("m4s"));
 const streaming = { id: "m5", type: "assistant", content: [{ type: "text", text: "TW" }], time: started };
 messages.ses_a.push(streaming, shell("m5s"));
 await emit("session.step.ended", "ses_a");
-Object.assign(streaming, answer("m5", "TWO"), { time: { ...started, completed: Date.now() } });
+Object.assign(streaming, answer("m5", "TWO"), { time: { ...started, completed: ++clock } });
 messages.ses_a.push(idle("m6"));
 await emit("session.execution.succeeded", "ses_a");
 
@@ -134,18 +149,24 @@ await emit("session.execution.succeeded", "ses_b");
 await navigate({ type: "home" });
 refuse = false;
 writeFileSync(join(inbox, "h.json"), JSON.stringify({ text: "[rexume h] home" }));
-await settle();
+await emit("server.connected");
 const atHome = prompted.map((p) => p.id);
 await navigate({ type: "session", sessionID: "ses_a" });
 const shownAgain = prompted.map((p) => p.id);
 writeFileSync(join(inbox, "e.json"), JSON.stringify({ text: "[rexume e] next" }));
-await settle();
+if (process.env.REX_BLOCK) {
+  const deadline = setTimeout(() => nextPrompt.reject(new Error("missing msg_e")), 3000);
+  await nextPrompt.promise;
+  clearTimeout(deadline);
+}
 
 // A session this TUI shows first holds messages from before it started, and a fork the history
 // it copied with the times it had.
-created.ses_c = Date.now();
+created.ses_c = ++clock;
 messages.ses_c = [{ ...user("c1", "old"), time: { created: 0 } }, { ...idle("c2"), time: { created: created.ses_c - 1 } }];
 await navigate({ type: "session", sessionID: "ses_c" });
+assert.equal(startedReports, process.env.REX_BLOCK ? 1 : 0);
+gate.resolve();
 messages.ses_c.push(user("c3", "new"), idle("c4"));
 await emit("session.execution.succeeded", "ses_c");
 // The next prompt reverts a turn whose answer was still being written.
