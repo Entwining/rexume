@@ -38,14 +38,13 @@ Rexume adds [hooks, plugins, a skill, and a background job](docs/setup.md#instal
 
 ## Try it
 
-Sign in to Codex, open `/hooks`, and trust `rexume report codex`. In a Rex pane, start Claude Code in a Git repository with at least one commit.
+Ask the agent you already use in Rex.
 
 ```text
-Use Rexume to ask Codex what changed in the last commit.
-Then ask the same Codex session how to test it. Don’t edit files.
+Would you ship my last commit? Use Rexume to get two independent reviews.
+Have each reviewer try to reproduce what the other found.
+Give me one verdict and a repro for each blocker. Don’t edit files.
 ```
-
-Claude [follows up with Codex](docs/usage.md#more-work-for-the-same-worker) and brings both answers back to your chat. Codex runs in a [detached pane](docs/usage.md#hand-work-to-a-worker) by default. Ask Claude to show it if you want to take over.
 
 ## Rexume and Program Resume
 
