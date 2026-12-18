@@ -24,24 +24,25 @@ pub(super) fn finished(due: &Due, unread: Option<usize>) -> Result<String> {
     let unread = unread_turns(task, unread);
     let watched = if *interactive {
         format!(
-            " Until you release the task with `rexume task release {task}`, Rexume also tells \
-             you when its worker waits on a dialog or finishes a turn no round took."
+            " Until you run `rexume task release {task}`, Rexume keeps telling you when the \
+             worker is blocked or has unread turns, also between rounds."
         )
     } else {
         String::new()
     };
     Ok(if round_state == "completed" {
         format!(
-            "{token} Worker task \"{title}\" finished round {round}. Read its result with \
-             `rexume task show {task} --round {round}`, then acknowledge it with \
+            "{token} Worker task \"{title}\" finished round {round}. Read the result with \
+             `rexume task show {task} --round {round}`, then acknowledge the round with \
              `rexume task ack {task} --round {round}`.{unread}{watched}"
         )
     } else {
         let reason = note.as_ref().map_or(String::new(), |n| format!(" ({n})"));
         format!(
             "{token} Worker task \"{title}\" ended round {round} without a result: \
-             {round_state}{reason}. Check it with `rexume task show {task} --round {round}`; once \
-             handled, acknowledge it with `rexume task ack {task} --round {round}`.\
+             {round_state}{reason}. Check the round with \
+             `rexume task show {task} --round {round}`; once handled, acknowledge it with \
+             `rexume task ack {task} --round {round}`.\
              {unread}{watched}"
         )
     })
@@ -73,9 +74,10 @@ pub(super) fn blocked(due: &Due, unread: Option<usize>) -> String {
     let unread = unread_turns(task, unread);
     let Some(round) = open_round else {
         return format!(
-            "{token} Worker task \"{title}\" is blocked{pane} with no round open, waiting on \
-             {waited_on}. The user may have answered it since or be working in that pane, so \
-             read the pane before answering; `rexume task show {task}` shows the block.{unread}"
+            "{token} Worker task \"{title}\" is blocked on {waited_on}{pane} with no round \
+             open. The user may have answered it since or be working in that pane, so read the \
+             pane before answering; `rexume task show {task}` shows it under `worker_blocked`.\
+             {unread}"
         );
     };
     let request = if request.as_deref() == Some("pending") {
@@ -84,9 +86,9 @@ pub(super) fn blocked(due: &Due, unread: Option<usize>) -> String {
         ""
     };
     format!(
-        "{token} Worker task \"{title}\" is blocked in round {round}{pane}, waiting on \
-         {waited_on} that may have been answered since. Check it with \
-         `rexume task show {task} --round {round}`.{request}{unread}"
+        "{token} Worker task \"{title}\" is blocked on {waited_on}{pane} during round \
+         {round}; it may have been answered since. Read the pane before answering; \
+         `rexume task show {task} --round {round}` shows the round.{request}{unread}"
     )
 }
 
@@ -100,15 +102,15 @@ pub(super) fn unread(due: &Due, count: usize) -> String {
     let token = runtime::token(notice);
     if count == 1 {
         format!(
-            "{token} Worker task \"{title}\" has 1 unread turn, finished while no round was \
-             open; it may answer a prompt the user typed in its pane. Take it with \
-             `rexume task next {task}`."
+            "{token} Worker task \"{title}\" has 1 unread turn that no round has taken; it \
+             may answer a prompt the user typed in its pane. `rexume task next {task}` takes \
+             it as a new round."
         )
     } else {
         format!(
-            "{token} Worker task \"{title}\" has {count} unread turns, finished while no round \
-             was open; they may answer prompts the user typed in its pane. \
-             `rexume task next {task}` takes them in order."
+            "{token} Worker task \"{title}\" has {count} unread turns that no round has \
+             taken; they may answer prompts the user typed in its pane. Each \
+             `rexume task next {task}` takes the earliest as a new round."
         )
     }
 }
@@ -116,9 +118,12 @@ pub(super) fn unread(due: &Due, count: usize) -> String {
 fn unread_turns(task: &str, unread: Option<usize>) -> String {
     match unread {
         Some(0) | None => String::new(),
-        Some(1) => format!(" The worker has 1 unread turn, which `rexume task next {task}` takes."),
+        Some(1) => format!(
+            " The worker has 1 unread turn; `rexume task next {task}` takes it as a new round."
+        ),
         Some(n) => format!(
-            " The worker has {n} unread turns, which `rexume task next {task}` takes in order."
+            " The worker has {n} unread turns; each `rexume task next {task}` takes the earliest \
+             as a new round."
         ),
     }
 }
@@ -150,11 +155,11 @@ mod tests {
     #[test]
     fn a_blocked_notice_names_what_the_worker_waits_on_by_its_kind() {
         for (kind, waited_on) in [
-            (Some("permission"), "waiting on a permission prompt that"),
-            (Some("question"), "waiting on a question that"),
-            (Some("auth"), "waiting on a credential prompt that"),
-            (Some("elicitation"), "waiting on a dialog or question that"),
-            (None, "waiting on a dialog or question that"),
+            (Some("permission"), "on a permission prompt during"),
+            (Some("question"), "on a question during"),
+            (Some("auth"), "on a credential prompt during"),
+            (Some("elicitation"), "on a dialog or question during"),
+            (None, "on a dialog or question during"),
         ] {
             let text = blocked(&due(Some(1), kind), None);
             assert!(text.contains(waited_on), "{kind:?}: {text}");
@@ -165,9 +170,9 @@ mod tests {
     fn a_block_between_rounds_sends_the_owner_to_the_pane_first() {
         let text = blocked(&due(None, Some("question")), Some(2));
         for part in [
-            "is blocked with no round open, waiting on a question.",
+            "is blocked on a question with no round open.",
             "read the pane before answering",
-            "`rexume task show t` shows the block",
+            "`rexume task show t` shows it under `worker_blocked`",
             "The worker has 2 unread turns",
         ] {
             assert!(text.contains(part), "{part}: {text}");

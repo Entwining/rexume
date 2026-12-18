@@ -64,8 +64,8 @@ fn an_unread_notice_goes_only_for_turns_no_notice_reported() -> Result<()> {
     let sent = read_notice(&listener)?;
     for part in [
         runtime::token("u2").as_str(),
-        "has 2 unread turns, finished while no round was open",
-        "`rexume task next t` takes them in order",
+        "has 2 unread turns that no round has taken",
+        "Each `rexume task next t` takes the earliest as a new round",
     ] {
         assert!(sent.contains(part), "{part}: {sent}");
     }

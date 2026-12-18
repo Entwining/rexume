@@ -46,8 +46,8 @@ fn a_blocked_notice_waits_for_a_live_waiter_and_goes_once_otherwise() -> Result<
     let sent = message["message"]["content"].as_str().unwrap_or_default();
     for part in [
         runtime::token("d").as_str(),
-        "\"count\" is blocked in round 1",
-        "in pane block:w, waiting on a permission prompt that may have been answered since",
+        "\"count\" is blocked on a permission prompt in pane block:w during round 1",
+        "it may have been answered since. Read the pane before answering",
         "`rexume task show t --round 1`",
         "request is still pending",
     ] {
@@ -159,7 +159,7 @@ fn a_blocked_notice_names_the_round_open_when_it_is_sent() -> Result<()> {
     send_due(&mut store, &mut Interest::default())?;
     let sent = read_notice(&listener)?;
     for part in [
-        "is blocked in round 2",
+        "during round 2;",
         "`rexume task show t --round 2`",
         "request is still pending",
     ] {

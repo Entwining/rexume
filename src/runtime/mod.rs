@@ -260,7 +260,7 @@ pub fn continuation_prompt(instance: &str, block: &str, tasks: &[String]) -> Str
          effect, then continue the unfinished work. Do not repeat steps that already completed."
     );
     if !tasks.is_empty() {
-        prompt.push_str(" Worker tasks you registered, as recorded now:");
+        prompt.push_str(" Your worker rounds not yet acknowledged, as of the restore:");
         for task in tasks {
             prompt.push_str("\n- ");
             prompt.push_str(task);

@@ -30,7 +30,12 @@ function recordLength(file: string | undefined): number | undefined {
 // extension notes the signal and records it: a shutdown or logout ends Pi before the Rex server stops.
 const signals = ["SIGTERM", "SIGHUP"] as const;
 
+// Pi heads a custom message with its type, `[rexume]`, so the chat leaves out the token that opens
+// each message; the session file and the model keep it.
+const leadingToken = /^\[rexume [^\]\s]+\] /;
+
 export default function (pi: ExtensionAPI) {
+  pi.registerMarkdownTransformer((markdown) => markdown.replace(leadingToken, ""), { messageTypes: ["custom"] });
   let watcher: FSWatcher | undefined;
   let signalled: NodeJS.Signals | undefined;
   // Pi's own handlers, registered before any session starts, end Pi; this one only notes the signal.
