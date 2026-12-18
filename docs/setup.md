@@ -16,14 +16,25 @@ brew install entwining/tap/rexume
 
 ### Linux
 
-Each release carries a static build for each architecture. With the [GitHub CLI](https://cli.github.com), download the latest one into an empty directory. Verify that this repository's release workflow built it before putting the program on `PATH`:
+Download the `.tar.gz` for your architecture (`uname -m`) and its `.sha256` file from the [latest release](https://github.com/Entwining/rexume/releases/latest) into an empty directory.
+
+<details>
+<summary>Verify build provenance (optional)</summary>
+
+To also verify which workflow built the archive, run this before installing if you’re signed in to the [GitHub CLI](https://cli.github.com).
 
 ```sh
-cd "$(mktemp -d)"
-gh release download --repo Entwining/rexume --pattern "rexume-*-$(uname -m)-unknown-linux-musl.tar.gz"
 gh attestation verify rexume-*.tar.gz --repo Entwining/rexume --signer-workflow Entwining/rexume/.github/workflows/publish.yml
-tar -xzf rexume-*.tar.gz
-install -D -m 755 rexume-*/bin/rexume ~/.local/bin/rexume
+```
+
+</details>
+
+Check the download and install Rexume in `~/.local/bin`. Make sure that directory is on your `PATH`.
+
+```sh
+sha256sum -c rexume-*.tar.gz.sha256 &&
+  tar -xzf rexume-*.tar.gz &&
+  install -D -m 755 rexume-*/bin/rexume ~/.local/bin/rexume
 ```
 
 ### From source

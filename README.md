@@ -10,7 +10,20 @@ In the [26-second demo](https://github.com/Entwining/rexume/issues/87), Claude C
 
 ## Install
 
-Install Rexume on the machine running your Rex server. You need [a compatible Rex server](docs/setup.md) and `rex` on your `PATH`. On macOS, run these two commands.
+Paste this into your coding agent.
+
+```text
+Install Rexume on the machine running my Rex server.
+Follow https://github.com/Entwining/rexume/blob/main/docs/setup.md
+Run `rexume install` and check that the daemon is running.
+```
+
+<details>
+<summary>Install manually</summary>
+
+On the machine running your Rex server, check the [requirements](docs/setup.md) and make sure `rex` is on your `PATH`.
+
+On macOS, run both commands.
 
 ```sh
 brew install entwining/tap/rexume
@@ -19,25 +32,20 @@ rexume install
 
 On Linux, download and verify a [static build](docs/setup.md#linux) or build from [source](docs/setup.md#from-source), then run `rexume install`.
 
-Rexume adds [hooks, plugins, a skill, and a background job](docs/setup.md#install-the-hooks-and-the-daemon). It keeps your other hooks and settings. [Uninstalling](docs/setup.md#uninstall) removes the integrations and keeps your saved results.
+Rexume adds [hooks, plugins, a skill, and a background job](docs/setup.md#install-the-hooks-and-the-daemon). You can [check the installation](docs/setup.md#check-the-installation) without restarting Rex. [Uninstalling](docs/setup.md#uninstall) keeps your saved results.
 
-In Codex, open `/hooks` and trust `rexume report codex`. You can [check the installation](docs/setup.md#check-the-installation) without restarting Rex.
+</details>
 
 ## Try it
 
-With Codex signed in, open Claude Code in a Rex pane in a project with an uncommitted change. Try this on a change you're happy for Claude to edit.
+Sign in to Codex, open `/hooks`, and trust `rexume report codex`. In a Rex pane, start Claude Code in a Git repository with at least one commit.
 
 ```text
-Use Rexume to ask Codex for one way this diff could break.
-Check the finding yourself. If it holds up, fix it and ask
-the same Codex session to verify the fix. Show me what failed
-before and what passes now. If you can’t confirm a bug, tell me
-what you checked and leave the diff alone.
+Use Rexume to ask Codex what changed in the last commit.
+Then ask the same Codex session how to test it. Don’t edit files.
 ```
 
-Claude can keep working while Codex reviews. Rexume saves each [worker’s result](docs/usage.md#hand-work-to-a-worker) and notifies the conversation that registered it. Claude can then [follow up with Codex](docs/usage.md#more-work-for-the-same-worker) without you relaying messages.
-
-By default, the reviewer works in a detached pane. Ask Claude to show it if you want to step in. Rexume leaves the pane open if you take over. In a script, use [`rexume task show ID --round N`](docs/cli.md#task) to read one round’s result as JSON.
+Claude [follows up with Codex](docs/usage.md#more-work-for-the-same-worker) and brings both answers back to your chat. Codex runs in a [detached pane](docs/usage.md#hand-work-to-a-worker) by default. Ask Claude to show it if you want to take over.
 
 ## Rexume and Program Resume
 
