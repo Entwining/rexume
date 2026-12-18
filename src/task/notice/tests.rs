@@ -179,7 +179,7 @@ fn a_finished_notice_names_no_unread_turns_while_a_later_round_is_open() -> Resu
     send_due(&mut store, &mut Interest::default())?;
     let sent = read_notice(&listener)?;
     assert!(sent.contains("finished round 1"), "{sent}");
-    assert!(!sent.contains("unread"), "{sent}");
+    assert!(!sent.contains("task next"), "{sent}");
     Ok(())
 }
 

@@ -6,6 +6,7 @@ const handlers = {};
 const attempts = [];
 (await import(extension)).default({
   on: (event, handler) => (handlers[event] = handler),
+  registerMarkdownTransformer() {},
   sendMessage(message, options) {
     attempts.push({ message, options, files: readdirSync(inbox) });
     if (attempts.length === 1) throw new Error("busy");

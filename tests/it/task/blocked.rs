@@ -79,9 +79,10 @@ fn a_wait_can_skip_a_seen_block_and_its_result_still_arrives() {
     report(&world, "state=blocked:kind=permission");
     let text = message(listener, "the blocked notice");
     assert!(
-        text.contains("Worker task \"review\" is blocked in round 1")
-            && text.contains(worker.as_str())
-            && !text.contains("task ack"),
+        text.contains(&format!(
+            "Worker task \"review\" is blocked on a permission prompt in pane {worker} during \
+             round 1;"
+        )) && !text.contains("task ack"),
         "{text}"
     );
 
