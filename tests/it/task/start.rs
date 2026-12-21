@@ -1,4 +1,39 @@
-use super::{Orchestration, failure, run_task, task};
+use super::{Orchestration, failure, run_task, task, task_command};
+
+#[test]
+#[ignore = "needs a Rex server"]
+fn a_socket_path_too_long_to_bind_leaves_the_key_free() {
+    let w = Orchestration::start();
+    let tmp = w.server.dir.join("x".repeat(110));
+    std::fs::create_dir(&tmp).unwrap();
+    let mut start = task_command(
+        &w.server,
+        &w.state,
+        &w.owner,
+        &[
+            "start",
+            "--key",
+            "once",
+            "--title",
+            "test",
+            "--interactive",
+            "--",
+            "true",
+        ],
+    );
+    let output = start.env("TMPDIR", &tmp).output().unwrap();
+    let (code, error) = failure(&output);
+    assert_eq!(code, Some(1));
+    assert!(error.contains("failed to bind worker socket"), "{error}");
+    assert!(error.contains(tmp.to_str().unwrap()), "{error}");
+    assert!(std::fs::read_dir(&tmp).unwrap().next().is_none());
+
+    let short = w.server.dir.join("tmp");
+    std::fs::create_dir(&short).unwrap();
+    let retry = start.env("TMPDIR", &short).output().unwrap();
+    assert!(retry.status.success(), "{:?}", failure(&retry));
+    assert!(std::fs::read_dir(short).unwrap().next().is_none());
+}
 
 fn assert_reserved(w: &Orchestration, key: &str, id: &str) {
     let blocks = || {
