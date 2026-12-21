@@ -1,0 +1,1 @@
+`rexume task start` now creates its worker socket in the caller's temporary directory. Sandboxed callers still need to write to the state directory but no longer need permission to bind sockets there. If you restrict Unix sockets, [choose a temporary directory that allows them](../cli.md#task).

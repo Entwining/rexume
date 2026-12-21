@@ -1,8 +1,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -96,6 +97,19 @@ fn create(
     }
 }
 
+fn worker_socket() -> Result<(tempfile::TempDir, PathBuf, UnixListener)> {
+    let temp = tempfile::Builder::new()
+        .prefix("start-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .context("failed to create a temporary directory for the worker socket")?;
+    let socket = temp.path().join("s");
+    ensure!(socket.to_str().is_some(), "worker socket path is not UTF-8");
+    let listener = UnixListener::bind(&socket)
+        .with_context(|| format!("failed to bind worker socket at `{}`", socket.display()))?;
+    Ok((temp, socket, listener))
+}
+
 const READY: Duration = Duration::from_secs(30);
 
 pub fn start(dir: &Path, id: &str, spec: &Launch<'_>) -> Result<Value> {
@@ -122,9 +136,7 @@ pub fn start(dir: &Path, id: &str, spec: &Launch<'_>) -> Result<Value> {
         );
     }
     let session = owner.local_session(None)?;
-    let temp = tempfile::Builder::new().prefix("start-").tempdir_in(dir)?;
-    let socket = temp.path().join("s");
-    let listener = UnixListener::bind(&socket)?;
+    let (_temp, socket, listener) = worker_socket()?;
     let queue = &mut Queue::new()?;
     queue.read(listener.as_fd(), 0)?;
     let tx = store.write()?;
@@ -201,4 +213,15 @@ pub fn worker(socket: &Path) -> Result<()> {
     let error = Command::new(program).args(args).current_dir(cwd).exec();
     write!(stream, "{error}")?;
     Err(error).context("worker exec failed")
+}
+
+#[test]
+fn the_worker_socket_lives_in_a_private_temporary_directory() -> Result<()> {
+    let (temp, _, _) = worker_socket()?;
+    assert_eq!(
+        temp.path().parent(),
+        Some(std::path::absolute(std::env::temp_dir())?.as_path())
+    );
+    assert_eq!(temp.path().metadata()?.permissions().mode() & 0o777, 0o700);
+    Ok(())
 }
