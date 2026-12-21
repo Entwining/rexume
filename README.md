@@ -6,7 +6,7 @@
 
 If the Rex server restarts, Rexume brings Claude Code, Codex, Pi, omp, and OpenCode conversations back to their panes and keeps tracking their tasks.
 
-In the [26-second demo](https://github.com/Entwining/rexume/issues/87), Claude Code asks Pi for a draft, gets a review from Codex, and gives Pi the feedback. You get the revision in the same chat.
+Both tests pass. In the [26-second demo](https://github.com/Entwining/rexume/issues/87), Pi sends the commit to two reviewers. Both find a Next link to an empty page.
 
 ## Install
 
