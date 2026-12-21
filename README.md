@@ -1,12 +1,14 @@
 <h1 align="center"><a href="brand/logo/rexume-mark-color.svg"><img src="brand/logo/rexume-mark-readme.png" width="72" height="72" alt="View the Rexume logo as SVG"></a><br>Rexume</h1>
 
-<p align="center"><a href="#install">Install</a> · <a href="#try-it">Try it</a> · <a href="#rexume-and-program-resume">Program Resume</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="#how-it-works">How it works</a> · <a href="#rexume-and-program-resume">Program Resume</a></p>
 
-**Work with several coding agents from one conversation in [Rex](https://www.superlogical.com/rex).** Your agent can ask for a review, fix the bug, and send the patch back to the same reviewer. Rexume brings both answers back to your chat.
+**Give your coding agent a team in [Rex](https://www.superlogical.com/rex).**
 
-If the Rex server restarts, Rexume brings Claude Code, Codex, Pi, omp, and OpenCode conversations back to their panes and keeps tracking their tasks.
+Work with Claude Code, Codex, Pi, omp, and OpenCode from one conversation. Your agent can delegate work in parallel, collect the results, and follow up without you passing messages between terminals.
 
-Both tests pass. In the [26-second demo](https://github.com/Entwining/rexume/issues/87), Pi sends the commit to two reviewers. Both find a Next link to an empty page.
+If the Rex server restarts, Rexume reopens your conversations and keeps tracking their tasks.
+
+Watch Claude Code, Codex, and Pi [fix a bug and revise a launch announcement](https://github.com/Entwining/rexume/issues/87).
 
 ## Install
 
@@ -18,8 +20,11 @@ Follow https://github.com/Entwining/rexume/blob/main/docs/setup.md
 Run `rexume install` and check that the daemon is running.
 ```
 
+Rexume installs [hooks, plugins, a skill, and a background job](docs/setup.md#install-the-hooks-and-the-daemon). You can [check the installation](docs/setup.md#check-the-installation) without restarting Rex.
+
 <details>
 <summary>Install manually</summary>
+<br>
 
 On the machine running your Rex server, check the [requirements](docs/setup.md) and make sure `rex` is on your `PATH`.
 
@@ -30,21 +35,17 @@ brew install entwining/tap/rexume
 rexume install
 ```
 
-On Linux, download and verify a [static build](docs/setup.md#linux) or build from [source](docs/setup.md#from-source), then run `rexume install`.
+On Linux, [install the static build](docs/setup.md#linux) or [build from source](docs/setup.md#from-source), then run `rexume install`.
 
-Rexume adds [hooks, plugins, a skill, and a background job](docs/setup.md#install-the-hooks-and-the-daemon). You can [check the installation](docs/setup.md#check-the-installation) without restarting Rex. [Uninstalling](docs/setup.md#uninstall) keeps your saved results.
+[Uninstalling Rexume](docs/setup.md#uninstall) keeps your saved results.
 
 </details>
 
-## Try it
+## How it works
 
-Ask the agent you already use in Rex.
+Say you’re upgrading a library. Codex finds where you call its API while Pi reads the release notes. Your agent can send Pi’s list of breaking changes to [the same Codex session](docs/usage.md#more-work-for-the-same-worker) and ask, “Which of these affect us?”
 
-```text
-Would you ship my last commit? Use Rexume to get two independent reviews.
-Have each reviewer try to reproduce what the other found.
-Give me one verdict and a repro for each blocker. Don’t edit files.
-```
+Rexume routes each reply to the agent that asked. The other agents [run in their own Rex panes](docs/usage.md#hand-work-to-a-worker), out of sight by default. Ask your agent to show you a pane whenever you want to watch or take over.
 
 ## Rexume and Program Resume
 
