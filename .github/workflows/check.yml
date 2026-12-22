@@ -1,8 +1,11 @@
 name: Check
 
 on:
+  # The merge queue has checked every commit that reaches main. These runs only save the caches
+  # that pull requests and tags restore, so they follow the files the cache key depends on.
   push:
     branches: [main]
+    paths: [Cargo.lock, Cargo.toml, rust-toolchain.toml, .github/workflows/check.yml]
   pull_request:
   merge_group:
   workflow_call:
@@ -25,7 +28,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Decides whether `check` needs a macOS runner. They are scarce, and GitHub cancels a job that waits
+  # too long for one, which removes a pull request from the merge queue. A pull request has passed
+  # `check` before it enters the queue, and documentation, the skill, and the logo give the same result
+  # on Linux. This job runs for every event, because skipping it would also skip the release after it.
+  changes:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request's merge commit and the base it is compared with.
+          fetch-depth: 2
+      - name: Decide whether macOS has anything to test
+        id: decide
+        run: |
+          macos=true
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            macos=false
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            changed=$(git diff --name-only --no-renames HEAD^ HEAD)
+            grep -qvE '^[^/]+\.md$|^(brand|docs|skills)/' <<< "$changed" || macos=false
+          fi
+          printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT"
+
+  # Skipped, this required check counts as passed, so it runs unless `changes` says otherwise.
   check:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     runs-on: macos-26
     timeout-minutes: 20
     outputs:
@@ -41,25 +74,12 @@ jobs:
           cache-bin: false
       - uses: taiki-e/install-action@v2.90.17
         with:
-          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-about@${{ env.CARGO_ABOUT_VERSION }}
+          tool: cargo-about@${{ env.CARGO_ABOUT_VERSION }}
           fallback: none
-      # install-action has no actionlint, and wrapper actions skip the provenance check.
-      - name: Lint workflows
-        run: |
-          archive="$RUNNER_TEMP/actionlint_${ACTIONLINT_VERSION#v}_darwin_arm64.tar.gz"
-          gh release download "$ACTIONLINT_VERSION" --repo rhysd/actionlint --pattern "${archive##*/}" --output "$archive"
-          gh attestation verify "$archive" --repo rhysd/actionlint
-          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # renovate: datasource=go depName=github.com/rhysd/actionlint
-          ACTIONLINT_VERSION: v1.7.12
-      # cargo-deny fetches the RustSec advisory database; this check requires network access.
-      - name: Check dependencies, formatting, lints, and tests
+      - name: Check lints and tests
         run: |
           test "$(uname -m)" = arm64
-          make check
+          make check-target
       # Homebrew bottles ship this package's license notices, so a license
       # the configuration cannot place would otherwise fail only at release.
       - name: Build the package
@@ -97,10 +117,37 @@ jobs:
         with:
           cache-bin: false
           key: ${{ matrix.target }}
+          # No other run can restore a queue entry's caches, and they count toward the repository's limit.
+          save-if: ${{ github.event_name != 'merge_group' }}
       - uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-about@${{ env.CARGO_ABOUT_VERSION }}
           fallback: none
+      # install-action has no actionlint, and wrapper actions skip the provenance check.
+      - name: Lint workflows
+        if: runner.arch == 'X64'
+        run: |
+          archive="$RUNNER_TEMP/actionlint_${ACTIONLINT_VERSION#v}_linux_amd64.tar.gz"
+          gh release download "$ACTIONLINT_VERSION" --repo rhysd/actionlint --pattern "${archive##*/}" --output "$archive"
+          gh attestation verify "$archive" --repo rhysd/actionlint
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # renovate: datasource=go depName=github.com/rhysd/actionlint
+          ACTIONLINT_VERSION: v1.7.12
+      # GitHub enforces the lockfile only for workflows listed in it, so a workflow
+      # added without regenerating the lockfile would run unlocked without notice.
+      - name: Verify the workflow lockfile
+        if: runner.arch == 'X64'
+        run: |
+          gh extension install github/gh-actions-lock --pin "$GH_ACTIONS_LOCK_VERSION"
+          gh actions-lock --verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # renovate: datasource=github-releases depName=github/gh-actions-lock
+          GH_ACTIONS_LOCK_VERSION: v0.5.1
+      # cargo-deny fetches the RustSec advisory database; this check requires network access.
       - name: Check dependencies, formatting, lints, and tests
         run: make check TARGET="$TARGET"
       - name: Build the archive
