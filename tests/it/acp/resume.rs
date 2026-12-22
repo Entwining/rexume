@@ -70,12 +70,6 @@ impl Host {
             .map(|rest| rest.split(':').next().unwrap().to_owned())
             .collect()
     }
-
-    fn agent_pid(&self) -> u32 {
-        let started = |line: &Value| line["type"] == "session";
-        let session = self.record().into_iter().rfind(started).unwrap();
-        u32::try_from(session["pid"].as_u64().unwrap()).unwrap()
-    }
 }
 
 /// A host that a signal ended while its first turn ran.

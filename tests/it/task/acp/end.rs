@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{Worker, completed};
+use crate::acp::quit::WAITING;
 use crate::acp::{agent, script};
 use crate::common::{alive, query, wait_until};
 use crate::task::{Orchestration, WAIT};
@@ -53,6 +54,31 @@ fn a_pane_closed_while_its_agent_starts_ends_the_round() {
         &json!({ "session_id": worker.world.session, "block_id": worker.block }),
     );
     assert_eq!(worker.wait(), ("worker_closed".into(), None, None));
+}
+
+#[test]
+#[ignore = "needs a Rex server"]
+fn a_message_sent_while_a_closed_host_waits_for_its_agent_waits_for_the_next_host() {
+    let world = Orchestration::start();
+    let never = world.server.dir.join("never");
+    let worker = Worker::start(world, &script(&json!([["wait", never]])));
+    worker.wait_prompts(1);
+    let (host, _) = worker.processes();
+    worker.type_in("\x04");
+    assert_eq!(worker.wait().0, "failed");
+    worker.task(&["send", &worker.id, "--message", "Go on."]);
+    let note = || {
+        query::<String>(
+            &worker.world.state,
+            "SELECT note FROM request WHERE state = 'pending' AND note NOT NULL",
+        )
+    };
+    let waits = "waiting for the worker's conversation to run in its pane";
+    assert_eq!(wait_until("the request to wait", WAIT, note), waits);
+    worker.wait_shown(WAITING);
+    worker.type_in("\x03");
+    wait_until("the host to exit", WAIT, || (!alive(host)).then_some(()));
+    assert_eq!(note().as_deref(), Some(waits));
 }
 
 #[test]

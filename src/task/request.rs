@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
 
 use super::{Interest, OPEN};
-use crate::runtime::{self, Runtime, Sent, Target, inbox};
+use crate::runtime::{self, Runtime, Sent, Target, acp, inbox};
 use crate::store::{Store, now_ms};
 
 /// SQLite keeps the left table of a `CROSS JOIN` as the outer loop, so `request` is not scanned.
@@ -20,7 +20,7 @@ pub(super) static PENDING: LazyLock<String> = LazyLock::new(|| {
 pub(super) const WORKER: &str = "SELECT t.worker_runtime, t.worker_native_id, o.transport,
     e.ended_at IS NULL AND e.instance_id = b.instance_id AND b.fg_pid = o.pid
       AND (o.instance_id IS NULL OR o.instance_id = b.instance_id),
-    b.status IN ('working', 'blocked')
+    b.status IN ('working', 'blocked'), o.start_position
   FROM task t
   JOIN occupant o ON o.block_lineage = t.worker_lineage AND o.runtime = t.worker_runtime
     AND o.native_id = t.worker_native_id
@@ -52,6 +52,7 @@ pub(super) struct Worker {
     pub(super) transport: Map<String, Value>,
     pub(super) in_pane: bool,
     busy: bool,
+    start_position: i64,
 }
 
 pub(super) fn worker(conn: &Connection, task: &str) -> Result<Option<Worker>> {
@@ -67,6 +68,7 @@ pub(super) fn worker(conn: &Connection, task: &str) -> Result<Option<Worker>> {
                     .unwrap_or_default(),
                 in_pane: row.get::<_, Option<bool>>(3)?.unwrap_or(false),
                 busy: row.get::<_, Option<bool>>(4)?.unwrap_or(false),
+                start_position: row.get(5)?,
             })
         })
         .optional()?)
@@ -105,7 +107,10 @@ pub(super) fn send_due(store: &mut Store, interest: &mut Interest) -> Result<()>
         })?
         .collect::<rusqlite::Result<_>>()?;
     for (id, task, note, text) in pending {
-        let worker = worker(store.conn(), &task)?;
+        let worker = worker(store.conn(), &task)?.filter(|w| {
+            w.runtime != Runtime::Acp
+                || !acp::has_ended(store.dir(), &w.native_id, w.start_position)
+        });
         let waiting = match &worker {
             Some(w) if w.in_pane && !w.busy => None,
             Some(w) if w.in_pane => Some("waiting for the worker to end its turn"),

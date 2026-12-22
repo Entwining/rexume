@@ -106,25 +106,40 @@ fn a_claim_continues_a_turn_still_open_once() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn rexume_acp_is_told_that_the_prompt_continues_the_turn() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let transcript = dir.path().join("t.jsonl");
+fn typed_acp(dir: &Path) -> Result<Store> {
+    let transcript = dir.join("t.jsonl");
     std::fs::write(&transcript, format!("{PROMPT}\n"))?;
-    let mut store = typed(dir.path(), &transcript)?;
-    let record = crate::runtime::acp::record(dir.path(), "c");
+    let store = typed(dir, &transcript)?;
+    let record = crate::runtime::acp::record(dir, "c");
     std::fs::create_dir_all(record.parent().unwrap())?;
     std::fs::write(&record, "{\"type\":\"prompt\",\"turn\":1,\"tokens\":[]}\n")?;
     store.conn().execute_batch(
         "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
            VALUES ('acp', 'c', 1, 0);
-         UPDATE restore SET runtime = 'acp', plan = json_remove(json_set(plan,
+         UPDATE restore SET runtime = 'acp', plan = json_remove(json_set(plan, '$.turn', '1',
            '$.argv', json('[\"rexume\",\"acp\",\"--resume\",\"c\"]')), '$.transcript');",
     )?;
+    Ok(store)
+}
+
+#[test]
+fn rexume_acp_is_told_that_the_prompt_continues_the_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = typed_acp(dir.path())?;
     let (_, plan) = claim(&mut store, "r", "b", 42)?;
     assert_eq!(plan.argv, ["rexume", "acp", "--resume", "c", "--continue"]);
     let again = claim(&mut store, "r", "b", 43).unwrap_err().to_string();
     assert!(again.contains("  rexume acp --resume c\n"), "{again}");
+    Ok(())
+}
+
+#[test]
+fn rexume_acp_is_not_told_to_continue_a_turn_cancelled_after_the_plan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = typed_acp(dir.path())?;
+    request_cancel(Runtime::Acp, dir.path(), "c", "1")?;
+    let (_, plan) = claim(&mut store, "r", "b", 42)?;
+    assert_eq!(plan.argv, ["rexume", "acp", "--resume", "c"]);
     Ok(())
 }
 

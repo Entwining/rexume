@@ -11,13 +11,14 @@ use nix::sys::signal::{SigSet, Signal, killpg};
 use nix::unistd::Pid;
 use serde_json::Value;
 
-use super::{WAIT, protocol};
+use super::terminal::Terminal;
+use super::{SIGNALS, WAIT, protocol};
 use crate::event::{Queue, Token};
 use crate::proc;
 
 const CHUNK: usize = 64 << 10;
 const ERRORS_LIMIT: usize = 4 << 10;
-/// How long an agent whose input ended has to exit, before the host stops without it.
+/// How long an agent whose input ended has to exit, before the host stops or says that it waits.
 const EXIT_TIME: Duration = Duration::from_secs(1);
 /// The most a recorded start is later than the process's own, in milliseconds.
 const START_MARGIN: i64 = 10_000;
@@ -183,6 +184,34 @@ impl Agent {
     pub fn wait(&mut self) -> Result<ExitStatus> {
         Ok(self.child.wait()?)
     }
+
+    /// Ends the agent's input and waits for its exit. One that goes on running is killed after `WAIT`,
+    /// or at once on one of `SIGNALS`, which the caller has blocked: the pane may be closing.
+    pub fn stop(mut self, terminal: Terminal) -> Result<()> {
+        const EXITED: Token = 0;
+        const SIGNALLED: Token = 1;
+        self.stop_sending();
+        (self.stdout, self.stderr) = (None, None);
+        let pid = i64::from(self.pid());
+        let queue = &mut Queue::new()?;
+        for signal in SIGNALS {
+            queue.signal(signal, SIGNALLED)?;
+        }
+        if !queue.exit(pid, EXITED)? {
+            return Ok(());
+        }
+        let mut fired = queue.wait(self.time_to_exit())?;
+        // Ctrl-C is a signal only from here on, when the person can know what it does.
+        drop(terminal);
+        if fired.is_empty() {
+            say("Waiting for the agent to exit. Ctrl-C kills it.");
+            fired = queue.wait(Some(WAIT))?;
+        }
+        if fired.iter().any(|fired| fired.token == EXITED) {
+            return Ok(());
+        }
+        kill(pid, queue)
+    }
 }
 
 /// Becomes the agent in a session of its own, without a terminal: a tool that asks for a password on
@@ -224,12 +253,22 @@ pub fn wait_for_last(pid: i64, recorded: i64) -> Result<()> {
     if !fired.is_empty() {
         return Ok(());
     }
-    println!("It goes on running without its input, so Rexume kills it.");
+    kill(pid, queue)
+}
+
+/// Kills an agent, whose exit `queue` watches, with the process group it leads.
+fn kill(pid: i64, queue: &mut Queue) -> Result<()> {
+    say("It goes on running without its input, so Rexume kills it.");
     match killpg(Pid::from_raw(i32::try_from(pid)?), Signal::SIGKILL) {
         Ok(()) => queue.wait(None).map(drop),
         Err(Errno::ESRCH) => Ok(()),
         Err(e) => Err(e).with_context(|| format!("failed to kill process {pid}")),
     }
+}
+
+/// The terminal may be gone, which must not keep an agent from being killed.
+fn say(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
 fn nonblocking(pipe: Option<&impl AsFd>) -> Result<()> {

@@ -16,6 +16,7 @@ use crate::common::{REXUME, Running, wait_until};
 
 pub mod control;
 mod host;
+pub mod quit;
 mod resume;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -81,6 +82,7 @@ struct Host {
     process: Running,
     person: File,
     terminal: OwnedFd,
+    settings: String,
     shown: Arc<Mutex<Vec<u8>>>,
     state: PathBuf,
     log: PathBuf,
@@ -119,6 +121,7 @@ impl Host {
         let name = ptsname(&person, Vec::new()).unwrap();
         let terminal =
             rustix::fs::open(&name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+        let settings = settings(&terminal);
         let process = program
             .args(["acp", "--state-dir"])
             .arg(&state)
@@ -144,6 +147,7 @@ impl Host {
             process: Running(process),
             person,
             terminal,
+            settings,
             shown,
             state,
             log,
@@ -182,6 +186,12 @@ impl Host {
 
     fn record(&self) -> Vec<Value> {
         self.record_path().map(|p| lines(&p)).unwrap_or_default()
+    }
+
+    fn agent_pid(&self) -> u32 {
+        let started = |line: &Value| line["type"] == "session";
+        let session = self.record().into_iter().rfind(started).unwrap();
+        u32::try_from(session["pid"].as_u64().unwrap()).unwrap()
     }
 
     fn wait_end(&self, turn: u64) -> Value {
@@ -255,10 +265,16 @@ impl Host {
         .code()
     }
 
+    /// Whether the terminal has the settings it had before the host started.
     fn reads_lines(&self) -> bool {
-        tcgetattr(&self.terminal)
-            .unwrap()
-            .local_modes
-            .contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG)
+        settings(&self.terminal) == self.settings
     }
+}
+
+/// All of them as text, since `Termios` cannot be compared, without `PENDIN`: macOS can set that
+/// one itself when a terminal returns to reading lines.
+fn settings(terminal: &OwnedFd) -> String {
+    let mut settings = tcgetattr(terminal).unwrap();
+    settings.local_modes.remove(LocalModes::PENDIN);
+    format!("{settings:?}")
 }
