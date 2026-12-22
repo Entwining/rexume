@@ -211,7 +211,9 @@ impl Parser {
                         });
                     }
                 }
-                self.turn = Some(Turn::Open);
+                self.turn = Some(Turn::Open {
+                    reference: id.map(str::to_owned),
+                });
                 return;
             }
             Some("stop") => Turn::Completed {

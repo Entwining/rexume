@@ -3,8 +3,8 @@ use std::path::Path;
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::super::Start;
-use super::{LastSeen, Occupant};
+use super::super::{Plan, Start};
+use super::{LastSeen, Occupant, because};
 use crate::runtime::{self, Turn};
 use crate::{report, task};
 
@@ -17,8 +17,8 @@ pub(super) fn continuation(
     occupant: &Occupant,
     seen: &LastSeen,
     server_gone: bool,
-) -> Result<(Start, String, Option<u64>)> {
-    let agent = |reason: &str| Ok((Start::Agent, reason.to_owned(), None));
+) -> Result<(Start, Plan)> {
+    let agent = |reason: &str| Ok((Start::Agent, because(reason)));
     if !server_gone {
         return agent("the server's end was not observed");
     }
@@ -53,8 +53,12 @@ pub(super) fn continuation(
             .killed_at(state_dir, &occupant.conversation, None)?;
         Ok(at.is_some_and(|at| at >= seen.status_at.unwrap_or(0)))
     };
+    let mut turn = None;
     let reason = match runtime::last_turn(occupant.runtime, record, 0) {
-        Ok(Some(Turn::Open)) => "the server's end cut off a running turn",
+        Ok(Some(Turn::Open { reference })) => {
+            turn = reference;
+            "the server's end cut off a running turn"
+        }
         Ok(Some(Turn::Completed { .. })) if occupant.runtime.works_after_end() => {
             "the server's end cut off work that went on after the turn's end"
         }
@@ -75,5 +79,20 @@ pub(super) fn continuation(
         Ok(None) => return agent("the record has a line that is not JSON"),
         Err(e) => return agent(&format!("the record could not be read: {e:#}")),
     };
-    Ok((Start::Continue, reason.into(), Some(length)))
+    let c = &occupant.conversation;
+    if let Some(veto) = runtime::continuation_vetoed(
+        occupant.runtime,
+        state_dir,
+        &c.native_id,
+        record,
+        turn.as_deref(),
+    ) {
+        return agent(veto);
+    }
+    let plan = Plan {
+        record_length: Some(length),
+        turn,
+        ..because(reason)
+    };
+    Ok((Start::Continue, plan))
 }

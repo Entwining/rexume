@@ -46,15 +46,15 @@ pub(super) static ROUND_OPEN: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-struct Worker {
-    runtime: Runtime,
+pub(super) struct Worker {
+    pub(super) runtime: Runtime,
     native_id: String,
-    transport: Map<String, Value>,
-    in_pane: bool,
+    pub(super) transport: Map<String, Value>,
+    pub(super) in_pane: bool,
     busy: bool,
 }
 
-fn worker(conn: &Connection, task: &str) -> Result<Option<Worker>> {
+pub(super) fn worker(conn: &Connection, task: &str) -> Result<Option<Worker>> {
     Ok(conn
         .prepare_cached(WORKER)?
         .query_row(params![task], |row| {
@@ -70,6 +70,15 @@ fn worker(conn: &Connection, task: &str) -> Result<Option<Worker>> {
             })
         })
         .optional()?)
+}
+
+impl Worker {
+    pub(super) fn target(&self) -> Target<'_> {
+        Target {
+            native_id: &self.native_id,
+            transport: &self.transport,
+        }
+    }
 }
 
 fn record_send(tx: &Transaction, id: &str, sent: (&str, Option<String>)) -> Result<()> {
@@ -119,12 +128,13 @@ pub(super) fn send_due(store: &mut Store, interest: &mut Interest) -> Result<()>
         if !claimed {
             continue;
         }
-        let target = Target {
-            native_id: &worker.native_id,
-            transport: &worker.transport,
-        };
         let message = format!("{} {text}", runtime::token(&id));
-        let sent = Sent::recorded(worker.runtime.send(&target, store.dir(), &id, &message));
+        let sent = Sent::recorded(worker.runtime.send(
+            &worker.target(),
+            store.dir(),
+            &id,
+            &message,
+        ));
         log::info!("request {id} for task {task}: {}", sent.0);
         let tx = store.write()?;
         record_send(&tx, &id, sent)?;

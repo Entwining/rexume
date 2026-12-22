@@ -78,7 +78,15 @@ fn a_turn_ends_with_its_idle_or_the_prompt_queued_after_its_answer() {
         assert_eq!(got, sealed, "{lines:?}");
         assert_eq!(last, sealed.last().unwrap().0, "{lines:?}");
     }
-    assert_eq!(turns(&[user.clone(), one]), (vec![], Turn::Open));
+    // A message that goes on with the turn does not rename it.
+    let open = |turn: &str| Turn::Open {
+        reference: Some(turn.into()),
+    };
+    let lines = [user.clone(), tools, synthetic, one.clone()];
+    assert_eq!(turns(&lines), (vec![], open("u")));
+    let next = json!({"id": "u2", "type": "user"});
+    let (sealed, last) = turns(&[user, one, next]);
+    assert_eq!((sealed.len(), last), (1, open("u2")));
 }
 
 #[test]

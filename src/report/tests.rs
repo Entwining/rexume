@@ -32,6 +32,14 @@ fn an_opencode_report_carries_the_length_its_plugin_measured() -> Result<()> {
 }
 
 #[test]
+fn a_report_stores_the_controls_it_declares() {
+    let stored = |input: Value| Value::from(transport(&input, None));
+    assert_eq!(stored(json!({"session_id": "s"})), json!({}));
+    let declared = json!({"controls": ["cancel"]});
+    assert_eq!(stored(declared.clone()), declared);
+}
+
+#[test]
 fn a_resumed_claude_conversation_keeps_its_launch_model() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;

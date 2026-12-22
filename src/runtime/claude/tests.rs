@@ -119,8 +119,13 @@ fn each_stop_ends_a_turn() -> Result<()> {
 #[test]
 fn turn_states_follow_the_records() -> Result<()> {
     let failure = r#"{"event":"failure","prompt_id":"p1","text":"API Error"}"#;
+    let open = |turn: &str| {
+        Some(Turn::Open {
+            reference: Some(turn.into()),
+        })
+    };
     assert_eq!(turn(&[])?, Some(Turn::None));
-    assert_eq!(turn(&[PROMPT])?, Some(Turn::Open));
+    assert_eq!(turn(&[PROMPT])?, open("p1"));
     assert_eq!(turn(&[PROMPT, ANSWER])?, Some(completed("s1", "Done.")));
     assert_eq!(
         turn(&[PROMPT, failure])?,
@@ -128,7 +133,7 @@ fn turn_states_follow_the_records() -> Result<()> {
             text: "API Error".into()
         })
     );
-    assert_eq!(turn(&[PROMPT, ANSWER, PROMPT_2])?, Some(Turn::Open));
+    assert_eq!(turn(&[PROMPT, ANSWER, PROMPT_2])?, open("p2"));
     Ok(())
 }
 

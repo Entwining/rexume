@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
-use super::Command;
+use super::{Command, control};
 
 /// Keep ownership stable from the caller check through snapshots and result reads, including
 /// the intervals where a wait has no database transaction. A process exit drops its locks.
@@ -17,6 +17,8 @@ pub(super) fn acquire(command: &Command, dir: &Path) -> Result<Vec<File>> {
         | Command::Send { task, .. }
         | Command::Ack { task, .. }
         | Command::Abandon { task, .. }
+        | Command::Answer(control::Answer { task, .. })
+        | Command::Cancel(control::Cancel { task, .. })
         | Command::Release(task) => std::slice::from_ref(&task.id),
     };
     let exclusive = matches!(command, Command::Handoff { .. });

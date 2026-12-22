@@ -96,7 +96,11 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
     let plan: Plan = serde_json::from_str(&plan)?;
     let mut started = start;
     let record = runtime.record(store.dir(), &native_id, plan.transcript.as_deref());
-    if start == Start::Continue && !plan.record_untouched(runtime, record.as_deref()) {
+    if start == Start::Continue
+        && plan
+            .continuation_withheld(runtime, store.dir(), &native_id, record.as_deref())
+            .is_some()
+    {
         started = Start::Agent;
     }
     let start_position = match &record {

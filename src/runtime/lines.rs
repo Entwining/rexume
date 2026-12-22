@@ -262,6 +262,18 @@ impl Tracker {
         self.receipt.is_some()
     }
 
+    pub fn turn(&self) -> Turn {
+        self.parser.turn()
+    }
+
+    /// The open turn's reference, when the record names it.
+    pub fn open_turn(&self) -> Option<String> {
+        match self.turn() {
+            Turn::Open { reference } => reference,
+            _ => None,
+        }
+    }
+
     pub fn replaced(&self) -> bool {
         self.replaced
     }

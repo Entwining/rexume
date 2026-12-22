@@ -24,10 +24,14 @@ fn shell(reason: &str) -> Candidate {
         start: Start::Shell,
         conversation: None,
         reopens: false,
-        plan: Plan {
-            reason: reason.to_owned(),
-            ..Plan::default()
-        },
+        plan: because(reason),
+    }
+}
+
+fn because(reason: &str) -> Plan {
+    Plan {
+        reason: reason.to_owned(),
+        ..Plan::default()
     }
 }
 
@@ -280,11 +284,11 @@ fn reopen(
         Ok(()) => occupant.conversation = read,
         Err(e) => log::warn!("pane {block}: reopens with the settings it reported: {e:#}"),
     }
-    let (start, reason, record_length) = match stood {
+    let (start, plan) = match stood {
         Stood::Foreground(seen, server_gone) => {
             continuation(conn, state_dir, block, occupant, seen, server_gone)?
         }
-        Stood::Ended(why) => (Start::Agent, why.to_owned(), None),
+        Stood::Ended(why) => (Start::Agent, because(why)),
     };
     let prompt = (start == Start::Continue)
         .then(|| prompt(conn, instance, block, occupant))
@@ -298,8 +302,7 @@ fn reopen(
             env: occupant.runtime.resume_env(&occupant.conversation),
             prompt,
             transcript: occupant.conversation.transcript.clone(),
-            record_length,
-            reason,
+            ..plan
         },
     })
 }

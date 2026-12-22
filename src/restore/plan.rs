@@ -60,19 +60,32 @@ pub struct Plan {
     pub transcript: Option<String>,
     #[serde(default)]
     pub record_length: Option<u64>,
+    /// The cut-off turn the prompt continues, when its record names it.
+    #[serde(default)]
+    pub turn: Option<String>,
     pub reason: String,
 }
 
 impl Plan {
-    /// Whether the conversation's record shows nothing of a turn after what the plan read. A prompt
-    /// since, whoever typed it, or the cut-off turn's end leaves the continuation unsent.
-    pub fn record_untouched(&self, runtime: Runtime, record: Option<&Path>) -> bool {
-        record.is_some_and(|record| {
+    /// Why the plan's prompt must not be sent, by what the conversation's files show now: a prompt
+    /// since what the plan read, whoever typed it, the cut-off turn's end, or a veto.
+    pub fn continuation_withheld(
+        &self,
+        runtime: Runtime,
+        state_dir: &Path,
+        native_id: &str,
+        record: Option<&Path>,
+    ) -> Option<&'static str> {
+        let untouched = record.filter(|record| {
             matches!(
                 runtime::last_turn(runtime, record, self.record_length.unwrap_or(0)),
                 Ok(Some(Turn::None))
             )
-        })
+        });
+        let Some(record) = untouched else {
+            return Some("the conversation's record shows a prompt or a turn's end since the plan");
+        };
+        runtime::continuation_vetoed(runtime, state_dir, native_id, record, self.turn.as_deref())
     }
 }
 

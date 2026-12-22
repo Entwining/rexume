@@ -243,12 +243,7 @@ pub fn sweep_records(
         "SELECT EXISTS (SELECT 1 FROM conversation WHERE runtime = ?1 AND native_id = ?2)",
     )?;
     for (runtime, dir) in record_dirs {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e).with_context(|| format!("failed to read `{}`", dir.display())),
-        };
-        for entry in entries {
+        for entry in entries(&dir)? {
             let path = entry?.path();
             let Some(native_id) = path
                 .file_name()
@@ -267,6 +262,47 @@ pub fn sweep_records(
         }
     }
     Ok(())
+}
+
+/// Removes a conversation's inbox and control directory, in one of `dirs`, once the conversation and
+/// Rexume's own record of it are gone: until then its files say what was sent and what became of it.
+pub fn sweep_conversation_dirs(
+    store: &Store,
+    runtime: &str,
+    dirs: impl IntoIterator<Item = PathBuf>,
+    records: Option<&Path>,
+) -> Result<()> {
+    let cutoff = SystemTime::now() - RETENTION;
+    let mut known = store.conn().prepare(
+        "SELECT EXISTS (SELECT 1 FROM conversation
+                        WHERE runtime = ?1 AND replace(native_id, '/', '_') = ?2)",
+    )?;
+    for dir in dirs {
+        for entry in entries(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let changed = entry.metadata().and_then(|meta| meta.modified());
+            let recorded = records.is_some_and(|r| r.join(format!("{name}.jsonl")).exists());
+            if changed.is_ok_and(|at| at < cutoff)
+                && !recorded
+                && !known.query_row(params![runtime, name], |row| row.get(0))?
+                && let Err(e) = std::fs::remove_dir_all(entry.path())
+            {
+                log::warn!("failed to delete `{}`: {e}", entry.path().display());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn entries(dir: &Path) -> Result<impl Iterator<Item = std::io::Result<std::fs::DirEntry>>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("failed to read `{}`", dir.display())),
+    };
+    Ok(entries.into_iter().flatten())
 }
 
 pub fn sweep(tx: &Transaction, instance: &str) -> Result<()> {

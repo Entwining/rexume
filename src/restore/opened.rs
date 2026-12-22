@@ -155,8 +155,9 @@ pub(super) fn continue_opened(store: &mut Store, restore: &Open) -> Result<Optio
     let record = to
         .runtime
         .record(store.dir(), &to.native_id, plan.transcript.as_deref());
-    if !plan.record_untouched(to.runtime, record.as_deref()) {
-        let why = "the conversation's record shows a prompt or a turn's end since the plan";
+    if let Some(why) =
+        plan.continuation_withheld(to.runtime, store.dir(), &to.native_id, record.as_deref())
+    {
         return skip_continuation(store, restore, why);
     }
     let tx = store.write()?;

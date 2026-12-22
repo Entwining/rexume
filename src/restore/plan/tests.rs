@@ -1,6 +1,7 @@
 use std::path::Path;
 
 mod signal;
+mod veto;
 
 use super::*;
 use crate::task::tests::turn_record;

@@ -9,6 +9,7 @@ use super::{new_restorer, restarted};
 use crate::report::{self, Process};
 use crate::rex::Rex;
 use crate::runtime::Runtime;
+use crate::runtime::control::tests::request_cancel;
 use crate::store::Store;
 use crate::task::tests::{PROMPT, PROMPT_2};
 
@@ -168,6 +169,26 @@ fn a_continuation_waits_for_the_conversation_and_gives_up_on_a_new_prompt_or_the
             assert_eq!(orphaned.first().map(|o| o.0), Some("restore"));
             assert_eq!(continuation_of(&store)?.1.as_deref(), Some("unknown"));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cancel_requested_after_the_plan_leaves_the_turn_uncontinued() -> Result<()> {
+    for (turn, expected) in [("p1", "skipped"), ("p0", "sent")] {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut rex, socket, listener) = cut_off(dir.path())?;
+        let mut restorer = new_restorer();
+        restorer.start(&mut rex, &mut store, "i2")?;
+        assert_eq!(continuation_of(&store)?.0, "continue");
+        request_cancel(Runtime::Claude, dir.path(), "worker", turn)?;
+        resumed_report(&mut store, dir.path(), &socket)?;
+        shown(&store, None)?;
+        restorer.reconcile(&mut rex, &mut store, "i2");
+        restorer.reconcile(&mut rex, &mut store, "i2");
+        let (_, continuation, note) = continuation_of(&store)?;
+        assert_eq!(continuation.as_deref(), Some(expected), "{turn}: {note:?}");
+        assert_eq!(listener.accept().is_ok(), expected == "sent", "{turn}");
     }
     Ok(())
 }

@@ -133,7 +133,10 @@ impl Parser {
         };
         let ended = match payload.get("type").and_then(Value::as_str) {
             Some("task_started") => {
-                self.turn = Some(Turn::Open);
+                let reference = payload.get("turn_id").and_then(Value::as_str);
+                self.turn = Some(Turn::Open {
+                    reference: reference.map(str::to_owned),
+                });
                 self.open = Some(span.start);
                 return;
             }
@@ -210,7 +213,10 @@ mod tests {
         let complete = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"ok"}}"#;
         let aborted = r#"{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t1","reason":"interrupted"}}"#;
         let turn = |lines: &[&str]| last_turn(Runtime::Codex, transcript(lines).path(), 0);
-        assert_eq!(turn(&[started, reasoning])?, Some(Turn::Open));
+        let open = Turn::Open {
+            reference: Some("t1".into()),
+        };
+        assert_eq!(turn(&[started, reasoning])?, Some(open));
         assert_eq!(
             turn(&[started, complete])?,
             Some(Turn::Completed {

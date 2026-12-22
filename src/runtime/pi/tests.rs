@@ -13,9 +13,14 @@ fn turn_states_follow_the_records() -> Result<()> {
     let aborted = r#"{"type":"message","id":"a2","message":{"role":"assistant","stopReason":"aborted","errorMessage":"Operation aborted","content":[{"type":"thinking"}]}}"#;
     let notice = r#"{"type":"custom_message","id":"n1","customType":"rexume","content":"[rexume d1] done","display":true}"#;
     let turn = |lines: &[&str]| last_turn(Runtime::Pi, transcript(lines).path(), 0);
-    let open = Some(Turn::Open);
-    assert_eq!(turn(&[user])?, open);
-    assert_eq!(turn(&[user, tool])?, open);
+    let open = |turn: Option<&str>| {
+        Some(Turn::Open {
+            reference: turn.map(str::to_owned),
+        })
+    };
+    assert_eq!(turn(&[user])?, open(Some("u1")));
+    assert_eq!(turn(&[user, tool])?, open(Some("u1")));
+    assert_eq!(turn(&[tool])?, open(None));
     assert_eq!(
         turn(&[user, stop])?,
         Some(Turn::Completed {
@@ -24,7 +29,7 @@ fn turn_states_follow_the_records() -> Result<()> {
         })
     );
     assert_eq!(turn(&[user, aborted])?, Some(Turn::Cancelled));
-    assert_eq!(turn(&[user, stop, notice])?, open);
+    assert_eq!(turn(&[user, stop, notice])?, open(Some("n1")));
     Ok(())
 }
 
