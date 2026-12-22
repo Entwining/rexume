@@ -35,7 +35,7 @@ fn skipped(note: String) -> Outcome {
     ("skipped", Some(note))
 }
 
-fn is_ours(text: &str) -> bool {
+pub(super) fn is_ours(text: &str) -> bool {
     text.lines().any(|line| line.starts_with(WRITTEN_BY))
 }
 

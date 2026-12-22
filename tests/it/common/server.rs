@@ -70,10 +70,13 @@ impl Server {
         .unwrap();
         let system = "/usr/bin:/bin:/usr/sbin:/sbin";
         if let Some(first) = path {
-            // A Linux login shell sets PATH again from `/etc/profile`, so the panes get the test's
-            // directory from `~/.profile`.
+            // The system login profile can put installed programs ahead of the test's.
             std::fs::write(
-                home.join(".profile"),
+                home.join(if SHELL == "zsh" {
+                    ".zprofile"
+                } else {
+                    ".profile"
+                }),
                 format!("PATH='{}':\"$PATH\"\n", first.display()),
             )
             .unwrap();

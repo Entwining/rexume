@@ -178,6 +178,7 @@ pub(super) fn continue_opened(store: &mut Store, restore: &Open) -> Result<Optio
         .unwrap_or_default();
     let target = Target {
         native_id: &to.native_id,
+        pid: None,
         transport: &transport,
     };
     let prompt = plan.prompt.as_deref().unwrap_or_default();

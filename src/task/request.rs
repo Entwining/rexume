@@ -20,7 +20,7 @@ pub(super) static PENDING: LazyLock<String> = LazyLock::new(|| {
 pub(super) const WORKER: &str = "SELECT t.worker_runtime, t.worker_native_id, o.transport,
     e.ended_at IS NULL AND e.instance_id = b.instance_id AND b.fg_pid = o.pid
       AND (o.instance_id IS NULL OR o.instance_id = b.instance_id),
-    b.status IN ('working', 'blocked'), o.start_position, l.live_id
+    b.status IN ('working', 'blocked'), o.start_position, l.live_id, COALESCE(o.agent_pid, o.pid)
   FROM task t
   JOIN occupant o ON o.block_lineage = t.worker_lineage AND o.runtime = t.worker_runtime
     AND o.native_id = t.worker_native_id
@@ -48,6 +48,7 @@ pub(super) static ROUND_OPEN: LazyLock<String> = LazyLock::new(|| {
 });
 
 pub(super) struct Worker {
+    pid: i64,
     pub(super) runtime: Runtime,
     native_id: String,
     pub(super) transport: Map<String, Value>,
@@ -73,6 +74,7 @@ pub(super) fn worker(conn: &Connection, task: &str) -> Result<Option<Worker>> {
                 busy: row.get::<_, Option<bool>>(4)?.unwrap_or(false),
                 start_position: row.get(5)?,
                 block: row.get(6)?,
+                pid: row.get(7)?,
             })
         })
         .optional()?)
@@ -82,6 +84,7 @@ impl Worker {
     pub(super) fn target(&self) -> Target<'_> {
         Target {
             native_id: &self.native_id,
+            pid: Some(self.pid),
             transport: &self.transport,
         }
     }

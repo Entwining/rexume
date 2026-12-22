@@ -138,7 +138,10 @@ pub fn run(options: &Options) -> Result<()> {
 /// each runtime. A runtime missing one is no reason to stop restoring the others.
 fn refresh_integrations(options: &Options) {
     let dirs = &options.dirs;
-    for (extension, refreshed) in install::refresh_extensions(dirs) {
+    for (extension, refreshed) in install::refresh_extensions(dirs)
+        .into_iter()
+        .chain([("agy skill", install::refresh_agy(dirs))])
+    {
         match refreshed {
             Ok("updated") => log::info!("updated the {extension}"),
             Ok(_) => {}

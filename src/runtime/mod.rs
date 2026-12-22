@@ -1,8 +1,10 @@
 pub mod acp;
+pub mod agy;
 pub mod claude;
 mod codex;
 mod continuation;
 pub mod control;
+mod hook;
 pub mod inbox;
 mod input_request;
 mod lines;
@@ -38,6 +40,8 @@ pub use receipt::Receipt;
 pub enum Runtime {
     /// Claude Code
     Claude,
+    /// Antigravity CLI
+    Agy,
     /// Codex
     Codex,
     /// Pi
@@ -56,6 +60,7 @@ impl Runtime {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
+            Self::Agy => "agy",
             Self::Codex => "codex",
             Self::Pi => "pi",
             Self::Omp => "omp",
@@ -71,6 +76,7 @@ impl Runtime {
         transcript: Option<&str>,
     ) -> Option<PathBuf> {
         match self {
+            Self::Agy => Some(agy::record(state_dir, native_id)),
             Self::Claude => Some(claude::record(state_dir, native_id)),
             Self::Omp => Some(omp::record(state_dir, native_id)),
             Self::OpenCode => Some(opencode::record(state_dir, native_id)),
@@ -81,6 +87,7 @@ impl Runtime {
 
     pub fn records(self, state_dir: &Path) -> Option<PathBuf> {
         match self {
+            Self::Agy => Some(agy::records(state_dir)),
             Self::Claude => Some(claude::records(state_dir)),
             Self::Pi => Some(pi::records(state_dir)),
             Self::Omp => Some(omp::records(state_dir)),
@@ -117,7 +124,7 @@ impl Runtime {
             Self::Omp => Some(omp::inbox(state_dir, native_id)),
             Self::OpenCode => Some(opencode::inbox(state_dir, native_id)),
             Self::Acp => Some(acp::inbox(state_dir, native_id)),
-            Self::Claude | Self::Codex => None,
+            Self::Agy | Self::Claude | Self::Codex => None,
         }
     }
 
@@ -125,6 +132,7 @@ impl Runtime {
     pub fn send(self, target: &Target, state_dir: &Path, id: &str, text: &str) -> Result<Sent> {
         match self {
             Self::Claude => claude::send(target, text),
+            Self::Agy => agy::send(target, text),
             Self::Codex => codex::send(target, text),
             Self::Pi => inbox::send(&pi::inbox(state_dir, target.native_id), id, text),
             Self::Omp => inbox::send(&omp::inbox(state_dir, target.native_id), id, text),
@@ -138,7 +146,7 @@ impl Runtime {
     /// that took it in (`Sealed::received`).
     fn received(self, record: &Value) -> bool {
         match self {
-            Self::Claude | Self::Acp => false,
+            Self::Agy | Self::Claude | Self::Acp => false,
             Self::Codex => codex::received(record),
             Self::Pi => pi::received(record),
             Self::Omp => omp::received(record),
@@ -165,7 +173,7 @@ impl Runtime {
                 .as_deref()
                 .map_or(Ok(None), |t| omp::killed_at(Path::new(t))),
             Self::Acp => exit_of(&acp::record(state_dir, &c.native_id), pid),
-            Self::Claude | Self::Codex => Ok(None),
+            Self::Agy | Self::Claude | Self::Codex => Ok(None),
         }
     }
 
@@ -189,6 +197,9 @@ impl Runtime {
     /// with the turn its last process left unfinished.
     pub fn opened_without_prompt(self) -> Option<&'static str> {
         match self {
+            Self::Agy => {
+                Some("agy reports a conversation it resumed only once its next turn starts")
+            }
             Self::Codex => {
                 Some("codex reports a conversation it resumed only once its next turn starts")
             }
@@ -205,6 +216,7 @@ impl FromStr for Runtime {
         Ok(match name {
             "claude" => Self::Claude,
             "codex" => Self::Codex,
+            "agy" => Self::Agy,
             "pi" => Self::Pi,
             "omp" => Self::Omp,
             "opencode" => Self::OpenCode,
@@ -252,6 +264,7 @@ impl Conversation {
 }
 
 pub struct Target<'a> {
+    pub pid: Option<i64>,
     pub native_id: &'a str,
     pub transport: &'a Map<String, Value>,
 }

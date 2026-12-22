@@ -4,7 +4,7 @@
 
 **Give your coding agent a team in [Rex](https://www.superlogical.com/rex).**
 
-Work with Claude Code, Codex, Pi, omp, OpenCode, and [other agents that speak the Agent Client Protocol](docs/usage.md#other-agents) from one conversation. Your agent can delegate work in parallel, collect the results, and follow up without you passing messages between terminals.
+Work with Claude Code, Codex, Pi, omp, OpenCode, [Antigravity CLI](docs/usage.md#antigravity-cli), and [other agents that speak the Agent Client Protocol](docs/usage.md#other-agents) from one conversation. Your agent can delegate work in parallel, collect the results, and follow up without you passing messages between terminals.
 
 If the Rex server restarts, Rexume reopens your conversations and keeps tracking their tasks.
 

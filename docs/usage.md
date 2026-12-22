@@ -4,13 +4,13 @@
 
 Rex restores its own sessions after its server stops. Tabs, panes, and labels come back under the same IDs. Each pane starts a new login shell. Rexume needs [a Rex version that saves sessions](setup.md) to reopen their conversations.
 
-In each restored pane that ran Claude Code, Codex, Pi, omp, OpenCode, or an agent under [`rexume acp`](#agents-under-rexume-acp), Rexume waits for the shell to be ready with nothing typed at its prompt.
+In each restored pane that ran Claude Code, Codex, Pi, omp, OpenCode, [Antigravity CLI](#antigravity-cli), or an agent under [`rexume acp`](#agents-under-rexume-acp), Rexume waits for the shell to be ready with nothing typed at its prompt.
 
 An interrupted conversation that Rexume reopens continues once. Its last status must have been working, and its own record must show a turn that had not ended, or one the server's end itself cancelled: the server's end hangs up the terminal, and Pi records the turn it was running as cancelled before it exits. A worker's turn cancelled that way does not continue: its task shows the turn as cancelled, and the task's owner decides what follows. Rexume reopens it with one prompt to continue. OpenCode runs its turns in a background service of its own, which goes on with a cut-off turn by itself, so an OpenCode conversation reopens without that prompt.
 
-A conversation otherwise reopens without a new turn when it was still the pane's program. It also reopens when the pane was created to run it and it had exited. A conversation a shutdown, a logout, or another signal ended also reopens, as long as Rex saw no other program in its pane afterwards: the system ends the pane's programs before the Rex server stops. That needs Rex to have seen the conversation's program leave the pane, and no pane to have run the conversation since. Pi, omp, OpenCode, and `rexume acp` record such an end; Claude Code and Codex do not, so their panes keep the shell. Finished, cancelled, or waiting conversations get no new turn, and neither does one a signal ended before the server stopped. Panes you closed stay closed. The same conversation never reopens in two panes.
+A conversation otherwise reopens without a new turn when it was still the pane's program. It also reopens when the pane was created to run it and it had exited. A conversation a shutdown, a logout, or another signal ended also reopens, as long as Rex saw no other program in its pane afterwards: the system ends the pane's programs before the Rex server stops. That needs Rex to have seen the conversation's program leave the pane, and no pane to have run the conversation since. Pi, omp, OpenCode, and `rexume acp` record such an end; Claude Code, Codex, and Antigravity CLI do not, so their panes keep the shell. Finished, cancelled, or waiting conversations get no new turn, and neither does one a signal ended before the server stopped. Panes you closed stay closed. The same conversation never reopens in two panes.
 
-The shell stays in every other pane. That includes a pane whose conversation you quit, or whose conversation another pane reopens. It includes a Claude Code, Codex, or omp conversation that had no session record yet. Runs with no record to reopen also leave the shell, such as an ephemeral `codex exec`, `pi -p`, or `omp -p`. Other programs are not restarted.
+The shell stays in every other pane. That includes a pane whose conversation you quit, or whose conversation another pane reopens. It includes a Claude Code, Codex, omp, or Antigravity CLI conversation that had no session record yet. Runs with no record to reopen also leave the shell, such as an ephemeral `codex exec`, `pi -p`, or `omp -p`. Other programs are not restarted.
 
 Rexume types a short `rexume gate` line into the shell to reopen a conversation. The command runs through your alias or shell function for the agent's command, as it would when you start it yourself. The line starts with a space. A shell history that ignores such lines keeps it out.
 
@@ -22,7 +22,7 @@ Rex does not bring back a pane's earlier output yet. A restored pane starts with
 
 ### Conversation settings
 
-Conversations Rexume reopens come back with the model and effort they last used. Claude Code also keeps its supported [launch flags](cli.md#report), such as `--remote-control`, and Pi the [launch flags](cli.md#report) that set its tools, extensions, and resources, such as `--tools`. Claude Code keeps the variables that chose its provider, or the command of a launcher that [declares its provider or account choice](cli.md#a-launchers-command).
+For Antigravity CLI, Rexume passes the conversation ID and `--no-server`, plus `-i PROMPT` for a continuation. It keeps the launch values of `--sandbox`, `--mode`, `--agent`, `--model` and `--effort`. It drops other flags, including `--dangerously-skip-permissions`. It skips sessions launched with `--settings`, which can contain private values and permission rules. Other conversations Rexume reopens come back with the model and effort they last used. Claude Code also keeps its supported [launch flags](cli.md#report), such as `--remote-control`, and Pi the [launch flags](cli.md#report) that set its tools, extensions, and resources, such as `--tools`. Claude Code keeps the variables that chose its provider, or the command of a launcher that [declares its provider or account choice](cli.md#a-launchers-command).
 
 A Claude Code conversation Rexume reopens comes back in the permission mode its record last shows, including bypass mode. Claude Code's own resume does not bring that mode back. Codex restores its approval policy and permissions itself. Pi has no permission modes. OpenCode keeps a session's agent, model, and permission rules in the session.
 
@@ -32,7 +32,7 @@ omp takes its approval mode from launch flags and settings rather than its sessi
 
 Rex servers with Program Resume can start a pane's program again themselves, when the program reported how to resume it and one of Rex's rules trusts that command. [Rex's documentation](https://www.superlogical.com/rex/docs/features/session-restore#programs-that-resume) lists the agents that report and the rules Rex ships. Rexume reopens every conversation Rex does not resume as before.
 
-Rexume types nothing into a pane where Rex resumed the conversation. It keeps following the conversation there, so tasks go on, and the restore ends `opened`. When the server's end cut off a turn there, Rexume sends the continuation prompt the way it sends that conversation its notices, once the conversation is the pane's foreground program and neither runs a turn nor waits for the user. It sends it at most once, and not at all when the conversation's record shows a prompt or a turn's end since the restart, or when 30 seconds pass first. A Codex conversation gets none: Codex reports a conversation it resumed to Rexume only when its next turn starts, which is after someone prompted it. Nor does an omp conversation: the command omp reports to Rex is `omp --restore`, which goes on with the interrupted turn itself. An OpenCode conversation needs none either, since its turn goes on by itself.
+Rexume types nothing into a pane where Rex resumed the conversation. It keeps following the conversation there, so tasks go on, and the restore ends `opened`. When the server's end cut off a turn there, Rexume sends the continuation prompt the way it sends that conversation its notices, once the conversation is the pane's foreground program and neither runs a turn nor waits for the user. It sends it at most once, and not at all when the conversation's record shows a prompt or a turn's end since the restart, or when 30 seconds pass first. Codex and Antigravity CLI get none because they report a resumed conversation only when someone starts its next turn. Nor does an omp conversation: the command omp reports to Rex is `omp --restore`, which goes on with the interrupted turn itself. An OpenCode conversation needs none either, since its turn goes on by itself.
 
 Rex's resume of Claude Code brings back less than Rexume's:
 
@@ -130,7 +130,7 @@ rexume task cancel ID
 | Claude Code | [Allow once or deny](#claude-code-permission-requests) | Yes |
 | omp, OpenCode, `rexume acp` | Any option offered | Yes |
 | Pi | No | Yes |
-| Codex | [No](design.md#limits) | [No](design.md#limits) |
+| Codex, Antigravity CLI | [No](design.md#limits) | [No](design.md#limits) |
 
 Where the table says no, or Claude Code is [too old for it](setup.md), use the pane. You can answer there in any case, and the first answer is used. The commands print [how far they got](cli.md#controls). A cancelled turn ends its round as `cancelled`, and a request it had taken in is not sent again.
 
@@ -221,6 +221,16 @@ A launcher that chooses the provider or account without [declaring its command](
 Codex holds queued messages while a conversation's last turn was interrupted and no turn has run since. A notice or request waits until someone gives it input. This was observed on Codex 0.164.0. [openai/codex#56914](https://github.com/openai/codex/issues/56914) asks Codex to show when it holds them.
 
 Codex 0.167.1 passes over a `SKILL.md` that is a symbolic link when it looks for skills. It does not load Rexume's skill if the stub links elsewhere, such as to a file in a dotfiles repository.
+
+### Antigravity CLI
+
+Start `agy` in a pane or use `rexume task start --key review --title Review --interactive -- agy -i 'Review the diff'`. Use the standalone TUI. A shared server (`agy --server`) manages its own conversations and is outside Rexume's restore and task support.
+
+When you open a conversation by hand, fork it or switch conversations, start a turn before relying on Rexume. Until then the pane can still be associated with the previous conversation. Rexume can reopen that one instead.
+
+A worker returns its final answer and reports when it needs permission. Use the pane to answer or cancel. For `task answer` and `task cancel`, start the worker with `rexume acp 'Review the diff' -- agy acp`. Denying a permission there can end the round as `completed` with an empty answer.
+
+In the native TUI, `task send` and owner notices arrive as system messages. The pane shows the reply but can omit the message itself. Check the request or notice in `task show` before sending anything again.
 
 ### OpenCode turns
 

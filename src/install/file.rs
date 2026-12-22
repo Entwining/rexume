@@ -26,21 +26,26 @@ pub(super) fn remove_file_and_dir(path: &Path, ours: impl Fn(&str) -> bool) -> R
     if outcome.0 == "removed"
         && let Some(dir) = path.parent()
     {
-        match std::fs::remove_dir(dir) {
-            Ok(()) => {}
-            // A directory that is a link fails with `NotADirectory`; the link is the user's and
-            // stays.
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::DirectoryNotEmpty | ErrorKind::NotADirectory
-                ) => {}
-            Err(e) => {
-                return Err(e).with_context(|| format!("failed to remove `{}`", dir.display()));
-            }
-        }
+        remove_empty_dir(dir)?;
     }
     Ok(outcome)
+}
+
+pub(super) fn remove_empty_dir(dir: &Path) -> Result<()> {
+    match std::fs::remove_dir(dir) {
+        Ok(()) => {}
+        // A directory that is a link fails with `NotADirectory`; the link is the user's and
+        // stays.
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::DirectoryNotEmpty | ErrorKind::NotADirectory
+            ) => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("failed to remove `{}`", dir.display()));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn refresh_file(

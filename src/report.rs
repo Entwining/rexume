@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::proc;
 use crate::rex::{Cli, require_str, str_at};
-use crate::runtime::{Runtime, claude, pi};
+use crate::runtime::{Runtime, agy, claude};
 use crate::store::{Store, ensure_lineage, now_ms};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,98 +31,8 @@ pub struct Report {
     pub record_length: Option<u64>,
 }
 
-pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
-    let text = |key: &str| {
-        input
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    // Sessions the agent runs inside its own process pass the foreground check, so the runtime's
-    // marks decide. Claude Code marks a subagent's or in-process teammate's start with `agent_id`;
-    // a session started with `--agent` carries only `agent_type`. Codex records every interactive
-    // conversation, and none of its guardian reviews or side conversations, nor an ephemeral
-    // `codex exec` run. Pi runs the pane's interactive session in `tui` mode, and an SDK session an
-    // extension creates starts in `print` mode, as `pi -p` does. omp runs its extensions in each
-    // subagent session too, and its extension reports only the session omp was started for. The
-    // OpenCode plugin runs only in the TUI, and reports the session it shows.
-    let role = match runtime {
-        Runtime::Claude if claude::in_process(input) => Role::Inner,
-        Runtime::Codex if text("transcript_path").is_none() => Role::Unmarked,
-        Runtime::Pi | Runtime::Omp if text("mode").as_deref() != Some("tui") => Role::Unmarked,
-        _ => Role::Own,
-    };
-    let settings_from = |pairs: &[(&str, &str)]| -> Map<String, Value> {
-        pairs
-            .iter()
-            .filter_map(|(field, key)| Some(((*key).to_owned(), Value::from(text(field)?))))
-            .collect()
-    };
-    Ok(match runtime {
-        Runtime::Claude | Runtime::Codex => Report {
-            native_id: text("session_id").context("hook input without session_id")?,
-            role,
-            transcript: text("transcript_path"),
-            resumable: role == Role::Own,
-            // Neither runtime's session start carries the effort; plan time reads it from each record.
-            settings: settings_from(&[("model", "model")]),
-            record_length: None,
-        },
-        Runtime::Pi => {
-            let file = text("session_file");
-            let mut settings = settings_from(&[
-                ("provider", "provider"),
-                ("model", "model"),
-                ("thinking", "effort"),
-            ]);
-            // Pi replaces its process's title, and with it the arguments the kernel keeps, so the
-            // extension passes them. One written before it did leaves the saved flags.
-            if let Some(args) = input.get("argv").and_then(Value::as_array) {
-                let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
-                let flags = pi::launch_flags(&args);
-                let flags = if flags.is_empty() {
-                    Value::Null
-                } else {
-                    flags.into()
-                };
-                settings.insert("launch_flags".to_owned(), flags);
-            }
-            Report {
-                native_id: text("session_id")
-                    .or_else(|| file.clone())
-                    .context("hook input without session_id or session_file")?,
-                role,
-                resumable: role == Role::Own && file.is_some(),
-                transcript: file,
-                settings,
-                record_length: input.get("session_file_size").and_then(Value::as_u64),
-            }
-        }
-        Runtime::Omp => {
-            let file = text("session_file");
-            Report {
-                native_id: text("session_id").context("hook input without session_id")?,
-                role,
-                resumable: role == Role::Own && file.is_some(),
-                transcript: file,
-                // omp takes the model and thinking level from the session file it resumes.
-                settings: Map::new(),
-                record_length: input.get("record_length").and_then(Value::as_u64),
-            }
-        }
-        // OpenCode takes the agent and model from the session it reopens.
-        Runtime::OpenCode => Report {
-            native_id: text("session_id").context("hook input without session_id")?,
-            role,
-            resumable: true,
-            transcript: None,
-            settings: Map::new(),
-            record_length: input.get("record_length").and_then(Value::as_u64),
-        },
-        Runtime::Acp => bail!("`rexume acp` reports the conversation it runs itself"),
-    })
-}
+mod parse;
+pub use parse::parse;
 
 pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     // The agent writes the whole input whether or not it is needed; reading it first keeps that
@@ -136,13 +46,16 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     };
     let block = block.to_string_lossy();
     let input: Value = serde_json::from_str(&input).context("failed to parse the hook input")?;
+    if runtime == Runtime::Agy && !agy::begin(state_dir, &input)? {
+        return Ok(());
+    }
     if runtime == Runtime::Claude
         && let Some(event) = claude::turn_event(&input)
     {
         let native_id = require_str(&input, "/session_id")?;
         return claude::append(state_dir, &native_id, &event);
     }
-    let report = parse(runtime, &input)?;
+    let mut report = parse(runtime, &input)?;
     let turns = runtime.record(state_dir, &report.native_id, report.transcript.as_deref());
     let start_position = match (report.record_length, turns) {
         (Some(length), _) => length,
@@ -152,6 +65,17 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     let socket = std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET");
     let transport = transport(&input, socket.as_deref());
     let program = proc::program_above(std::process::id());
+    if runtime == Runtime::Agy {
+        let Some(pid) = program else {
+            return Ok(());
+        };
+        let Some(flags) = proc::launch(pid).and_then(|l| agy::launch_flags(&l.argv)) else {
+            return Ok(());
+        };
+        report.settings.insert("launch_flags".into(), json!(flags));
+        // A slow server or database must not keep Stop from finding this turn.
+        agy::started(state_dir, &input, pid)?;
+    }
     bind(
         state_dir,
         &block,

@@ -208,6 +208,10 @@ impl Tracker {
     }
 
     pub fn update(&mut self) -> Result<()> {
+        self.update_with_idle(None)
+    }
+
+    pub fn update_with_idle(&mut self, idle: Option<super::agy::Idle>) -> Result<()> {
         if self.replaced {
             return Ok(());
         }
@@ -219,20 +223,27 @@ impl Tracker {
             return Ok(());
         }
         let mut sealed = Vec::new();
-        while let Some(record) = batch.next_spanned() {
-            let (record, span) = record?;
-            if let Some(token) = &self.request
-                && self.receipt.is_none()
-                && self.runtime.received(&record)
-                && mentions(&record, token)
-            {
-                self.receipt = Some(span.start);
+        let mut idle = idle;
+        loop {
+            if let Some(record) = batch.next_spanned() {
+                let (record, span) = record?;
+                if let Some(token) = &self.request
+                    && self.receipt.is_none()
+                    && self.runtime.received(&record)
+                    && mentions(&record, token)
+                {
+                    self.receipt = Some(span.start);
+                }
+                let between_turns = self.asked.stopped_turn() && !is_open(&self.parser);
+                self.parser.feed(&record, span, &mut sealed);
+                // A request written after its turn's end belongs to no later turn.
+                let started = between_turns && is_open(&self.parser);
+                self.asked.feed(&record, started || !sealed.is_empty());
+            } else if let (Some(idle), Parser::Agy(parser)) = (idle.take(), &mut self.parser) {
+                parser.check_cancel(Some(idle), &mut sealed)?;
+            } else {
+                break;
             }
-            let between_turns = self.asked.stopped_turn() && !is_open(&self.parser);
-            self.parser.feed(&record, span, &mut sealed);
-            // A request written after its turn's end belongs to no later turn.
-            let started = between_turns && is_open(&self.parser);
-            self.asked.feed(&record, started || !sealed.is_empty());
             for turn in sealed.drain(..) {
                 let took = self.request.as_ref().is_some_and(|t| turn.took.contains(t));
                 if let Some(token) = &self.request
@@ -246,7 +257,10 @@ impl Tracker {
                 if self.chosen.is_some() || taken {
                     continue;
                 }
-                if took || after_receipt(self.request.is_some(), self.receipt, turn.span) {
+                if took
+                    || self.request.is_none()
+                    || self.receipt.is_some_and(|at| at < turn.span.end)
+                {
                     self.chosen = Some(turn);
                 } else if self.delivered && self.untaken.is_none() {
                     self.untaken = Some(turn);
@@ -333,8 +347,4 @@ impl Tracker {
 
 fn is_open(parser: &Parser) -> bool {
     matches!(parser.turn(), Turn::Open { .. })
-}
-
-fn after_receipt(request: bool, receipt: Option<u64>, span: Span) -> bool {
-    !request || receipt.is_some_and(|at| at < span.end)
 }

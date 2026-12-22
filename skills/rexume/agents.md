@@ -16,7 +16,7 @@ Read-only helpers may share a checkout; serialize writers unless the user asks f
 
 ## Resolve the runtime, model, effort, and cache
 
-A model name is not an executable. Use the runtime the user names; otherwise prefer the model vendor's installed agent when it offers the model, then another installed runtime whose usable-model listing includes it. For Pi, inspect `pi --list-models <search>`. If no route works, report those checked and ask; one missing model-named CLI does not exhaust the routes. Rexume integrates Claude Code, Codex, Pi, omp, and OpenCode; start another agent that speaks the Agent Client Protocol with `rexume acp`, as `runtimes` shows, because an interactive task cannot follow it otherwise.
+A model name is not an executable. Use the runtime the user names; otherwise prefer the model vendor's installed agent when it offers the model, then another installed runtime whose usable-model listing includes it. For Pi, inspect `pi --list-models <search>`. If no route works, report those checked and ask; one missing model-named CLI does not exhaust the routes. Rexume integrates Claude Code, Codex, Pi, omp, OpenCode, and Antigravity CLI (`agy`). Start another agent that speaks the Agent Client Protocol with `rexume acp`, as `runtimes` shows, because an interactive task cannot follow it otherwise.
 
 Pass a model ID the user gives exactly as given, even when the runtime has no usable-model listing to find it in. For a name that is not an ID, use the single ID that configuration or the usable listing pairs with it, or a native alias, and if it remains unresolved or ambiguous after those checks, ask one question rather than guessing.
 

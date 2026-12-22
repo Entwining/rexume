@@ -44,13 +44,14 @@ impl StateDir {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Install the hooks, the Claude Code plugin, the Pi and omp extensions, the skill, and the
+    /// Install the hooks, plugins, the Pi and omp extensions, the skill, and the
     /// daemon's job
     ///
     /// Writes Claude Code's SessionStart, UserPromptSubmit, Stop, and StopFailure hooks into
     /// `~/.claude/settings.json`, a SessionStart hook into `~/.codex/hooks.json`, the Pi
     /// extension into `~/.pi/agent/extensions/rexume.ts`, the omp extension into
-    /// `~/.omp/agent/extensions/rexume.ts`, the skill's stub into `~/.agents/skills/rexume` and
+    /// `~/.omp/agent/extensions/rexume.ts`, the agy plugin into
+    /// `~/.gemini/config/plugins/rexume`, the skill's stub into `~/.agents/skills/rexume` and
     /// `~/.claude/skills/rexume`, and the job: the LaunchAgent `io.github.entwining.rexume` on
     /// macOS, the systemd user service `rexume.service` on Linux. Then writes the Claude Code
     /// plugin to `~/.local/share/rexume/claude-plugin` and registers it through the `claude` on
@@ -113,7 +114,7 @@ enum Command {
         #[command(flatten)]
         state: StateDir,
     },
-    /// Record the conversation starting in this pane, or a Claude Code turn; the hooks run this
+    /// Record the conversation starting in this pane, or a Claude Code or agy turn; the hooks run this
     ///
     /// Reads the hook's JSON on stdin. Outside a Rex pane it does nothing. A failure is printed on
     /// stderr with exit status 0, so a hook never holds up or fails the session it reports.
@@ -217,6 +218,9 @@ pub fn main() -> ExitCode {
                 .with_context(|| format!("report {runtime}"))
             {
                 eprintln!("rexume: {e:#}");
+            }
+            if runtime == Runtime::Agy {
+                println!("{{}}");
             }
             return ExitCode::SUCCESS;
         }

@@ -2,12 +2,11 @@ pub mod cancel;
 pub mod launch;
 pub mod permission;
 
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 use super::lines::last_record;
@@ -168,22 +167,8 @@ pub fn leading_token(prompt: &str) -> Option<&str> {
     Some(&prompt[.."[rexume ".len() + end + 1])
 }
 
-/// The line goes in one write to a file opened for appending, so that a reader sees it whole or
-/// not yet.
 pub fn append(state_dir: &Path, native_id: &str, event: &Value) -> Result<()> {
-    if native_id.is_empty() || native_id.starts_with('.') || native_id.contains('/') {
-        bail!("`{native_id}` cannot name a record");
-    }
-    crate::store::create_private_dir(&records(state_dir))?;
-    let path = record(state_dir, native_id);
-    let mut line = serde_json::to_vec(event)?;
-    line.push(b'\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(&line))
-        .with_context(|| format!("failed to append to `{}`", path.display()))
+    super::hook::append(&record(state_dir, native_id), native_id, event)
 }
 
 /// A request the last process of the conversation left waiting ended with that process.
