@@ -78,7 +78,9 @@ impl Parser {
                     self.restart = Some(span.start);
                 }
                 self.resumed = false;
-                self.turn = Some(Turn::Open);
+                self.turn = Some(Turn::Open {
+                    reference: text("turn").map(str::to_owned),
+                });
                 return;
             }
             Some("prompt" | "received") => {

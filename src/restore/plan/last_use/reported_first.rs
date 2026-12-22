@@ -3,8 +3,8 @@ use std::path::Path;
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::{Candidate, LastSeen, Occupant, continuation, prompt, server_gone};
-use crate::restore::{Plan, Start};
+use super::{Candidate, LastSeen, Occupant, because, continuation, prompt, server_gone};
+use crate::restore::Start;
 
 /// The conversation reported from the pane on this instance before the plan, as a program Rex
 /// resumed can, and its report replaced the last instance's occupant. Nothing reopens it; the plan
@@ -23,10 +23,7 @@ pub(super) fn reported_first(
         start: Start::Agent,
         conversation: Some((occupant.runtime, occupant.conversation.native_id.clone())),
         reopens: false,
-        plan: Plan {
-            reason: opened.into(),
-            ..Plan::default()
-        },
+        plan: because(opened),
     };
     let Some(previous) = occupant
         .previous_pid
@@ -38,12 +35,13 @@ pub(super) fn reported_first(
     occupant.pid = previous;
     occupant.pid_name = None;
     let server_gone = server_gone(conn, &seen.instance_id)?;
-    let (start, reason, _) = continuation(conn, state_dir, block, &occupant, seen, server_gone)?;
-    candidate.plan.reason = format!("{opened}, and {reason}");
+    let (start, plan) = continuation(conn, state_dir, block, &occupant, seen, server_gone)?;
+    candidate.plan.reason = format!("{opened}, and {}", plan.reason);
     if start == Start::Continue {
         candidate.start = start;
         candidate.plan.prompt = Some(prompt(conn, instance, block, &occupant)?);
         candidate.plan.transcript = occupant.conversation.transcript.clone();
+        candidate.plan.turn = plan.turn;
         // The record's length when the new process reported, so that the late check sees a prompt
         // typed into it before the plan.
         candidate.plan.record_length = Some(u64::try_from(occupant.start_position)?);

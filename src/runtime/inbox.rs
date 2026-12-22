@@ -4,7 +4,19 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::json;
 
-use super::Sent;
+use super::{Runtime, Sent};
+
+impl Runtime {
+    /// Where the inboxes and the control directories are, one directory in each per conversation.
+    pub fn conversation_dirs(self, state_dir: &Path) -> impl Iterator<Item = PathBuf> {
+        [
+            self.inbox(state_dir, ""),
+            Some(self.control_dir(state_dir, "")),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
 
 pub fn dir(root: &Path, native_id: &str) -> PathBuf {
     root.join(native_id.replace('/', "_"))

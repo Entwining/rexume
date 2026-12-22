@@ -141,7 +141,7 @@ fn take_turn(tx: &Transaction, id: &str, round: i64, take: Take) -> Result<()> {
             Queued::Start,
         )?,
         Turn::Failed { text } => finish(tx, id, round, "failed", None, Some(&text), Queued::Start)?,
-        Turn::Open | Turn::None => bail!("a round can take only a turn that ended"),
+        Turn::Open { .. } | Turn::None => bail!("a round can take only a turn that ended"),
     }
     tx.execute(
         "UPDATE task_round SET turn_start = ?1 WHERE task_id = ?2 AND round = ?3",

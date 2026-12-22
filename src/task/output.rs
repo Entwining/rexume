@@ -6,8 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    COLUMNS, CURRENT_ROUND, LIVE_WORKER, OPEN, ROUND_REQUEST, Task, VERSION, queue, snapshot,
-    unread,
+    COLUMNS, CURRENT_ROUND, LIVE_WORKER, OPEN, ROUND_REQUEST, Task, VERSION, queue, snapshot, turns,
 };
 
 #[derive(Serialize)]
@@ -31,6 +30,7 @@ struct Shown {
     worker_conversation: Option<WorkerConversation>,
     round_created_at: i64,
     worker_status: Option<WorkerStatus>,
+    open_turn: Option<String>,
 }
 
 pub(super) fn shown(
@@ -82,12 +82,16 @@ pub(super) fn shown(
                         }),
                         None => None,
                     },
+                    open_turn: None,
                 })
             },
         )
         .optional()?
         .with_context(|| format!("task {id} has no round {}", round.unwrap_or_default()))?;
-    found.task.unread = unread(conn, state_dir, id)?;
+    if let Some(turns) = turns(conn, state_dir, id)? {
+        found.task.unread = Some(turns.unread());
+        found.open_turn = turns.open_turn();
+    }
     found.task.queued = queue::rounds(conn, id)?;
     found.task.snapshot = snapshot::shown(conn, state_dir, id, found.task.round)?;
     Ok(serde_json::to_value(found)?)

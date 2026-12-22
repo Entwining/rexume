@@ -249,3 +249,44 @@ fn sweep_records_deletes_only_old_records_of_forgotten_conversations() -> Result
     assert_eq!(left(Runtime::Pi)?, ["recent.jsonl"]);
     Ok(())
 }
+
+#[test]
+fn inbox_and_control_files_go_only_after_their_conversation_and_its_record() -> Result<()> {
+    let (dir, store) = store();
+    let old = SystemTime::now() - RETENTION - Duration::from_secs(60);
+    for runtime in [Runtime::Claude, Runtime::Codex, Runtime::Pi] {
+        store.conn().execute(
+            "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+               VALUES (?1, 'k/nown', 1, 0)",
+            [runtime.as_str()],
+        )?;
+        for root in runtime.conversation_dirs(dir.path()) {
+            for name in ["k_nown", "forgotten", "recorded"] {
+                std::fs::create_dir_all(root.join(name))?;
+                std::fs::write(root.join(name).join("new"), "{}")?;
+                let file = std::fs::File::create(root.join(name).join("old"))?;
+                file.set_modified(old)?;
+            }
+        }
+        let records = runtime.records(dir.path());
+        if let Some(records) = &records {
+            std::fs::write(records.join("recorded.jsonl"), "")?;
+        }
+        let dirs = runtime.conversation_dirs(dir.path());
+        sweep_conversation_files(&store, runtime.as_str(), dirs, records.as_deref())?;
+        for root in runtime.conversation_dirs(dir.path()) {
+            let left = |file: &str| root.join(file).exists();
+            assert!(left("k_nown/old"), "{}", root.display());
+            // The file that stays shows that the directory does, for whoever watches it.
+            assert!(left("forgotten/new"), "{}", root.display());
+            assert!(!left("forgotten/old"), "{}", root.display());
+            assert_eq!(
+                left("recorded/old"),
+                records.is_some(),
+                "{}",
+                root.display()
+            );
+        }
+    }
+    Ok(())
+}

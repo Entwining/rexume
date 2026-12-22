@@ -202,9 +202,9 @@ CREATE INDEX IF NOT EXISTS occupant_conversation ON occupant (runtime, native_id
 -- anything left; 'sending' once the daemon claimed the send, committed before it; 'sent' once the
 -- transport took it; 'unknown' when the send may have happened, also when a daemon that started
 -- found the row 'sending', so it is never sent again; 'skipped' when it is never sent, because the
--- conversation's record showed a prompt or a turn's end after what the plan read, the conversation
--- could not take it within the time a pane is waited for, or Rexume sends none to its runtime,
--- `note` saying which. NULL on every other row.
+-- conversation's record showed a prompt or a turn's end after what the plan read, the turn's cancel
+-- was requested or it waits on a request, the conversation could not take it within the time a pane
+-- is waited for, or Rexume sends none to its runtime, `note` saying which. NULL on every other row.
 CREATE TABLE IF NOT EXISTS restore (
   id                 TEXT    PRIMARY KEY,
   instance_id        TEXT    NOT NULL,

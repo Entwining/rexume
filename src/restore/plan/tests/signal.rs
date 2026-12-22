@@ -4,6 +4,8 @@ use rusqlite::params;
 use super::{conversation, ended};
 use crate::restore::Start;
 use crate::restore::plan::last_use::{Candidate, candidate};
+use crate::runtime::Runtime;
+use crate::runtime::control::tests::request_cancel;
 use crate::store::Store;
 
 /// A Pi conversation in pane `b` whose record ends with the turn cancelled, the pane's last status
@@ -54,12 +56,14 @@ fn a_turn_the_ending_signal_cancelled_continues() -> Result<()> {
 
 #[test]
 fn a_workers_turn_the_ending_signal_cancelled_is_left_to_its_tasks_owner() -> Result<()> {
-    // The pane's conversation as an unreleased task's worker, as a released one's, and another
-    // conversation the pane ran for the task before.
-    for (worker, released_at, start) in [
-        ("b-conversation", None, Start::Agent),
-        ("b-conversation", Some(1), Start::Continue),
-        ("earlier", None, Start::Continue),
+    // The pane's conversation as an unreleased task's worker, as a released one's, also after its
+    // owner asked to cancel the turn, and another conversation the pane ran for the task before.
+    for (worker, released_at, cancelled_turn, start) in [
+        ("b-conversation", None, None, Start::Agent),
+        ("b-conversation", Some(1), None, Start::Continue),
+        ("b-conversation", Some(1), Some("t"), Start::Continue),
+        ("b-conversation", Some(1), Some("u"), Start::Agent),
+        ("earlier", None, None, Start::Continue),
     ] {
         let dir = tempfile::tempdir()?;
         let store = cancelled(dir.path(), Some(6))?;
@@ -73,7 +77,14 @@ fn a_workers_turn_the_ending_signal_cancelled_is_left_to_its_tasks_owner() -> Re
              VALUES ('t', 'x', 'pi', 'b-conversation', 'b', 'pi', ?1, 0, ?2, 0)",
             params![worker, released_at],
         )?;
-        assert_eq!(planned(&store)?.start, start, "{worker} {released_at:?}");
+        if let Some(turn) = cancelled_turn {
+            request_cancel(Runtime::Pi, dir.path(), "b-conversation", turn)?;
+        }
+        assert_eq!(
+            planned(&store)?.start,
+            start,
+            "{worker} {released_at:?} {cancelled_turn:?}"
+        );
     }
     Ok(())
 }

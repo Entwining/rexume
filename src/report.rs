@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
 
@@ -158,15 +159,8 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     };
     report.settings.extend(runtime.launch_settings(program));
     let instance = require_str(&rex.call("server.status", &json!({}))?, "/instance_id")?;
-    let transport: Map<String, Value> = std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET")
-        .map(|socket| {
-            (
-                "messaging_socket".to_owned(),
-                socket.to_string_lossy().into(),
-            )
-        })
-        .into_iter()
-        .collect();
+    let socket = std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET");
+    let transport = transport(&input, socket.as_deref());
     let mut store = Store::open(state_dir)?;
     let tx = store.write()?;
     let lineage = ensure_lineage(&tx, &instance, &block)?;
@@ -187,6 +181,19 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// How a message or a control reaches the process that reports: Claude Code's socket, and the
+/// controls its integration handles, which one loaded before an upgrade may not name.
+fn transport(input: &Value, messaging_socket: Option<&OsStr>) -> Map<String, Value> {
+    let mut transport = Map::new();
+    if let Some(socket) = messaging_socket {
+        transport.insert("messaging_socket".into(), socket.to_string_lossy().into());
+    }
+    if let Some(controls) = input.get("controls").filter(|controls| controls.is_array()) {
+        transport.insert("controls".into(), controls.clone());
+    }
+    transport
 }
 
 /// The pane's foreground as Rex reports it: the program itself, or the login shell Rex resumed it

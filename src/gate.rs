@@ -96,9 +96,12 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
     let plan: Plan = serde_json::from_str(&plan)?;
     let mut started = start;
     let record = runtime.record(store.dir(), &native_id, plan.transcript.as_deref());
-    if start == Start::Continue && !plan.record_untouched(runtime, record.as_deref()) {
-        started = Start::Agent;
-    }
+    let state_dir = store.dir().to_owned();
+    let conversation = native_id.clone();
+    let withheld = || {
+        plan.continuation_withheld(runtime, &state_dir, &conversation, record.as_deref())
+            .is_some()
+    };
     let start_position = match &record {
         Some(path) => report::record_length(path)?,
         None => 0,
@@ -113,7 +116,11 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
         params![now_ms(), started.as_str(), pid, id],
     )?;
     if claimed == 0 {
-        return Err(refusal(&tx, id, &plan, started)?);
+        drop(tx);
+        if started == Start::Continue && withheld() {
+            started = Start::Agent;
+        }
+        return Err(refusal(store.conn(), id, &plan, started)?);
     }
     bind_live(&tx, &instance, block, &lineage)?;
     if started.runs_conversation() {
@@ -128,7 +135,25 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
         )?;
     }
     tx.commit()?;
+    // After the claim, which can wait for another writer, so that nothing but the conversation's
+    // start follows what the files show.
+    if started == Start::Continue && withheld() {
+        started = Start::Agent;
+        // The claim is taken, so the conversation reopens even when this cannot be saved.
+        if let Err(e) = record_started(store, id, started) {
+            eprintln!("rexume: failed to record that restore {id} sends no prompt: {e:#}");
+        }
+    }
     Ok((started, plan))
+}
+
+fn record_started(store: &mut Store, id: &str, started: Start) -> Result<()> {
+    let tx = store.write()?;
+    tx.execute(
+        "UPDATE restore SET started = ?1 WHERE id = ?2",
+        params![started.as_str(), id],
+    )?;
+    Ok(tx.commit()?)
 }
 
 /// A claim does not show that the conversation's command ran, and Rexume cannot tell one that

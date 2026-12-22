@@ -76,14 +76,19 @@ pub struct Resolution {
 #[derive(Default)]
 pub struct InputRequests {
     pub pending: Option<InputRequest>,
+    /// The process that presented a request of the latest turn ended without a response, so nobody
+    /// can answer it any more, and the turn did not get past it.
+    pub left_unanswered: bool,
     pub resolutions: Vec<Resolution>,
 }
 
 impl InputRequests {
     /// `turn_ended`: the runtime's parser found that `record` ends a turn.
     pub fn feed(&mut self, record: &Value, turn_ended: bool) {
+        // Also when the next turn starts, since each parser of these records then ends the last one.
         if turn_ended {
             self.pending = None;
+            self.left_unanswered = false;
         }
         let text = |key: &str| record.get(key).and_then(Value::as_str);
         match text("event").or_else(|| text("type")) {
@@ -107,7 +112,7 @@ impl InputRequests {
                     Err(e) => log::warn!("the end of permission request {id}: {e}"),
                 }
             }
-            Some("session") => self.pending = None,
+            Some("session") => self.left_unanswered |= self.pending.take().is_some(),
             // Whether the turn a signal cut off goes on depends on what it waited for.
             Some("exit") if text("reason") != Some("signal") => self.pending = None,
             _ => {}
@@ -174,6 +179,18 @@ mod tests {
         let mut requests = fold(&[asked("a")]);
         requests.feed(&json!({ "event": "stop" }), true);
         assert_eq!(pending(&requests), None);
+    }
+
+    #[test]
+    fn a_request_a_new_session_found_unanswered_holds_its_turn_until_that_ends() {
+        let session = || json!({ "event": "session" });
+        let ended = json!({ "event": "permission_end", "id": "a" });
+        assert!(!fold(&[asked("a"), ended.clone(), session()]).left_unanswered);
+        // An end the old process still managed to write says nothing about the turn it was in.
+        let mut requests = fold(&[asked("a"), session(), session(), ended]);
+        assert!(requests.left_unanswered);
+        requests.feed(&json!({ "event": "prompt" }), true);
+        assert!(!requests.left_unanswered);
     }
 
     #[test]

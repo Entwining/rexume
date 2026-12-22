@@ -119,6 +119,14 @@ fn info(pid: u32) -> Option<(u32, String)> {
 
 #[cfg(target_os = "macos")]
 fn info(pid: u32) -> Option<(u32, String)> {
+    let info = bsd_info(pid)?;
+    // SAFETY: pbi_comm is a NUL-terminated C string within the array the kernel filled.
+    let name = unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) };
+    Some((info.pbi_ppid, name.to_string_lossy().into_owned()))
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let pid = i32::try_from(pid).ok()?;
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
@@ -137,10 +145,37 @@ fn info(pid: u32) -> Option<(u32, String)> {
         return None;
     }
     // SAFETY: the kernel wrote the whole struct, as the returned size shows.
-    let info = unsafe { info.assume_init() };
-    // SAFETY: pbi_comm is a NUL-terminated C string within the array the kernel filled.
-    let name = unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) };
-    Some((info.pbi_ppid, name.to_string_lossy().into_owned()))
+    Some(unsafe { info.assume_init() })
+}
+
+/// When the process started, in Unix milliseconds, never later than it did. `None` when it is gone,
+/// which a zombie is, or when a sandbox hides it.
+#[cfg(target_os = "macos")]
+pub fn started(pid: i64) -> Option<i64> {
+    let info = bsd_info(u32::try_from(pid).ok()?)?;
+    i64::try_from(info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000).ok()
+}
+
+/// As on macOS. Linux keeps the start in clock ticks since boot, so the result is up to a tick early
+/// and moves with the wall clock.
+#[cfg(target_os = "linux")]
+pub fn started(pid: i64) -> Option<i64> {
+    use rustix::time::{ClockId, clock_gettime};
+
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The program's name, in parentheses, can hold spaces and parentheses itself.
+    let (_, fields) = stat.rsplit_once(") ")?;
+    if fields.starts_with(['Z', 'X']) {
+        return None;
+    }
+    let ticks: i64 = fields.split(' ').nth(19)?.parse().ok()?;
+    let per_second = i64::try_from(rustix::param::clock_ticks_per_second()).ok()?;
+    // The wall clock is read first and rounded down, so that the boot never reads late.
+    let wall = clock_gettime(ClockId::Realtime);
+    let since_boot = clock_gettime(ClockId::Boottime);
+    let booted = wall.tv_sec * 1000 + wall.tv_nsec / 1_000_000
+        - (since_boot.tv_sec * 1000 + since_boot.tv_nsec / 1_000_000 + 1);
+    Some(booted + ticks * 1000 / per_second)
 }
 
 pub fn parent(pid: i64) -> Option<i64> {
@@ -204,6 +239,25 @@ mod tests {
             std::env::var("PATH").expect("tests run with a PATH")
         );
         assert!(launch.env.contains(&path));
+    }
+
+    #[test]
+    fn a_start_time_is_the_one_the_process_started_at() {
+        let before = crate::store::now_ms();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("sleep starts");
+        let after = crate::store::now_ms();
+        let pid = i64::from(child.id());
+        let started_at = started(pid);
+        child.kill().expect("the child is this test's own");
+        child.wait().expect("the child is reaped");
+        let started_at = started_at.expect("a child is readable");
+        // Linux rounds down to a clock tick of 10 ms.
+        assert!((before - 20..=after).contains(&started_at));
+        assert_eq!(started(pid), None);
+        assert_eq!(started(-1), None);
     }
 
     #[cfg(target_os = "macos")]

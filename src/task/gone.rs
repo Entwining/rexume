@@ -1,22 +1,31 @@
 use std::sync::LazyLock;
 
 use anyhow::Result;
+use clap::ValueEnum;
 use rusqlite::{Params, Transaction, params};
 
 use super::OPEN;
 use super::blocked::{EndReason, end_blocked_episodes};
 use super::outcome::finish;
 use super::queue::Queued;
+use crate::runtime::Runtime;
 use crate::store::{self, now_ms};
 
 pub(super) static WORKER_ROUNDS: LazyLock<String> = LazyLock::new(|| {
+    // Their conversations have a record to follow without a transcript.
+    let recorded: Vec<String> = Runtime::value_variants()
+        .iter()
+        .filter(|runtime| runtime.owns_record())
+        .map(|runtime| format!("'{runtime}'"))
+        .collect();
+    let recorded = recorded.join(", ");
     format!(
         "SELECT t.id, r.round FROM task t JOIN task_round r ON r.task_id = t.id
          LEFT JOIN conversation c ON c.runtime = t.worker_runtime AND c.native_id = t.worker_native_id
          WHERE t.worker_lineage = ?1 AND {OPEN}
            AND (t.result_file IS NOT NULL
                 OR (c.transcript IS NULL
-                    AND (t.worker_runtime IS NULL OR t.worker_runtime NOT IN ('claude', 'omp', 'opencode'))))"
+                    AND (t.worker_runtime IS NULL OR t.worker_runtime NOT IN ({recorded}))))"
     )
 });
 

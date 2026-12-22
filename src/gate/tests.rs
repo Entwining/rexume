@@ -2,6 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::runtime::claude;
+use crate::runtime::control::tests::request_cancel;
 use crate::task::Follow;
 use crate::task::tests::{record, task_world, turn_record};
 
@@ -118,6 +119,35 @@ fn a_turn_end_or_a_prompt_after_the_plan_reopens_without_the_prompt() -> Result<
         assert_eq!(start, Start::Agent, "{since}");
         assert_eq!(started(&store)?, ("claimed".into(), Some("agent".into())));
     }
+    Ok(())
+}
+
+#[test]
+fn a_cancel_requested_after_the_plan_reopens_without_the_prompt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = dir.path().join("t.jsonl");
+    std::fs::write(&transcript, format!("{PROMPT}\n"))?;
+    let mut store = typed(dir.path(), &transcript)?;
+    store.conn().execute(
+        "UPDATE restore SET plan = json_set(plan, '$.turn', 'p1')",
+        [],
+    )?;
+    // Requested while the gate waits for whoever holds the write lock.
+    let held = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| -> Result<()> {
+            let mut store = Store::open(dir.path())?;
+            let tx = store.write()?;
+            held.wait();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            request_cancel(Runtime::Claude, dir.path(), "c", "p1")?;
+            Ok(tx.commit()?)
+        });
+        held.wait();
+        assert_eq!(claim(&mut store, "r", "b", 42)?.0, Start::Agent);
+        writer.join().unwrap()
+    })?;
+    assert_eq!(started(&store)?, ("claimed".into(), Some("agent".into())));
     Ok(())
 }
 

@@ -1,4 +1,6 @@
+mod last;
 mod reverse;
+pub use last::{last_opened, last_turn};
 pub use reverse::last_record;
 
 use std::collections::HashSet;
@@ -262,6 +264,18 @@ impl Tracker {
         self.receipt.is_some()
     }
 
+    pub fn turn(&self) -> Turn {
+        self.parser.turn()
+    }
+
+    /// The open turn's reference, when the record names it.
+    pub fn open_turn(&self) -> Option<String> {
+        match self.turn() {
+            Turn::Open { reference } => reference,
+            _ => None,
+        }
+    }
+
     pub fn replaced(&self) -> bool {
         self.replaced
     }
@@ -269,6 +283,12 @@ impl Tracker {
     /// The request the worker waits on, by the record.
     pub fn pending_request(&self) -> Option<&InputRequest> {
         self.asked.pending.as_ref()
+    }
+
+    /// Whether the latest turn stopped at a request, answerable still or left by a process that is
+    /// gone.
+    pub fn stopped_at_request(&self) -> bool {
+        self.asked.pending.is_some() || self.asked.left_unanswered
     }
 
     /// How requests ended, for the caller to save before it moves the task's position or ends the
@@ -307,18 +327,4 @@ impl Tracker {
 
 fn after_receipt(request: bool, receipt: Option<u64>, span: Span) -> bool {
     !request || receipt.is_some_and(|at| at < span.end)
-}
-
-/// `None` when a whole line after `cursor` was not JSON: that line may be what ended the turn.
-pub fn last_turn(runtime: Runtime, transcript: &Path, cursor: u64) -> Result<Option<Turn>> {
-    let mut lines = Lines::new(transcript, cursor);
-    let mut parser = runtime.parser();
-    let mut batch = lines.read()?;
-    let mut sealed = Vec::new();
-    while let Some(record) = batch.next_spanned() {
-        let (record, span) = record?;
-        parser.feed(&record, span, &mut sealed);
-        sealed.clear();
-    }
-    Ok((!lines.skipped).then(|| parser.turn()))
 }

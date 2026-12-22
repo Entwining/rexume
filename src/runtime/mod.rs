@@ -1,5 +1,7 @@
 pub mod claude;
 mod codex;
+mod continuation;
+pub mod control;
 pub mod inbox;
 mod input_request;
 mod lines;
@@ -21,8 +23,10 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use serde_json::{Map, Value};
 
 pub use codex::asked;
+use continuation::is_continuation;
+pub use continuation::{continuation_prompt, continuation_vetoed};
 pub use input_request::{InputRequest, InputResponse, Resolution};
-pub use lines::{Lines, Taken, Tracker, last_turn};
+pub use lines::{Lines, Taken, Tracker, last_opened, last_turn};
 use lines::{Sealed, Span};
 pub use receipt::Receipt;
 
@@ -81,6 +85,12 @@ impl Runtime {
         Self::value_variants()
             .iter()
             .filter_map(|runtime| Some((runtime.as_str(), runtime.records(state_dir)?)))
+    }
+
+    /// Whether the turns are read from a record Rexume's own hooks, extension, or plugin writes, so
+    /// that a conversation has one without a transcript.
+    pub fn owns_record(self) -> bool {
+        self.record(Path::new(""), "", None).is_some()
     }
 
     pub fn inbox(self, state_dir: &Path, native_id: &str) -> Option<PathBuf> {
@@ -255,41 +265,29 @@ pub fn token(id: &str) -> String {
     format!("[rexume {id}]")
 }
 
-pub fn continuation_prompt(instance: &str, block: &str, tasks: &[String]) -> String {
-    let mut prompt = format!(
-        "[rexume {instance}/{block}] The Rex terminal server stopped while your previous turn was still \
-         running, so that turn was cut off. First check whether the last actions you started took \
-         effect, then continue the unfinished work. Do not repeat steps that already completed."
-    );
-    if !tasks.is_empty() {
-        prompt.push_str(" Your worker rounds not yet acknowledged, as of the restore:");
-        for task in tasks {
-            prompt.push_str("\n- ");
-            prompt.push_str(task);
-        }
-    }
-    prompt
-}
-
-/// A continuation prompt's token holds a `/`, which no notice or request ID, a UUID, does.
-fn is_continuation(token: &str) -> bool {
-    token.contains('/')
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Turn {
     None,
-    Open,
-    Completed { reference: String, text: String },
+    /// `reference` names the turn as its runtime's integration does, for a cancel that must stop this
+    /// turn and no other; `None` when the record does not name it.
+    Open {
+        reference: Option<String>,
+    },
+    Completed {
+        reference: String,
+        text: String,
+    },
     Cancelled,
-    Failed { text: String },
+    Failed {
+        text: String,
+    },
 }
 
 impl Turn {
     pub fn describe(&self) -> &'static str {
         match self {
             Self::None => "the record shows no turn",
-            Self::Open => "the record shows a turn nothing ended",
+            Self::Open { .. } => "the record shows a turn nothing ended",
             Self::Completed { .. } => "the record shows the turn finished",
             Self::Cancelled => "the record shows the turn was cancelled",
             Self::Failed { .. } => "the record shows the turn failed",

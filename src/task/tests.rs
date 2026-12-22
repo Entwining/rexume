@@ -207,6 +207,7 @@ fn shown_distinguishes_the_bound_conversation_from_the_current_status() -> Resul
     let task = show(None)?;
     assert_eq!(task["worker"], "block:b");
     assert_eq!(task["round_created_at"], 60);
+    assert_eq!(task["open_turn"], "p1");
     assert_eq!(
         task["worker_status"],
         json!({"state":"working","updated_at":70})

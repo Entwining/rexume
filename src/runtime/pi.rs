@@ -124,14 +124,14 @@ impl Parser {
     pub fn feed(&mut self, record: &Value, span: Span, sealed: &mut Vec<Sealed>) {
         let message = match record.get("type").and_then(Value::as_str) {
             Some("message") => record.get("message"),
-            Some("custom_message") if received(record) => return self.start(span),
+            Some("custom_message") if received(record) => return self.start(record, span),
             _ => return,
         };
         let Some(message) = message else {
             return;
         };
         let ended = match message.get("role").and_then(Value::as_str) {
-            Some("user") => return self.start(span),
+            Some("user") => return self.start(record, span),
             Some("assistant") => match message.get("stopReason").and_then(Value::as_str) {
                 Some("stop") => Turn::Completed {
                     reference: text_at(record, "/id"),
@@ -142,8 +142,10 @@ impl Parser {
                     text: text_at(message, "/errorMessage"),
                 },
                 _ => {
-                    self.turn = Some(Turn::Open);
-                    self.open.get_or_insert(span.start);
+                    if self.open.is_none() {
+                        self.turn = Some(Turn::Open { reference: None });
+                        self.open = Some(span.start);
+                    }
                     return;
                 }
             },
@@ -160,8 +162,11 @@ impl Parser {
         });
     }
 
-    fn start(&mut self, span: Span) {
-        self.turn = Some(Turn::Open);
+    fn start(&mut self, record: &Value, span: Span) {
+        let reference = record.get("id").and_then(Value::as_str);
+        self.turn = Some(Turn::Open {
+            reference: reference.map(str::to_owned),
+        });
         self.open = Some(span.start);
     }
 

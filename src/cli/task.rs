@@ -174,6 +174,21 @@ pub(super) enum Command {
         #[command(flatten)]
         round: Round,
     },
+    /// Answer the request the interactive worker is blocked on, without typing into its pane
+    ///
+    /// Read the request with `task show` first: it gives the request's ID, what the tool will do, and
+    /// the options. Of the owner, the user, and the agent, the first to answer or withdraw the
+    /// request wins, and this prints which. Exits 0 when the answer was taken, or is under way or
+    /// waiting to be taken up, 5 when the request was over, 6 when the worker cannot be answered this
+    /// way, and 7 when the outcome is unknown.
+    Answer(control::Answer),
+    /// Cancel the interactive worker's running turn, without typing into its pane
+    ///
+    /// Asks the integration that runs the worker's conversation to stop the turn, once per turn, and
+    /// prints how far that went. Exits 0 when the turn was cancelled, or its cancel is under way or
+    /// waiting to be taken up, 5 when there was no such turn left to cancel, 6 when the worker
+    /// cannot be cancelled this way, and 7 when the outcome is unknown.
+    Cancel(control::Cancel),
     /// Release the worker, so the daemon closes an unused disposable worker's pane
     ///
     /// Acknowledges its rounds. Fails while a round is unfinished or turns are unread; a
@@ -314,6 +329,8 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
         Command::Next(task) => task::next(dir, &task.id),
         Command::Send { task, message } => task::send(dir, &task.id, &message.read()?),
         Command::Abandon { task, round } => task::abandon(dir, &task.id, round.round),
+        Command::Answer(answer) => return answer.run(dir),
+        Command::Cancel(cancel) => return cancel.run(dir),
         Command::Release(task) => task::release(dir, &task.id),
     }?;
     Ok((value, 0))
@@ -328,6 +345,7 @@ fn exit_status(returned: task::Returned) -> u8 {
     }
 }
 
+mod control;
 mod locks;
 #[cfg(test)]
 mod tests;

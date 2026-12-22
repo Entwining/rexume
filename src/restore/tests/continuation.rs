@@ -12,6 +12,8 @@ use crate::runtime::Runtime;
 use crate::store::Store;
 use crate::task::tests::{PROMPT, PROMPT_2};
 
+mod withheld;
+
 /// A Claude Code conversation cut off mid-turn in pane `b` on instance `i1`.
 fn cut_off(dir: &std::path::Path) -> Result<(Store, Rex, std::path::PathBuf, UnixListener)> {
     let (store, _server, rex) = restarted(dir, STARTUP, STARTUP)?;

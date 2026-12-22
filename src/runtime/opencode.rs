@@ -61,8 +61,7 @@ impl Parser {
                     let end = answer.end;
                     self.seal(answer.completed(), end, sealed);
                 }
-                self.open.get_or_insert(span.start);
-                self.turn = Some(Turn::Open);
+                self.start(text("id"), span);
             }
             Some("assistant") => {
                 self.answer = Some(Answer {
@@ -79,8 +78,7 @@ impl Parser {
                     error: text("error").map(str::to_owned),
                     end: span.end,
                 });
-                self.open.get_or_insert(span.start);
-                self.turn = Some(Turn::Open);
+                self.start(None, span);
             }
             // A prompt OpenCode admitted before wakes the session again, which then goes idle
             // without a message of its own.
@@ -107,6 +105,15 @@ impl Parser {
                 self.seal(ended, span.end, sealed);
             }
             _ => {}
+        }
+    }
+
+    fn start(&mut self, reference: Option<&str>, span: Span) {
+        if self.open.is_none() {
+            self.open = Some(span.start);
+            self.turn = Some(Turn::Open {
+                reference: reference.map(str::to_owned),
+            });
         }
     }
 

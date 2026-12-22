@@ -2,6 +2,7 @@ use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use clap::ValueEnum;
 use rusqlite::params;
 use serde_json::json;
 
@@ -78,6 +79,21 @@ impl Daemon<'_> {
         result
     }
 
+    fn sweep_conversations(&self) -> Result<()> {
+        let dir = self.store.dir();
+        store::sweep_records(&self.store, Runtime::record_dirs(dir))?;
+        for runtime in Runtime::value_variants() {
+            let records = runtime.records(dir);
+            store::sweep_conversation_files(
+                &self.store,
+                runtime.as_str(),
+                runtime.conversation_dirs(dir),
+                records.as_deref(),
+            )?;
+        }
+        Ok(())
+    }
+
     fn observe_epoch(&mut self, rex: &mut Rex, instance: &str) -> Result<()> {
         let gate = vec![
             self.options.exe.to_string_lossy().into_owned(),
@@ -104,7 +120,7 @@ impl Daemon<'_> {
         if let Err(e) = archive::sweep(&mut self.store, instance, now_ms()) {
             log::warn!("failed to archive finished records: {e:#}");
         }
-        if let Err(e) = store::sweep_records(&self.store, Runtime::record_dirs(self.store.dir())) {
+        if let Err(e) = self.sweep_conversations() {
             log::warn!("failed to sweep the runtimes' records: {e:#}");
         }
         if let Err(e) = task::sweep_snapshots(&mut self.store) {

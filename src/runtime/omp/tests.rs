@@ -248,7 +248,11 @@ fn a_turn_ends_as_its_last_run_stopped() {
             "{stop}"
         );
     }
-    assert_eq!(turns(&[json!({"event": "start"})]), (vec![], Turn::Open));
+    for turn in [None, Some("t2")] {
+        let reference = turn.map(str::to_owned);
+        let open = (vec![], Turn::Open { reference });
+        assert_eq!(turns(&[json!({"event": "start", "turn": turn})]), open);
+    }
 }
 
 #[test]
