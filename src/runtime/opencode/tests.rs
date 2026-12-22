@@ -140,4 +140,5 @@ fn a_session_reopens_by_its_id_without_a_continuation() {
     assert!(Runtime::OpenCode.resumes_turns());
 }
 
+mod controls;
 mod plugin;

@@ -4,7 +4,10 @@ use serde_json::Value;
 
 use super::{Conversation, Sealed, Span, Turn, inbox, text_at};
 
-pub const PLUGIN: &str = include_str!("opencode/plugin.ts");
+pub const PLUGIN: &str = concat!(
+    include_str!("opencode/plugin.ts"),
+    include_str!("control.ts")
+);
 
 /// OpenCode reopens a session with the agent and model it last used.
 pub fn resume_argv(c: &Conversation) -> Vec<String> {

@@ -90,8 +90,8 @@ fn the_plugin_copies_the_shown_sessions_messages_once_each_in_order() -> Result<
     assert_eq!(
         run.reports,
         [
-            json!({"session_id": "ses_a", "record_length": length}),
-            json!({"session_id": "ses_c", "record_length": 0}),
+            json!({"session_id": "ses_a", "record_length": length, "controls": ["cancel", "answer"]}),
+            json!({"session_id": "ses_c", "record_length": 0, "controls": ["cancel", "answer"]}),
         ],
         "a subagent's session is its parent's, and reports keep the order of the switches"
     );

@@ -39,7 +39,10 @@ fn a_daemon_exits_when_an_upgrade_replaces_its_executable() {
         let mut daemon = Daemon::waiting(dir.path(), &exe, &dir.path().join("s.sock"), "");
         assert_eq!(
             std::fs::read_to_string(&extension).unwrap(),
-            include_str!("../../src/runtime/pi/extension.ts"),
+            concat!(
+                include_str!("../../src/runtime/pi/extension.ts"),
+                include_str!("../../src/runtime/control.ts")
+            ),
             "a starting daemon brings the extension up to date"
         );
         assert_eq!(

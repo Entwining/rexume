@@ -136,25 +136,25 @@ fn the_extension_records_and_reports_only_the_panes_session() -> Result<()> {
         .map(serde_json::from_str)
         .collect::<Result<Vec<Value>, _>>()?;
     let end = |continues: bool, awaits: bool, id: &str| json!({"event": "end", "will_continue": continues, "awaiting_async_work": awaits, "id": id});
-    let mut retried = end(true, false, "id1");
+    let mut retried = end(true, false, "id2");
     retried["stop_reason"] = "error".into();
     retried["answer"] = "".into();
     retried["error"] = "overloaded".into();
-    let mut answered = end(true, true, "id2");
+    let mut answered = end(true, true, "id3");
     answered["stop_reason"] = "stop".into();
     answered["answer"] = "Here.\nDone.".into();
     assert_eq!(
         lines,
         [
             json!({"event": "session"}),
-            json!({"event": "start"}),
+            json!({"event": "start", "turn": "id1"}),
             json!({"event": "received", "token": "[rexume d]"}),
             json!({"event": "prompt", "token": "[rexume i/b]"}),
             json!({"event": "prompt"}),
             retried,
             answered,
-            end(false, false, "id3"),
-            json!({"event": "start"}),
+            end(false, false, "id4"),
+            json!({"event": "start", "turn": "id5"}),
             json!({"event": "session"}),
         ]
     );
@@ -163,7 +163,7 @@ fn the_extension_records_and_reports_only_the_panes_session() -> Result<()> {
         "{\"event\":\"session\"}\n"
     );
     let off: Value = serde_json::from_str(&std::fs::read_to_string(record(&state, "off"))?)?;
-    assert_eq!(off, end(false, false, "id4"));
+    assert_eq!(off, end(false, false, "id6"));
 
     let mut reported = std::fs::read_dir(home.path().join("reports"))?
         .map(|entry| -> Result<Value> {
@@ -309,3 +309,5 @@ fn a_turn_goes_on_only_through_a_continuation() {
         assert_eq!(turns(&lines).0, sealed, "{lines:?}");
     }
 }
+
+mod controls;

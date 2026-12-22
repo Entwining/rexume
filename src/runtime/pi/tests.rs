@@ -112,4 +112,5 @@ fn a_report_keeps_the_launch_flags_pi_reports_for_a_resume_and_they_reopen_it() 
     Ok(())
 }
 
+mod controls;
 mod extension;
