@@ -31,10 +31,12 @@ impl Host<'_> {
             Err(e) => format!("{e:#}"),
         };
         let recorded = match self.awaited.take() {
-            Some((_, Request::Prompt(turn))) => self.finish(&turn, UNANSWERED, Some(&why)),
+            Some((_, Request::Prompt(turn))) => self.finish(*turn, UNANSWERED, Some(&why)),
             _ if self.session.turns == 0 => self.session.fail(&why),
             _ => Ok(()),
         };
+        // An owner's control that the turn's end overtook is told so.
+        let recorded = recorded.and_then(|()| self.take_controls());
         let recorded = recorded.and_then(|()| self.session.exit(reason));
         self.terminal.status(status);
         // The caller prints it, and it may quote the agent.

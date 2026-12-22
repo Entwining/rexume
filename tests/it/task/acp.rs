@@ -1,10 +1,11 @@
+mod control;
 mod end;
 
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::{Orchestration, WAIT, task};
+use super::{Orchestration, WAIT, run_task, task};
 use crate::acp::{agent, prompts, script};
 use crate::common::{REXUME, query, rex_bin, wait_until};
 use crate::restore::screen;
@@ -66,6 +67,17 @@ impl Worker {
         task(&world.server, &world.state, &world.owner, args)
     }
 
+    /// The exit code of a command and the JSON it printed all the same.
+    fn exit(&self, args: &[&str]) -> (Option<i32>, Value) {
+        let world = &self.world;
+        let output = run_task(&world.server, &world.state, &world.owner, args);
+        let printed = serde_json::from_slice(&output.stdout);
+        (
+            output.status.code(),
+            printed.unwrap_or_else(|_| panic!("task {args:?}: {output:?}")),
+        )
+    }
+
     /// The state, the result, and the request's state of the round a wait returns.
     fn wait(&self) -> (String, Option<String>, Option<String>) {
         let round = self.task(&["wait", &self.id, "--timeout", "20"]);
@@ -74,6 +86,25 @@ impl Worker {
             round["result"].as_str().map(str::to_owned),
             round["request"]["state"].as_str().map(str::to_owned),
         )
+    }
+
+    fn record(&self) -> String {
+        let state = &self.world.state;
+        let native_id = "SELECT worker_native_id FROM task WHERE title = 'scripted'";
+        let native_id = query::<String>(state, native_id).unwrap();
+        std::fs::read_to_string(state.join(format!("acp/{native_id}.jsonl"))).unwrap()
+    }
+
+    /// The process IDs of the host and the agent.
+    fn processes(&self) -> (u32, u32) {
+        let host = format!(
+            "SELECT pid FROM occupant WHERE block_lineage = '{}'",
+            self.block
+        );
+        let host = query::<i64>(&self.world.state, &host).unwrap();
+        let session: Value = serde_json::from_str(self.record().lines().next().unwrap()).unwrap();
+        let agent = session["pid"].as_u64().unwrap();
+        (host.try_into().unwrap(), agent.try_into().unwrap())
     }
 
     fn wait_prompts(&self, count: usize) -> Vec<String> {
@@ -85,6 +116,15 @@ impl Worker {
     fn wait_request(&self, state: &str) {
         wait_until(state, WAIT, || {
             query::<String>(&self.world.state, "SELECT state FROM request").filter(|s| s == state)
+        });
+    }
+
+    fn wait_shown(&self, text: &str) {
+        let world = &self.world;
+        wait_until(text, WAIT, || {
+            screen(&world.server, &world.session, &self.block)
+                .contains(text)
+                .then_some(())
         });
     }
 
@@ -163,12 +203,7 @@ fn an_update_after_a_turns_answer_does_not_show_the_next_request_delivered() {
     worker.task(&["send", &worker.id, "--message", "Second."]);
     worker.wait_request("accepted");
     std::fs::write(late, "").unwrap();
-    let session = &worker.world.session;
-    wait_until("the late update", WAIT, || {
-        screen(&worker.world.server, session, &worker.block)
-            .contains("* A late update")
-            .then_some(())
-    });
+    worker.wait_shown("* A late update");
     assert_eq!(
         query::<String>(&worker.world.state, "SELECT state FROM request").as_deref(),
         Some("accepted")

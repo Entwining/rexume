@@ -4,11 +4,13 @@ use anyhow::{Context as _, Result};
 use serde_json::{Map, Value, json};
 
 use super::answer::Answer;
+use super::permission::Asked;
 use super::record::Record;
 use super::terminal::Style;
 use super::{Host, Request, Turn, protocol};
 use crate::report::{self, Report, Role};
 use crate::runtime::acp::{self, UNANSWERED};
+use crate::runtime::control::Outcome;
 use crate::runtime::{Runtime, claude, inbox};
 use crate::store::{create_private_dir, new_id};
 
@@ -70,8 +72,12 @@ impl<'a> Session<'a> {
             report,
             Some(std::process::id()),
             self.record.length()?,
-            Map::new(),
+            Map::from_iter([("controls".to_owned(), json!(["answer", "cancel"]))]),
         )
+    }
+
+    pub fn control_dir(&self) -> PathBuf {
+        Runtime::Acp.control_dir(self.state_dir, &self.native_id)
     }
 
     /// Records that the host stops before any prompt went out, as the end of a turn, so that a
@@ -109,7 +115,7 @@ impl Host<'_> {
             .unwrap_or("The agent");
         self.terminal.row(
             Style::Dim,
-            &format!("{name} is ready. Enter sends a line; Ctrl-C on an empty one quits."),
+            &format!("{name} is ready. Enter sends a line; Ctrl-C cancels the turn, or quits."),
         );
         self.terminal.status("idle");
         self.take_prompt()
@@ -145,15 +151,18 @@ impl Host<'_> {
         let params = protocol::prompt(id, &text);
         self.terminal.print(Style::Bold, &format!("> {text}"));
         self.terminal.status("working");
-        let turn = Turn {
+        let turn = Box::new(Turn {
             number,
             answer: Answer::default(),
-        };
+            asked: Asked::default(),
+            cancel: None,
+        });
         self.request(Request::Prompt(turn), "session/prompt", &params)
     }
 
-    /// Records the end of `turn` before the pane's status shows it.
-    pub(super) fn finish(&mut self, turn: &Turn, reason: &str, error: Option<&str>) -> Result<()> {
+    /// Records the end of `turn` before the pane's status and a cancel's outcome show it. What the
+    /// agent asked in the turn and nobody answered ends with it.
+    pub(super) fn finish(&mut self, turn: Turn, reason: &str, error: Option<&str>) -> Result<()> {
         let mut line = json!({ "type": "end", "turn": turn.number, "stop_reason": reason });
         let answer = turn.answer.text.as_str();
         let (status, shown) = match (reason, error) {
@@ -176,6 +185,14 @@ impl Host<'_> {
             ),
         };
         self.session.record.append(&line)?;
+        if let Some(cancel) = turn.cancel {
+            let outcome = match line.get("answer") {
+                Some(_) => Outcome::Completed,
+                None => Outcome::Cancelled,
+            };
+            cancel.done(outcome, None)?;
+        }
+        self.terminal.offer(0);
         self.terminal.end_stream();
         if let Some(shown) = shown {
             self.terminal.print(Style::Dim, &shown);

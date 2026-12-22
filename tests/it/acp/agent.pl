@@ -38,6 +38,12 @@ my %step = (
     print => sub { print "$_[0]\n" },
     warn => sub { print STDERR "$_[0]\n" },
     ask => sub { reply(id => 'ask', method => $_[0], params => $_[1]); receive() },
+    request => sub { reply(id => $_[0], method => 'session/request_permission', params => $_[1]) },
+    # Its replies fill the agent's input, unless it reads them.
+    flood => sub { reply(id => 'flood', method => 'none') for 1 .. $_[0] },
+    withdraw => sub { reply(method => '$/cancel_request', params => { requestId => $_[0] }) },
+    receive => \&receive,
+    read_to => sub { while ((receive()->{id} // '') ne $_[0]) {} },
     run => sub { system('sh', '-c', $_[0]) },
     wait => sub {
         # A test that failed leaves no file, but its directory goes.

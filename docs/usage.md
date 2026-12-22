@@ -204,6 +204,6 @@ A pane reopens the OpenCode session it showed last, also after the TUI went back
 
 ### Agents under `rexume acp`
 
-Rexume refuses every permission such an agent asks for. Configure the agent to allow what its work needs.
+A permission such an agent asks for shows in its pane. Press Tab, then the key next to an option. A worker's owner is told that the worker is blocked and can answer with `rexume task answer`; the first answer is used. Ctrl-C on an empty line cancels the turn, and pressed again closes the agent. The [command reference](cli.md#acp) lists the keys.
 
 These conversations do not reopen after a restart. Their panes keep the shell.

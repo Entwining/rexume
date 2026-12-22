@@ -16,6 +16,7 @@ const BRACKETED_PASTE_OFF: &str = "\x1b[?2004l";
 /// Back to the start of the typed line, which stays on one row, and clear what follows.
 const CLEAR_LINE: &str = "\r\x1b[J";
 const PROMPT: &str = "> ";
+const QUOTE: &str = "| ";
 
 #[derive(Clone, Copy)]
 pub enum Style {
@@ -83,6 +84,12 @@ impl Terminal {
         }
     }
 
+    /// Lets the person choose one of a request's `options`, or none any more.
+    pub fn offer(&mut self, options: usize) {
+        self.editor.offer(options);
+        self.write(&format!("{CLEAR_LINE}{}", self.typed_line()));
+    }
+
     pub fn print(&mut self, style: Style, text: &str) {
         let (on, off) = match style {
             Style::Plain => ("", ""),
@@ -114,20 +121,31 @@ impl Terminal {
         }
     }
 
-    /// Prints `text` on one row.
-    pub fn row(&mut self, style: Style, text: &str) {
+    /// Prints `text` on one row, and returns whether that shows all of it.
+    pub fn row(&mut self, style: Style, text: &str) -> bool {
         let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut room = self.columns();
-        let row: String = words
-            .chars()
-            .take_while(|c| {
-                let width = c.width().unwrap_or(0);
-                let fits = width <= room;
-                room = room.saturating_sub(width);
-                fits
-            })
-            .collect();
-        self.print(style, &row);
+        let row = fitting(&words, self.columns());
+        self.print(style, row);
+        row == text
+    }
+
+    /// Prints the agent's `text` with a mark before each row, so that none looks like the host's.
+    pub fn quote(&mut self, text: &str) {
+        // A wide character needs two columns.
+        let room = self.columns().saturating_sub(QUOTE.len()).max(2);
+        let text = printable(text).replace('\t', "    ");
+        let mut rows = Vec::new();
+        for mut line in text.split('\n') {
+            loop {
+                let (row, rest) = line.split_at(fitting(line, room).len());
+                rows.push(format!("{QUOTE}{row}"));
+                if rest.is_empty() {
+                    break;
+                }
+                line = rest;
+            }
+        }
+        self.print(Style::Plain, &rows.join("\n"));
     }
 
     /// Reports what the pane's program is doing with Rex's Program Status sequence (OSC 7501).
@@ -145,6 +163,9 @@ impl Terminal {
 
     /// The end of the typed line, as much as fits on one row.
     fn typed_line(&self) -> String {
+        if self.editor.choosing() {
+            return "Option: ".to_owned();
+        }
         let mut room = self.columns().saturating_sub(PROMPT.len() + 1);
         let line = self.editor.line();
         let mut start = line.len();
@@ -179,6 +200,19 @@ impl Drop for Terminal {
         let _ = tcsetattr(&self.input, OptionalActions::Now, &self.before);
         self.write(&format!("{CLEAR_LINE}{BRACKETED_PASTE_OFF}"));
     }
+}
+
+/// The start of `text` that takes at most `room` columns.
+fn fitting(text: &str, mut room: usize) -> &str {
+    let end = text.char_indices().find_map(|(at, c)| {
+        let width = c.width().unwrap_or(0);
+        if width > room {
+            return Some(at);
+        }
+        room -= width;
+        None
+    });
+    &text[..end.unwrap_or(text.len())]
 }
 
 /// Without the characters a terminal acts on, escape sequences' first ones among them.

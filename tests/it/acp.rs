@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::common::{REXUME, Running, wait_until};
 
+pub mod control;
 mod host;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -33,6 +34,13 @@ fn lines(path: &Path) -> Vec<Value> {
         .filter(|line| line.ends_with('\n'))
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+/// The messages the agent has read that answer its request `id`.
+pub fn replies(log: &Path, id: &str) -> Vec<Value> {
+    let mut read = lines(log);
+    read.retain(|message| message["id"] == id);
+    read
 }
 
 /// The texts of the prompts the agent has read.
@@ -185,6 +193,51 @@ impl Host {
         std::fs::write(&new, json!({ "text": text }).to_string()).unwrap();
         std::fs::rename(new, inbox.join(format!("{id}.json"))).unwrap();
         inbox.join(format!("{id}.accepted"))
+    }
+
+    fn replies(&self, id: &str) -> Vec<Value> {
+        replies(&self.log, id)
+    }
+
+    fn wait_reply(&self, id: &str) -> Value {
+        wait_until("a reply", WAIT, || self.replies(id).pop())
+    }
+
+    /// The `permission` line of the request presented as number `count`.
+    fn wait_request(&self, count: usize) -> Value {
+        wait_until("a permission request", WAIT, || {
+            self.record()
+                .into_iter()
+                .filter(|line| line["type"] == "permission")
+                .nth(count - 1)
+        })
+    }
+
+    fn control(&self, file: &str) -> PathBuf {
+        let record = self.record_path().unwrap();
+        self.state
+            .join("acp/control")
+            .join(record.file_stem().unwrap())
+            .join(file)
+    }
+
+    /// Publishes a control as `rexume task answer` and `rexume task cancel` do.
+    fn intend(&self, operation: &str, option: Option<&str>) {
+        let new = self.control(&format!(".{operation}"));
+        std::fs::write(&new, json!({ "option": option, "at": 0 }).to_string()).unwrap();
+        std::fs::rename(new, self.control(&format!("{operation}.intent"))).unwrap();
+    }
+
+    fn wait_control(&self, file: &str) -> Value {
+        wait_until(file, WAIT, || {
+            serde_json::from_slice(&std::fs::read(self.control(file)).ok()?).ok()
+        })
+    }
+
+    fn signal(&self, signal: &str) {
+        let pid = self.process.0.id().to_string();
+        let sent = Command::new("kill").args(["-s", signal, &pid]).status();
+        assert!(sent.unwrap().success());
     }
 
     fn exit_code(&mut self) -> Option<i32> {

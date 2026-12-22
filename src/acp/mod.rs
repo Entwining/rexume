@@ -1,14 +1,17 @@
 //! `rexume acp`: runs an agent that speaks the Agent Client Protocol as a pane's program. The host
 //! is the agent's only client, and a terminal for the person in the pane. It records each turn, and
-//! takes the daemon's messages from the conversation's inbox, as the extensions Rexume installs in
-//! other agents do. Nothing here waits on one source alone: the agent's output and exit, the
-//! terminal, the inbox, and signals wake one loop, which otherwise sleeps.
+//! takes the daemon's messages from the conversation's inbox and the owner's controls from its
+//! control directory, as the extensions Rexume installs in other agents do. Nothing here waits on
+//! one source alone: the agent's output and exit, the terminal, both directories, and signals wake
+//! one loop, which otherwise sleeps.
 
 mod agent;
 pub use agent::exec;
 mod answer;
+mod control;
 mod editor;
 mod end;
+mod permission;
 mod protocol;
 mod receive;
 mod record;
@@ -26,10 +29,12 @@ use nix::sys::signal::{SigSet, Signal};
 use serde_json::Value;
 
 use crate::event::{Queue, Token};
-use crate::store::now_ms;
+use crate::runtime::control::Claimed;
+use crate::store::{create_private_dir, now_ms};
 use agent::{Agent, Tokens};
 use answer::Answer;
 use editor::Typed;
+use permission::Asked;
 use session::Session;
 use terminal::{Read, Style, Terminal};
 
@@ -39,6 +44,7 @@ const ERRORS: Token = 3;
 const WRITABLE: Token = 4;
 const EXIT: Token = 5;
 const INBOX: Token = 6;
+const CONTROLS: Token = 7;
 const SIGNAL: Token = 100;
 
 const SIGNALS: [Signal; 3] = [Signal::SIGHUP, Signal::SIGTERM, Signal::SIGINT];
@@ -61,12 +67,15 @@ struct Host<'a> {
 enum Request {
     Initialize,
     NewSession,
-    Prompt(Turn),
+    Prompt(Box<Turn>),
 }
 
 struct Turn {
     number: u64,
     answer: Answer,
+    asked: Asked,
+    /// Set once the turn is being cancelled.
+    cancel: Option<Claimed>,
 }
 
 enum Stop {
@@ -123,11 +132,11 @@ impl<'a> Host<'a> {
             std::io::stdout().as_fd().try_clone_to_owned()?,
         )?;
         queue.read(terminal.fd(), TERMINAL)?;
-        ensure!(
-            queue.file(&session.inbox, INBOX)?,
-            "`{}` is gone",
-            session.inbox.display()
-        );
+        let controls = session.control_dir();
+        create_private_dir(&controls)?;
+        for (dir, token) in [(&session.inbox, INBOX), (&controls, CONTROLS)] {
+            ensure!(queue.file(dir, token)?, "`{}` is gone", dir.display());
+        }
         Ok(Self {
             session,
             queue,
@@ -171,13 +180,21 @@ impl<'a> Host<'a> {
                 Read::Typed(typed) => {
                     for typed in typed {
                         match typed {
-                            Typed::Prompt(text) => self.typed.push_back(text),
+                            Typed::Prompt(text) => {
+                                self.typed.push_back(text);
+                                self.take_prompt()?;
+                                if !self.typed.is_empty() {
+                                    self.terminal
+                                        .print(Style::Dim, "This is sent when the agent is free.");
+                                }
+                            }
+                            Typed::Choice(at) => self.choose(at)?,
+                            Typed::Cancel => {
+                                if !self.cancel_in_pane()? {
+                                    return Ok(Some(Stop::Quit));
+                                }
+                            }
                             Typed::Quit => return Ok(Some(Stop::Quit)),
-                        }
-                        self.take_prompt()?;
-                        if !self.typed.is_empty() {
-                            self.terminal
-                                .print(Style::Dim, "This is sent when the agent is free.");
                         }
                     }
                 }
@@ -189,8 +206,12 @@ impl<'a> Host<'a> {
             ERRORS => {
                 self.agent.read_errors();
             }
-            WRITABLE => self.agent.flush(&self.queue)?,
+            WRITABLE => {
+                self.agent.flush(&self.queue)?;
+                self.go_on()?;
+            }
             INBOX => self.take_prompt()?,
+            CONTROLS => self.take_controls()?,
             EXIT => return self.drain().map(Some),
             token => {
                 let signal = i32::try_from(token - SIGNAL)?;

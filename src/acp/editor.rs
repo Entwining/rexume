@@ -5,11 +5,19 @@ pub struct Editor {
     line: String,
     pending: Vec<u8>,
     pasting: bool,
+    /// How many options a request offers. Tab asks for one, and the next key, whatever it is, is
+    /// not the line's.
+    offered: usize,
+    choosing: bool,
 }
+
+pub const KEYS: &str = "123456789abcdefghijklmnopqrstuvwxyz";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Typed {
     Prompt(String),
+    Choice(usize),
+    Cancel,
     Quit,
 }
 
@@ -20,6 +28,16 @@ const ESCAPE: u8 = 0x1b;
 impl Editor {
     pub fn line(&self) -> &str {
         &self.line
+    }
+
+    pub fn choosing(&self) -> bool {
+        self.choosing
+    }
+
+    /// The options that can be chosen from now on. A key pressed for others chooses none of these.
+    pub fn offer(&mut self, options: usize) {
+        self.offered = options;
+        self.choosing = false;
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Typed> {
@@ -33,8 +51,20 @@ impl Editor {
         while let Some((key, length)) = next(&self.pending[at..], self.pasting) {
             at += length;
             match key {
-                Key::PasteStart => self.pasting = true,
+                Key::PasteStart => {
+                    self.pasting = true;
+                    self.choosing = false;
+                }
                 Key::PasteEnd => self.pasting = false,
+                key if self.choosing => {
+                    self.choosing = false;
+                    if let Key::Char(c) = key
+                        && let Some(at) = KEYS.chars().take(self.offered).position(|k| k == c)
+                    {
+                        self.offered = 0;
+                        typed.push(Typed::Choice(at));
+                    }
+                }
                 Key::Char('\n') if !self.pasting => {
                     let line = std::mem::take(&mut self.line);
                     if !line.trim().is_empty() {
@@ -49,6 +79,10 @@ impl Editor {
             }
         }
         self.pending.drain(..at);
+        // The Escape key, or the first byte of another key that chooses nothing.
+        if self.pending == [ESCAPE] {
+            self.choosing = false;
+        }
         typed
     }
 
@@ -58,8 +92,10 @@ impl Editor {
             '\x7f' | '\x08' => {
                 self.line.pop();
             }
+            '\t' => self.choosing = self.offered > 0,
             // Ctrl-C and Ctrl-D.
-            '\x03' | '\x04' if self.line.is_empty() => return Some(Typed::Quit),
+            '\x03' if self.line.is_empty() => return Some(Typed::Cancel),
+            '\x04' if self.line.is_empty() => return Some(Typed::Quit),
             // Ctrl-C and Ctrl-U.
             '\x03' | '\x15' => self.line.clear(),
             // Ctrl-W.
@@ -142,7 +178,7 @@ mod tests {
             ("one\x17\x15two", vec![], "two"),
             ("one\x03", vec![], ""),
             ("one\x04", vec![], "one"),
-            ("\x03", vec![Typed::Quit], ""),
+            ("\x03", vec![Typed::Cancel], ""),
             ("\x04", vec![Typed::Quit], ""),
             ("a\x1b[D\x1b[1;5C\x1bOP\x1b", vec![], "a"),
             (
@@ -155,6 +191,49 @@ mod tests {
             assert_eq!(editor.feed(keys.as_bytes()), typed, "{keys:?}");
             assert_eq!(editor.line(), line, "{keys:?}");
         }
+    }
+
+    #[test]
+    fn only_a_key_after_tab_chooses_an_option_and_the_line_stays() {
+        for (keys, typed, line) in [
+            ("1\n", vec![prompt("ab1")], ""),
+            ("\t2", vec![Typed::Choice(1)], "ab"),
+            ("\t\n1", vec![], "ab1"),
+            ("\t31", vec![], "ab1"),
+            ("\t\x1b[A1", vec![], "ab1"),
+            ("\t\x031", vec![], "ab1"),
+            ("\x1b[200~\t1\x1b[201~", vec![], "ab\t1"),
+            // The second is not an answer to the request that may follow.
+            ("\t1\t1", vec![Typed::Choice(0)], "ab1"),
+        ] {
+            let mut editor = Editor::default();
+            editor.feed(b"ab");
+            editor.offer(2);
+            assert_eq!(editor.feed(keys.as_bytes()), typed, "{keys:?}");
+            assert_eq!(editor.line(), line, "{keys:?}");
+        }
+        for reads in [
+            &["\t", "\x1b", "1"][..],
+            &["\t\x1b", "1"],
+            &["\t", "\x1b1", "1"],
+            &["\t", "\x1b", "[A", "1"],
+            &["\t", "\x1b[200~\x1b[201~1"],
+            &["\t", "\x1b[20", "0~", "\x1b[201~", "1"],
+        ] {
+            let mut editor = Editor::default();
+            editor.offer(2);
+            for read in reads {
+                assert_eq!(editor.feed(read.as_bytes()), [], "{reads:?}");
+            }
+            assert_eq!(editor.line(), "1", "{reads:?}");
+        }
+        let mut editor = Editor::default();
+        assert_eq!(editor.feed(b"\t1"), []);
+        editor.offer(2);
+        editor.feed(b"\t");
+        editor.offer(2);
+        assert_eq!(editor.feed(b"1"), []);
+        assert_eq!(editor.line(), "11");
     }
 
     #[test]
