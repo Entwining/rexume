@@ -103,6 +103,14 @@ impl Runtime {
         self.record(Path::new(""), "", None).is_some()
     }
 
+    /// Runs once the session start with this hook input was reported.
+    pub fn started(self, state_dir: &Path, input: &Value) -> Result<()> {
+        match self {
+            Self::Claude => claude::started(state_dir, input),
+            _ => Ok(()),
+        }
+    }
+
     pub fn inbox(self, state_dir: &Path, native_id: &str) -> Option<PathBuf> {
         match self {
             Self::Pi => Some(pi::inbox(state_dir, native_id)),

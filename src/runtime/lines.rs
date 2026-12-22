@@ -228,8 +228,11 @@ impl Tracker {
             {
                 self.receipt = Some(span.start);
             }
+            let between_turns = self.asked.stopped_turn() && !is_open(&self.parser);
             self.parser.feed(&record, span, &mut sealed);
-            self.asked.feed(&record, !sealed.is_empty());
+            // A request written after its turn's end belongs to no later turn.
+            let started = between_turns && is_open(&self.parser);
+            self.asked.feed(&record, started || !sealed.is_empty());
             for turn in sealed.drain(..) {
                 let took = self.request.as_ref().is_some_and(|t| turn.took.contains(t));
                 if let Some(token) = &self.request
@@ -291,7 +294,7 @@ impl Tracker {
     /// Whether the latest turn stopped at a request, answerable still or left by a process that is
     /// gone.
     pub fn stopped_at_request(&self) -> bool {
-        self.asked.pending.is_some() || self.asked.left_unanswered
+        self.asked.stopped_turn()
     }
 
     /// How requests ended, for the caller to save before it moves the task's position or ends the
@@ -326,6 +329,10 @@ impl Tracker {
         }
         position
     }
+}
+
+fn is_open(parser: &Parser) -> bool {
+    matches!(parser.turn(), Turn::Open { .. })
 }
 
 fn after_receipt(request: bool, receipt: Option<u64>, span: Span) -> bool {

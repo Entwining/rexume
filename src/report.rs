@@ -48,7 +48,7 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
     // subagent session too, and its extension reports only the session omp was started for. The
     // OpenCode plugin runs only in the TUI, and reports the session it shows.
     let role = match runtime {
-        Runtime::Claude if input.get("agent_id").is_some_and(|v| !v.is_null()) => Role::Inner,
+        Runtime::Claude if claude::in_process(input) => Role::Inner,
         Runtime::Codex if text("transcript_path").is_none() => Role::Unmarked,
         Runtime::Pi | Runtime::Omp if text("mode").as_deref() != Some("tui") => Role::Unmarked,
         _ => Role::Own,
@@ -160,7 +160,8 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
         program,
         start_position,
         transport,
-    )
+    )?;
+    runtime.started(state_dir, &input)
 }
 
 /// Records `program`'s conversation as the pane's, when `program` is the pane's foreground program.

@@ -49,7 +49,7 @@ This installs `~/.local/bin/rexume`. Put that directory on `PATH`, because the h
 
 ## Install the hooks and the daemon
 
-Installing the program does not install its hooks or background job. The Claude Code plugin [submits Rexume-tagged messages as your prompts](usage.md#claude-code-messages), including tags another session can forge. To install:
+Installing the program does not install its hooks or background job. The Claude Code plugin [submits Rexume-tagged messages as your prompts](usage.md#claude-code-messages), including tags another session can forge, and [lets a worker's orchestrator answer its permission requests](usage.md#claude-code-permission-requests). To install:
 
 ```sh
 rexume install

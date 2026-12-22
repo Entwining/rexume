@@ -5,7 +5,8 @@ use serde_json::json;
 
 use super::{WAIT, restart, restores};
 use crate::common::{
-    Daemon, REXUME, Server, claude, db, query, readable, shell_block, shell_pids, wait_until,
+    Daemon, REXUME, Server, claude, db, query, readable, shell_block, shell_pids, slow_startup,
+    wait_until,
 };
 
 /// Reports its own command line to Rex with OSC 7577, as Rex's Claude Code hook does for Claude
@@ -249,7 +250,7 @@ fn a_turn_cut_off_in_a_conversation_rex_resumed_continues_once_through_its_socke
         )
         .unwrap();
 
-    super::slow_startup(&dir);
+    slow_startup(&dir);
     restart(&mut server, &state, &dir, 1, true);
     let ended = wait_until("the continuation to be sent", WAIT, || {
         query::<String>(

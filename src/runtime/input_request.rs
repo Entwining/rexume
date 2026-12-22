@@ -83,9 +83,12 @@ pub struct InputRequests {
 }
 
 impl InputRequests {
-    /// `turn_ended`: the runtime's parser found that `record` ends a turn.
+    pub fn stopped_turn(&self) -> bool {
+        self.pending.is_some() || self.left_unanswered
+    }
+
+    /// `turn_ended`: the runtime's parser found that `record` ends a turn or starts another.
     pub fn feed(&mut self, record: &Value, turn_ended: bool) {
-        // Also when the next turn starts, since each parser of these records then ends the last one.
         if turn_ended {
             self.pending = None;
             self.left_unanswered = false;
@@ -219,6 +222,61 @@ mod tests {
                 resolved("c", Outcome::Cancelled, None, None),
             ]
         );
+    }
+
+    #[test]
+    fn a_request_written_after_its_turn_ended_does_not_hold_the_next_turn() -> anyhow::Result<()> {
+        let stop = json!({ "event": "stop", "prompt_id": "p1", "id": "m", "answer": "Done." });
+        for (runtime, key, turns, same_turn, answer) in [
+            (
+                Runtime::Claude,
+                "event",
+                ["p1", "p2"].map(|id| json!({ "event": "prompt", "prompt_id": id })),
+                json!({ "event": "prompt", "prompt_id": "p2" }),
+                vec![stop],
+            ),
+            (
+                Runtime::Omp,
+                "event",
+                [json!({ "event": "start" }), json!({ "event": "start" })],
+                json!({ "event": "start" }),
+                answer_lines(Runtime::Omp, "m", "Done."),
+            ),
+            (
+                Runtime::OpenCode,
+                "type",
+                ["u1", "u2"].map(|id| json!({ "type": "user", "id": id })),
+                json!({ "type": "user", "id": "u3" }),
+                answer_lines(Runtime::OpenCode, "m", "Done."),
+            ),
+            (
+                Runtime::Acp,
+                "type",
+                [7, 8].map(|turn| json!({ "type": "prompt", "turn": turn })),
+                json!({ "type": "prompt", "turn": 9, "tokens": ["[rexume i/b]"] }),
+                answer_lines(Runtime::Acp, "", "Done."),
+            ),
+        ] {
+            let [first, second] = turns.map(|turn| turn.to_string());
+            let answer = answer.iter().map(Value::to_string).collect::<Vec<_>>();
+            let asked = |id: &str| {
+                json!({ key: "permission", "id": id, "title": "Run a command" }).to_string()
+            };
+            let (late, live) = (asked("late"), asked("live"));
+            let mut lines = vec![first.as_str()];
+            lines.extend(answer.iter().map(String::as_str));
+            lines.extend([late.as_str(), &second]);
+            let mut file = transcript(&lines);
+            let mut tracker = Tracker::new(runtime, file.path(), 0, Taken::default(), None);
+            tracker.update()?;
+            assert!(!tracker.stopped_at_request(), "{runtime}");
+            // Input the running turn takes in, or a continuation, starts no other turn.
+            writeln!(file, "{live}\n{same_turn}")?;
+            tracker.update()?;
+            let pending = tracker.pending_request().map(|r| r.id.as_str());
+            assert_eq!(pending, Some("live"), "{runtime}");
+        }
+        Ok(())
     }
 
     #[test]

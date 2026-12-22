@@ -60,7 +60,7 @@ fn an_answer_goes_only_to_the_request_and_the_options_its_owner_was_shown() -> R
         show_request(&store, answerable)?;
         let requested = expected == Ok(State::Pending);
         let sends = Cell::new(0);
-        let state = answer_request(&store, "t", given, NOW, |_, _, _, _| {
+        let state = answer_request(&store, "t", given, NOW, |_, _, _, _, _| {
             sends.set(sends.get() + 1);
             Ok(())
         });
@@ -85,12 +85,13 @@ fn an_owner_whose_answer_lost_reads_who_answered_and_with_what() -> Result<()> {
     let store = world(dir.path(), transcript.path(), &json!(["answer"]))?;
     show_request(&store, None)?;
     let sends = Cell::new(0);
-    let pane_wins = |runtime: Runtime, target: &Target, dir: &Path, control: &Control| {
-        sends.set(sends.get() + 1);
-        let operation = Operation::new(runtime, dir, target.native_id, control).unwrap();
-        let claimed = operation.claim(Winner::Pane { option: "x" })?.unwrap();
-        claimed.done(Outcome::Selected, None)
-    };
+    let pane_wins =
+        |runtime: Runtime, target: &Target, dir: &Path, control: &Control, _: Instant| {
+            sends.set(sends.get() + 1);
+            let operation = Operation::new(runtime, dir, target.native_id, control).unwrap();
+            let claimed = operation.claim(Winner::Pane { option: "x" })?.unwrap();
+            claimed.done(Outcome::Selected, None)
+        };
     let answered = |option| answer_request(&store, "t", ("r1", option), LONG, pane_wins);
     let lost = json!({
         "state": "closed", "reason": "answered_by", "by": "pane", "answered_option": "x",
@@ -125,7 +126,7 @@ fn concurrent_answers_leave_one_intent_and_the_other_option_fails() -> Result<()
                     scope.spawn(move || {
                         let store = Store::open(dir).unwrap();
                         ready.wait();
-                        answer_request(&store, "t", ("r1", option), NOW, |_, _, _, _| Ok(()))
+                        answer_request(&store, "t", ("r1", option), NOW, |_, _, _, _, _| Ok(()))
                     })
                 })
                 .map(|thread| thread.join().unwrap().is_err())

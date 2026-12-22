@@ -7,12 +7,13 @@
 //! operation that has a claim is never sent again, and one whose claimant is gone stays unknown.
 
 mod claim;
-pub use claim::{Claimed, Winner, unclaimed};
+pub use claim::{Claimed, Winner, close_left, unclaimed};
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::InputRequest;
 use super::input_request::Source;
-use super::{Runtime, Target, inbox};
+use super::{Runtime, Target, claude, inbox};
 use crate::proc;
 use crate::store::{create_private_dir, now_ms};
 
@@ -55,14 +56,22 @@ impl Runtime {
         }
     }
 
-    /// Called once the control's intent is published and while nothing has claimed it. Every
-    /// integration watches its conversation's control directory and claims there itself, so nothing
-    /// is sent from here. An error means nothing was sent.
-    pub fn control(self, _: &Target, _: &Path, _: &Control) -> Result<()> {
-        match self {
-            Self::Claude | Self::Codex | Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => {
-                Ok(())
+    /// Called once the control's intent is published and while nothing has claimed it. An integration
+    /// that watches its conversation's control directory claims there itself, and nothing is sent from
+    /// here; for one that does not, this claims and sends the control, and waits until `until` for
+    /// what shows how it ended. An error means nothing was sent.
+    pub fn control(
+        self,
+        target: &Target,
+        state_dir: &Path,
+        control: &Control,
+        until: Instant,
+    ) -> Result<()> {
+        match (self, control) {
+            (Self::Claude, Control::Cancel { turn }) => {
+                claude::cancel(target, state_dir, turn, until)
             }
+            _ => Ok(()),
         }
     }
 }

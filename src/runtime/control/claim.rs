@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 
 use super::{Claim, Done, Intent, Operation, Outcome, Source};
+use crate::runtime::Runtime;
 use crate::store::now_ms;
 
 /// Who resolves the operation. A person's choice in the pane carries its option; the owner's is
@@ -107,4 +108,24 @@ impl Claimed {
         self.operation.publish("done", &done)?;
         Ok(())
     }
+}
+
+/// Closes what the conversation's last process was asked and never took up, when another resumes the
+/// conversation: the turn or the request it names is over.
+pub fn close_left(runtime: Runtime, state_dir: &Path, native_id: &str) -> Result<()> {
+    let dir = runtime.control_dir(state_dir, native_id);
+    if !dir.exists() {
+        return Ok(());
+    }
+    for operation in unclaimed(&dir)? {
+        let Some(claimed) = operation.claim(Winner::Owner)? else {
+            continue;
+        };
+        if operation.name.starts_with("cancel-") {
+            claimed.done(Outcome::Closed, Some("turn_cut_off"))?;
+        } else {
+            claimed.over()?;
+        }
+    }
+    Ok(())
 }

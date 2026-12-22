@@ -1,4 +1,6 @@
+mod cancel;
 pub mod launch;
+pub mod permission;
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -9,8 +11,10 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::lines::last_record;
-use super::{Conversation, Sealed, Sent, Span, Target, Turn, text_at};
+use super::{Conversation, Runtime, Sealed, Sent, Span, Target, Turn, control, text_at};
+use crate::rex::{require_str, str_at};
 use crate::store::new_id;
+pub use cancel::cancel;
 
 pub const PLUGIN: &str = include_str!("claude/plugin.ts");
 
@@ -87,25 +91,26 @@ pub fn settings(transcript: &Path, conversation: &mut Conversation) -> Result<()
 
 /// Claude Code starts a turn with a line on its session socket when idle, and answers nothing.
 pub fn send(target: &Target, text: &str) -> Result<Sent> {
-    let socket = target
-        .transport
-        .get("messaging_socket")
-        .and_then(Value::as_str)
-        .context("the conversation reported no messaging socket")?;
-    let mut stream =
-        UnixStream::connect(socket).with_context(|| format!("failed to connect to `{socket}`"))?;
-    let line = json!({ "type": "user", "message": { "role": "user", "content": text } })
-        .to_string()
-        + "\n";
-    match stream
-        .write_all(line.as_bytes())
-        .and_then(|()| stream.flush())
-    {
+    match write_line(&mut connect(target)?, text) {
         Ok(()) => Ok(Sent::Handed),
         Err(e) => Ok(Sent::Unknown(format!(
             "the write to the messaging socket failed midway: {e}"
         ))),
     }
+}
+
+fn connect(target: &Target) -> Result<UnixStream> {
+    let socket = target
+        .transport
+        .get("messaging_socket")
+        .and_then(Value::as_str)
+        .context("the conversation reported no messaging socket")?;
+    UnixStream::connect(socket).with_context(|| format!("failed to connect to `{socket}`"))
+}
+
+fn write_line(stream: &mut UnixStream, text: &str) -> std::io::Result<()> {
+    let line = json!({ "type": "user", "message": { "role": "user", "content": text } });
+    stream.write_all(format!("{line}\n").as_bytes())
 }
 
 /// Turns are read from this record the turn hooks write, since Claude Code's transcript shows no
@@ -118,8 +123,13 @@ pub fn records(state_dir: &Path) -> PathBuf {
     state_dir.join("claude")
 }
 
+/// Whether the hook input is a subagent's or in-process teammate's.
+pub fn in_process(input: &Value) -> bool {
+    input.get("agent_id").is_some_and(|v| !v.is_null())
+}
+
 pub fn turn_event(input: &Value) -> Option<Value> {
-    if input.get("agent_id").is_some_and(|v| !v.is_null()) {
+    if in_process(input) {
         return None;
     }
     let text = |key: &str| input.get(key).and_then(Value::as_str);
@@ -141,6 +151,7 @@ pub fn turn_event(input: &Value) -> Option<Value> {
             "prompt_id": prompt_id,
             "text": text("last_assistant_message").or_else(|| text("error")).unwrap_or(""),
         }),
+        "Interrupt" => json!({ "event": "interrupt", "prompt_id": prompt_id }),
         _ => return None,
     })
 }
@@ -171,12 +182,26 @@ pub fn append(state_dir: &Path, native_id: &str, event: &Value) -> Result<()> {
         .with_context(|| format!("failed to append to `{}`", path.display()))
 }
 
+/// A request the last process of the conversation left waiting ended with that process.
+pub fn started(state_dir: &Path, input: &Value) -> Result<()> {
+    if in_process(input) {
+        return Ok(());
+    }
+    let native_id = require_str(input, "/session_id")?;
+    append(state_dir, &native_id, &json!({ "event": "session" }))?;
+    if str_at(input, "/source") == Some("resume") {
+        control::close_left(Runtime::Claude, state_dir, &native_id)?;
+    }
+    Ok(())
+}
+
 /// Input Claude Code takes while a turn runs, typed or from another session, carries that turn's
 /// prompt ID. A Stop hook that makes Claude Code go on after it finished responding records another
-/// `stop` once it finishes again. An interrupted prompt and one another `UserPromptSubmit` hook
-/// rejected both record no end, so a prompt nothing ended when the next one starts is cancelled. A
-/// turn the server's end cut off records no end either; the continuation prompt a restore sends
-/// carries it on under the new prompt's ID.
+/// `stop` once it finishes again. The plugin records the end of a turn it aborted for a cancel. A
+/// prompt the user interrupted and one another `UserPromptSubmit` hook rejected both record no end,
+/// so a prompt nothing ended when the next one starts is cancelled. A turn the server's end cut off
+/// records no end either; the continuation prompt a restore sends carries it on under the new
+/// prompt's ID.
 #[derive(Default)]
 pub struct Parser {
     turn: Option<Turn>,
@@ -223,6 +248,7 @@ impl Parser {
             Some("failure") => Turn::Failed {
                 text: text_at(record, "/text"),
             },
+            Some("interrupt") if self.runs(&text_at(record, "/prompt_id")) => Turn::Cancelled,
             _ => return,
         };
         if self.open.is_none() {
@@ -234,6 +260,12 @@ impl Parser {
         }
         self.seal(ended.clone(), span.end, sealed);
         self.turn = Some(ended);
+    }
+
+    fn runs(&self, prompt_id: &str) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.prompt_id.as_deref() == Some(prompt_id))
     }
 
     fn seal(&mut self, turn: Turn, end: u64, sealed: &mut Vec<Sealed>) {

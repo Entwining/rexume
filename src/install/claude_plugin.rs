@@ -25,7 +25,7 @@ const FILES: [(&str, &str); 4] = [
         concat!(
             r#"{ "name": "rexume", "version": ""#,
             env!("CARGO_PKG_VERSION"),
-            r#"", "description": "Delivers Rexume's notices and requests as your own prompts" }
+            r#"", "description": "Delivers Rexume's notices and requests as your own prompts, and lets a worker's owner answer its permission requests and cancel its turn" }
 "#
         ),
     ),

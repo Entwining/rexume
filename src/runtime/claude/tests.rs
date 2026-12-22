@@ -4,10 +4,11 @@ use super::super::tests::transcript;
 use super::super::{Lines, Runtime, last_turn};
 use super::*;
 
-const PROMPT: &str = r#"{"event":"prompt","prompt_id":"p1","token":null}"#;
-const ANSWER: &str = r#"{"event":"stop","prompt_id":"p1","id":"s1","answer":"Done."}"#;
-const PROMPT_2: &str = r#"{"event":"prompt","prompt_id":"p2","token":null}"#;
-const ANSWER_2: &str = r#"{"event":"stop","prompt_id":"p2","id":"s2","answer":"Again."}"#;
+pub(super) const PROMPT: &str = r#"{"event":"prompt","prompt_id":"p1","token":null}"#;
+pub(super) const ANSWER: &str = r#"{"event":"stop","prompt_id":"p1","id":"s1","answer":"Done."}"#;
+pub(super) const PROMPT_2: &str = r#"{"event":"prompt","prompt_id":"p2","token":null}"#;
+pub(super) const ANSWER_2: &str =
+    r#"{"event":"stop","prompt_id":"p2","id":"s2","answer":"Again."}"#;
 
 fn turn(lines: &[&str]) -> Result<Option<Turn>> {
     last_turn(Runtime::Claude, transcript(lines).path(), 0)
@@ -139,6 +140,13 @@ fn turn_states_follow_the_records() -> Result<()> {
         })
     );
     assert_eq!(turn(&[PROMPT, ANSWER, PROMPT_2])?, open("p2"));
+    let interrupt = r#"{"event":"interrupt","prompt_id":"p1"}"#;
+    assert_eq!(turn(&[PROMPT, interrupt])?, Some(Turn::Cancelled));
+    assert_eq!(
+        turn(&[PROMPT, ANSWER, interrupt])?,
+        Some(completed("s1", "Done."))
+    );
+    assert_eq!(turn(&[PROMPT, PROMPT_2, interrupt])?, open("p2"));
     Ok(())
 }
 
@@ -185,6 +193,10 @@ fn a_hook_input_becomes_its_turn_event() {
         None
     );
     assert_eq!(event(json!({ "hook_event_name": "SessionStart" })), None);
+    assert_eq!(
+        event(json!({ "hook_event_name": "Interrupt", "prompt_id": "p" })),
+        Some(json!({ "event": "interrupt", "prompt_id": "p" }))
+    );
 }
 
 #[test]
@@ -254,4 +266,5 @@ fn a_declared_launch_command_starts_the_resume_in_place_of_claude() {
     );
 }
 
+mod controls;
 mod plugin;
