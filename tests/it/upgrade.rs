@@ -41,6 +41,7 @@ fn a_daemon_exits_when_an_upgrade_replaces_its_executable() {
             std::fs::read_to_string(&extension).unwrap(),
             concat!(
                 include_str!("../../src/runtime/pi/extension.ts"),
+                include_str!("../../src/runtime/inbox.ts"),
                 include_str!("../../src/runtime/control.ts")
             ),
             "a starting daemon brings the extension up to date"

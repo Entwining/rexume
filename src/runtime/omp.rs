@@ -7,7 +7,11 @@ use super::lines::last_record;
 use super::{Conversation, Sealed, Span, Turn, inbox, text_at};
 use crate::rex::{str_at, time_at};
 
-pub const EXTENSION: &str = concat!(include_str!("omp/extension.ts"), include_str!("control.ts"));
+pub const EXTENSION: &str = concat!(
+    include_str!("omp/extension.ts"),
+    include_str!("inbox.ts"),
+    include_str!("control.ts")
+);
 
 /// omp reopens a session from its file with the model and thinking level the session last used; a
 /// setting given on the command line would override those.

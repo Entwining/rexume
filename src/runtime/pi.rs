@@ -4,7 +4,11 @@ use serde_json::Value;
 
 use super::{Conversation, Sealed, Span, Turn, content_texts, inbox, text_at};
 
-pub const EXTENSION: &str = concat!(include_str!("pi/extension.ts"), include_str!("control.ts"));
+pub const EXTENSION: &str = concat!(
+    include_str!("pi/extension.ts"),
+    include_str!("inbox.ts"),
+    include_str!("control.ts")
+);
 
 const NOTICE: &str = "rexume";
 

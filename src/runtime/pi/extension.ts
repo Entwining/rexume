@@ -1,14 +1,13 @@
 // Written by `rexume install` and kept current by the rexume daemon; `rexume uninstall` removes it.
 import { execFile } from "node:child_process";
-import { appendFileSync, type FSWatcher, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch } from "node:fs";
+import { appendFileSync, type FSWatcher, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const state = join(homedir(), ".local/state/rexume");
 
-// rexume (`pi::inbox`) writes each message to a conversation's inbox as `<id>.json`, and reads
-// `<id>.accepted` as the receipt that Pi holds it.
+// Where rexume (`pi::inbox`) leaves each conversation's messages.
 const inboxRoot = join(state, "inbox");
 
 // Where the task's owner asks to cancel a turn (`Runtime::control_dir`).
@@ -182,45 +181,12 @@ export default function (pi: ExtensionAPI) {
     }
     if (ctx.mode !== "tui") return;
     const inbox = join(inboxRoot, id.replaceAll("/", "_"));
-    const drain = () => {
-      let names: string[];
-      try {
-        names = readdirSync(inbox);
-      } catch {
-        return;
-      }
-      for (const name of names.filter((n) => n.endsWith(".json"))) {
-        const pending = join(inbox, name);
-        const accepted = pending.replace(/\.json$/, ".accepted");
-        try {
-          const { text } = JSON.parse(readFileSync(pending, "utf8"));
-          // Claiming the file before sending keeps a message from reaching Pi twice; a message Pi
-          // refused goes back for the next change.
-          renameSync(pending, accepted);
-          queued.add(text);
-          try {
-            pi.sendMessage({ customType: "rexume", content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" });
-          } catch (error) {
-            queued.delete(text);
-            renameSync(accepted, pending);
-            throw error;
-          }
-        } catch (error) {
-          if (ctx.hasUI) ctx.ui.notify(`rexume could not deliver message ${name}: ${error}`, "warning");
-        }
-      }
-    };
-    try {
-      mkdirSync(inbox, { recursive: true, mode: 0o700 });
-      // An `error` event nothing handles would end the process.
-      watcher = watch(inbox, drain).on("error", (error) => {
-        if (ctx.hasUI) ctx.ui.notify(`rexume stopped watching its inbox for messages: ${error}`, "warning");
-      });
-    } catch (error) {
-      if (ctx.hasUI) ctx.ui.notify(`rexume cannot watch its inbox for messages: ${error}`, "warning");
-      return;
-    }
-    drain();
+    watcher = deliverInbox(
+      inbox,
+      queued,
+      (text) => pi.sendMessage({ customType: "rexume", content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" }),
+      (message) => ctx.hasUI && ctx.ui.notify(`rexume ${message}`, "warning"),
+    );
   });
 
   pi.on("session_shutdown", (event, ctx) => {
