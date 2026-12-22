@@ -186,6 +186,8 @@ Rexume does not learn that you interrupted a turn. Claude Code runs Rexume's hoo
 
 A worker whose turn you interrupt, or whose request your hook rejects, keeps its round open until it takes other input or the orchestrator runs `rexume task cancel`. The round then ends as `cancelled`. `rexume task abandon` stops waiting for it.
 
+When auto mode's safety check keeps giving no verdict, Claude Code stops the turn. The round then ends as `failed`, or as `cancelled` when the next prompt was recorded first.
+
 A `Stop` hook of yours that makes Claude Code go on after it finished responding leaves the conversation `working` with an answer in its record. A restore after the server stops then continues the conversation. This also happens if the server stops between a finished answer and Claude Code's `done` status.
 
 ### Claude Code providers and launchers

@@ -81,6 +81,13 @@ fn the_plugin_stops_only_the_named_turn_and_follows_each_dialog_from_either_side
             ["shown"],
         ]
     );
+    let note = "Claude Code stopped: auto mode's safety check gave no verdict";
+    let input = json!({ "hook_event_name": "GiveUp", "session_id": "s",
+        "prompt_id": "unchecked", "last_assistant_message": note });
+    assert_eq!(
+        seen["unchecked"],
+        json!([["rexume", "report", "claude", input]])
+    );
     assert_eq!(told(&seen["other"]["sent"]), [vec!["other"], vec!["shown"]]);
     assert_eq!(
         told(&seen["ended"]),

@@ -48,14 +48,14 @@ const start = async (turnId, promptId, text = "") => {
   starting = undefined;
 };
 const idle = () => (state = { status: "idle" });
-const complete = async () => {
+const complete = async (reason = "answer") => {
   running = undefined;
-  await fire("turn.complete", {});
+  await fire("turn.complete", { reason });
 };
-const decide = (id, decision, source) =>
+const decide = (id, decision, source, more = {}) =>
   fire("telemetry.log", {
     event: "tool_decision",
-    attributes: { tool_use_id: id, decision, source },
+    attributes: { tool_use_id: id, decision, source, ...more },
   });
 const draw = (tool, input, id) =>
   fire("ui.render", { component: "Ask", props: { tool, input, tool_use_id: id } });
@@ -205,6 +205,27 @@ await ask("u2");
 await ask("u3");
 out.flagged = sent();
 await complete();
+
+// Auto mode's check gives no verdict, and only one of the turns ends with that.
+reset();
+const uncheck = (more = {}) =>
+  decide("u1", "reject", "config", { classifier_verdict: "unavailable", ...more });
+const ends = async (id, reason, then = () => {}) => {
+  await start(id, id);
+  await uncheck();
+  await then();
+  await complete(reason);
+};
+await ends("answered", "answer", async () => {
+  await fire("classic.Stop", {});
+  await uncheck({ agent_id: "a" });
+});
+await ends("refused", "answer", () => decide("u2", "reject", "user_reject"));
+await ends("interrupted", "aborted");
+await ends("unchecked", "answer", () => decide("u2", "accept", "config", { agent_id: "a" }));
+await start("next", "next");
+await complete();
+out.unchecked = reported;
 
 // Another hook decides before the dialog is drawn, and not for the same call the next time.
 reset();

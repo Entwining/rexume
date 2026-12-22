@@ -51,6 +51,8 @@ let calls: Call[] = [];
 // user about a refused call after several in a row, and neither `Ask` nor `PermissionRequest` says
 // why.
 const refusals = new Map<string, string>();
+// Auto mode's check gave the main loop's last call no verdict, and no `Stop` hook has run since.
+let isUnchecked = false;
 let hearsDecisions = false;
 let hasDialogs = false;
 let inRex = false;
@@ -65,8 +67,12 @@ async function abort($: EngineInterface, turnId: string) {
   );
 }
 
-async function reportEnd($: EngineInterface, prompt: string | undefined) {
-  const ended = { hook_event_name: "Interrupt", session_id: session, prompt_id: prompt };
+async function reportEnd(
+  $: EngineInterface,
+  prompt: string | undefined,
+  end: object = { hook_event_name: "Interrupt" },
+) {
+  const ended = { ...end, session_id: session, prompt_id: prompt };
   await $.process.run(["rexume", "report", "claude"], { stdin: JSON.stringify(ended) });
 }
 
@@ -131,7 +137,17 @@ export const register: Register = (on) => {
       for (const { request } of calls) request?.end("over");
       calls = [];
       refusals.clear();
+      // After several such refusals Claude Code stops the turn and runs neither `Stop`, which
+      // otherwise ends before this, nor `StopFailure`. A turn the user stops in a dialog is an
+      // `answer` too.
+      const isGivenUp = isUnchecked && e.reason === "answer";
+      isUnchecked = false;
       if (ended?.isStopped) await reportEnd($, await ended.prompt);
+      else if (isGivenUp)
+        await reportEnd($, await ended?.prompt, {
+          hook_event_name: "GiveUp",
+          last_assistant_message: "Claude Code stopped: auto mode's safety check gave no verdict",
+        });
     }
     return next(e);
   });
@@ -162,9 +178,15 @@ export const register: Register = (on) => {
   on("telemetry.log", { to: "collector" }, ($, e, next) => {
     hearsDecisions = true;
     if (e.event === "tool_decision") {
-      const { tool_use_id: id, decision, source } = e.attributes;
+      const { tool_use_id: id, agent_id: agent, decision, source } = e.attributes;
+      if (agent === undefined) isUnchecked = e.attributes.classifier_verdict === "unavailable";
       calls.find((call) => call.id === id)?.request?.end(`${decision} ${source}`);
     }
+    return next(e);
+  });
+
+  on("classic.Stop", ($, e, next) => {
+    isUnchecked = false;
     return next(e);
   });
 

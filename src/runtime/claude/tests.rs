@@ -133,12 +133,13 @@ fn turn_states_follow_the_records() -> Result<()> {
     assert_eq!(turn(&[])?, Some(Turn::None));
     assert_eq!(turn(&[PROMPT])?, open("p1"));
     assert_eq!(turn(&[PROMPT, ANSWER])?, Some(completed("s1", "Done.")));
-    assert_eq!(
-        turn(&[PROMPT, failure])?,
-        Some(Turn::Failed {
-            text: "API Error".into()
-        })
-    );
+    let failed = |text: &str| Some(Turn::Failed { text: text.into() });
+    assert_eq!(turn(&[PROMPT, failure])?, failed("API Error"));
+    // Claude Code can end a turn under an ID it gave no prompt hook.
+    assert_eq!(turn(&[PROMPT_2, failure])?, failed("API Error"));
+    let give_up = r#"{"event":"give_up","prompt_id":"p1","text":"No verdict"}"#;
+    assert_eq!(turn(&[PROMPT, give_up])?, failed("No verdict"));
+    assert_eq!(turn(&[PROMPT, PROMPT_2, give_up])?, open("p2"));
     assert_eq!(turn(&[PROMPT, ANSWER, PROMPT_2])?, open("p2"));
     let interrupt = r#"{"event":"interrupt","prompt_id":"p1"}"#;
     assert_eq!(turn(&[PROMPT, interrupt])?, Some(Turn::Cancelled));
@@ -196,6 +197,11 @@ fn a_hook_input_becomes_its_turn_event() {
     assert_eq!(
         event(json!({ "hook_event_name": "Interrupt", "prompt_id": "p" })),
         Some(json!({ "event": "interrupt", "prompt_id": "p" }))
+    );
+    assert_eq!(
+        event(json!({ "hook_event_name": "GiveUp", "prompt_id": "p",
+            "last_assistant_message": "No verdict" })),
+        Some(json!({ "event": "give_up", "prompt_id": "p", "text": "No verdict" }))
     );
 }
 
