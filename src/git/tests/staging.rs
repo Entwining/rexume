@@ -1,3 +1,4 @@
+use std::os::unix::fs::MetadataExt as _;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
@@ -5,7 +6,7 @@ use anyhow::Result;
 use super::{
     TEST_BUDGET, fake_lfs, git, holds, left, lfs_repository, objects, random, repository, write,
 };
-use crate::git::{Capture, worktree};
+use crate::git::{Capture, object_directory, worktree};
 
 #[test]
 fn a_file_changed_as_the_index_was_written_is_found() -> Result<()> {
@@ -60,6 +61,72 @@ fn a_capture_keeps_its_objects_only_whole_and_once() -> Result<()> {
         note.contains("does not have a commit checked out"),
         "{note}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_capture_keeps_no_loose_object_and_a_later_one_reuses_the_packed() -> Result<()> {
+    let (root, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let repo = repository(root.path())?;
+    // Some versions of Git, such as 2.47, write a file this large to a pack when they add it.
+    git(&repo, &["config", "core.bigFileThreshold", "1k"])?;
+    write(&repo.join("large.txt"), &"large\n".repeat(1000))?;
+    write(&repo.join("new.txt"), "untracked\n")?;
+    let top = worktree(&repo)?;
+    let mut before = Capture::list(&top, state.path(), TEST_BUDGET)?;
+    let (first, bytes) = before.stage()?;
+    before.keep()?;
+    assert_eq!(bytes, kept(state.path())?);
+    write(&repo.join("new.txt"), "changed\n")?;
+    write(&repo.join("dir/c.txt"), "another\n")?;
+    let mut after = Capture::list(&top, state.path(), TEST_BUDGET)?;
+    let (second, more) = after.stage()?;
+    after.keep()?;
+    assert_eq!(bytes + more, kept(state.path())?);
+    let diff = std::process::Command::new("git")
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            object_directory(state.path()),
+        )
+        .arg("-C")
+        .arg(&repo)
+        .args(["diff-tree", "-r", "-p", &first, &second])
+        .output()?;
+    let diff = String::from_utf8(diff.stdout)?;
+    assert!(diff.contains("-untracked\n+changed\n"), "{diff}");
+    assert!(diff.contains("+another\n"), "{diff}");
+    assert!(!diff.contains("large"), "{diff}");
+    Ok(())
+}
+
+/// What the files take on disk, all of which are packs and their indexes.
+fn kept(state: &std::path::Path) -> Result<u64> {
+    let mut bytes = 0;
+    for path in objects(state)?.iter().filter(|path| path.is_file()) {
+        let dir = path.parent().and_then(|dir| dir.file_name());
+        assert_eq!(dir, Some("pack".as_ref()), "{}", path.display());
+        bytes += std::fs::metadata(path)?.blocks() * 512;
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn objects_that_cannot_be_packed_are_kept_loose() -> Result<()> {
+    let (root, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    // Without a commit, so that Rexume copies nothing from it, which packs too.
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q"])?;
+    for name in ["a", "b", "c"] {
+        write(&repo.join(name), name)?;
+    }
+    git(&repo, &["config", "pack.window", "none"])?;
+    let mut capture = Capture::list(&worktree(&repo)?, state.path(), TEST_BUDGET)?;
+    capture.stage()?;
+    capture.keep()?;
+    let mut kept = objects(state.path())?;
+    kept.retain(|path| path.is_file());
+    assert_eq!(kept.len(), 4, "{kept:?}");
     Ok(())
 }
 

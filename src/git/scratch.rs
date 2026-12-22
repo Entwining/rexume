@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File, TryLockError};
+use std::fs::{DirBuilder, File, Metadata, TryLockError};
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -81,7 +81,7 @@ impl Scratch {
     }
 
     pub fn seeded(&self) -> Result<u64> {
-        size(&self.seed())
+        size(&self.seed(), Metadata::len)
     }
 
     /// Objects Git writes before space is reserved go to the seed, outside the state directory.
@@ -111,7 +111,11 @@ impl Scratch {
     }
 
     pub fn staged(&self) -> Result<u64> {
-        size(&self.dir)
+        size(&self.dir, Metadata::len)
+    }
+
+    pub fn taken(&self) -> Result<u64> {
+        size(&self.dir, taken)
     }
 
     /// Called once the objects' space is recorded as kept, so a failed move leaves them for
@@ -222,7 +226,7 @@ impl Left {
     }
 
     pub fn size(&self) -> Result<u64> {
-        size(&self.task_dir.join(&self.id))
+        size(&self.task_dir.join(&self.id), taken)
     }
 
     pub fn forget(self) -> Result<()> {
@@ -252,7 +256,7 @@ impl Left {
     }
 }
 
-fn move_objects(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn move_objects(from: &Path, to: &Path) -> Result<()> {
     for file in files(from)? {
         let kept = to.join(file.strip_prefix(from)?);
         kept.parent()
@@ -265,15 +269,21 @@ fn move_objects(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn size(dir: &Path) -> Result<u64> {
+fn size(dir: &Path, of: fn(&Metadata) -> u64) -> Result<u64> {
     let mut total = 0;
     for file in files(dir)? {
-        total += std::fs::symlink_metadata(file)?.len();
+        total += of(&std::fs::symlink_metadata(file)?);
     }
     Ok(total)
 }
 
-fn files(dir: &Path) -> Result<Vec<PathBuf>> {
+/// The blocks a file takes on disk, or its length where the file system compresses it or, as ZFS,
+/// counts the blocks of a new file only later.
+fn taken(file: &Metadata) -> u64 {
+    file.len().max(file.blocks() * 512)
+}
+
+pub(super) fn files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -294,7 +304,7 @@ fn files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-fn delete(dir: &Path) -> Result<()> {
+pub(super) fn delete(dir: &Path) -> Result<()> {
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
             Err(e).with_context(|| format!("failed to delete `{}`", dir.display()))

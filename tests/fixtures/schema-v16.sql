@@ -562,10 +562,10 @@ CREATE TABLE IF NOT EXISTS snapshot (
 -- every process of the capture holds a `flock`, and its objects directory `snapshots/TASK_ID/ID`,
 -- created after the row and deleted before the lock file. A 'reserved' row's capture has not
 -- finished, and `bytes` is the size of the files it listed, or, once the capture ended without
--- deleting all it wrote, the size of what it left, or the whole limit when that could not be
+-- deleting all it wrote, the space what it left takes, or the whole limit when that could not be
 -- measured: whoever can take the lock deletes the directory and then the row, and a row whose lock
 -- file is gone is one a capture or reclaimer killed in between left. A 'kept' row's objects are the
--- task's, and `bytes` is their size as Git stored them: they are in `snapshots/TASK_ID/objects`, or
+-- task's, and `bytes` is the disk space they take: they are in `snapshots/TASK_ID/objects`, or
 -- still in the capture's directory while its lock file exists, and whoever can take the lock moves
 -- them there. There is no foreign key to `task`: `task add` takes its snapshot before the task row
 -- exists, and a task's directory outlives the task until the sweep deletes it and then its rows.

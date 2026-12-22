@@ -1,5 +1,5 @@
 use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
 use std::time::SystemTime;
 
 use super::*;
@@ -103,7 +103,7 @@ fn size(dir: &Path) -> Result<u64> {
         total += if path.is_dir() {
             size(&path)?
         } else {
-            std::fs::metadata(&path)?.len()
+            std::fs::metadata(&path)?.blocks() * 512
         };
     }
     Ok(total)
