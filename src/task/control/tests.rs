@@ -29,7 +29,7 @@ fn cancel_operation(dir: &Path, turn: &str) -> Operation {
     Operation::new(Runtime::Claude, dir, "worker", &cancel).unwrap()
 }
 
-fn nothing_sent(_: Runtime, _: &Target, _: &Path, _: &Control) -> Result<()> {
+fn nothing_sent(_: Runtime, _: &Target, _: &Path, _: &Control, _: Instant) -> Result<()> {
     bail!("a control was sent")
 }
 
@@ -39,13 +39,14 @@ fn a_cancel_is_sent_once_and_its_outcome_stays_readable() -> Result<()> {
     let mut transcript = record(&[PROMPT])?;
     let store = world(dir.path(), transcript.path(), &json!(["cancel"]))?;
     let sends = Cell::new(0);
-    let stand_in = |runtime: Runtime, target: &Target, dir: &Path, control: &Control| {
-        let Control::Cancel { turn } = control else {
-            bail!("not a cancel");
+    let stand_in =
+        |runtime: Runtime, target: &Target, dir: &Path, control: &Control, _: Instant| {
+            let Control::Cancel { turn } = control else {
+                bail!("not a cancel");
+            };
+            sends.set(sends.get() + 1);
+            claim_cancel(runtime, dir, target.native_id, turn)
         };
-        sends.set(sends.get() + 1);
-        claim_cancel(runtime, dir, target.native_id, turn)
-    };
     let cancelled = |turn: Option<&str>| cancel_turn(&store, "t", turn, NOW, stand_in);
     let claimed = (Some("p1".to_owned()), State::Claimed);
     assert_eq!(cancelled(None)?, claimed);
@@ -70,7 +71,7 @@ fn a_cancel_nothing_took_up_is_sent_again() -> Result<()> {
     let failed = cancel_turn(&store, "t", None, NOW, nothing_sent);
     assert!(failed.is_err_and(|e| e.to_string().contains("a control was sent")));
     let sends = Cell::new(0);
-    let state = cancel_turn(&store, "t", None, NOW, |_, _, _, _| {
+    let state = cancel_turn(&store, "t", None, NOW, |_, _, _, _, _| {
         sends.set(sends.get() + 1);
         Ok(())
     })?;
@@ -145,7 +146,7 @@ fn concurrent_cancels_leave_one_intent() -> Result<()> {
         let cancel = || {
             let store = Store::open(dir.path())?;
             ready.wait();
-            cancel_turn(&store, "t", None, NOW, |_, _, _, _| Ok(()))
+            cancel_turn(&store, "t", None, NOW, |_, _, _, _, _| Ok(()))
         };
         for thread in [scope.spawn(cancel), scope.spawn(cancel)] {
             let (turn, state) = thread.join().unwrap()?;

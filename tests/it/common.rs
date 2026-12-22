@@ -297,3 +297,20 @@ pub fn readable(dir: &Path, program: &str) -> PathBuf {
 pub fn readable(_: &Path, program: &str) -> PathBuf {
     PathBuf::from(program)
 }
+
+// Keep the login shell itself in the foreground. An external sleep would make the pane busy.
+pub fn slow_startup(dir: &Path) {
+    if SHELL == "zsh" {
+        std::fs::write(
+            dir.join("home/.zlogin"),
+            "zmodload zsh/datetime\nlocal t=$EPOCHREALTIME\nwhile (( EPOCHREALTIME - t < 3 )); do :; done\n",
+        )
+        .unwrap();
+    } else {
+        std::fs::write(
+            dir.join("home/.bash_profile"),
+            ". ~/.profile\nend=$((SECONDS + 3))\nwhile (( SECONDS < end )); do :; done\n",
+        )
+        .unwrap();
+    }
+}

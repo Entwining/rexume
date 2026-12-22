@@ -5,10 +5,12 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use crate::common::{
-    Daemon, REXUME, SHELL, Server, claude, db, query, shell_block, shell_pids, wait_until,
+    Daemon, REXUME, SHELL, Server, claude, db, query, shell_block, shell_pids, slow_startup,
+    wait_until,
 };
 
 mod program_resume;
+mod request;
 mod status;
 
 pub const WAIT: Duration = Duration::from_secs(20);
@@ -79,23 +81,6 @@ pub fn screen(server: &Server, session: &str, block: &str) -> String {
         .as_str()
         .unwrap_or_default()
         .to_owned()
-}
-
-// Keep the login shell itself in the foreground. An external sleep would make the pane busy.
-fn slow_startup(dir: &Path) {
-    if SHELL == "zsh" {
-        std::fs::write(
-            dir.join("home/.zlogin"),
-            "zmodload zsh/datetime\nlocal t=$EPOCHREALTIME\nwhile (( EPOCHREALTIME - t < 3 )); do :; done\n",
-        )
-        .unwrap();
-    } else {
-        std::fs::write(
-            dir.join("home/.bash_profile"),
-            ". ~/.profile\nend=$((SECONDS + 3))\nwhile (( SECONDS < end )); do :; done\n",
-        )
-        .unwrap();
-    }
 }
 
 pub fn restart(server: &mut Server, state: &Path, bin: &Path, ended: i64, crash: bool) {

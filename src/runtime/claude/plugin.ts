@@ -1,27 +1,244 @@
 // Written by `rexume install` and kept current by the Rexume daemon; `rexume uninstall` removes it.
-import type { Register } from "claude-code";
+import type { EngineInterface, Register } from "claude-code";
 
 // Claude Code frames a line on the messaging socket for the model as a message from another
 // session, and a session that bypasses permission prompts holds it for the user's approval;
 // submitted again as the user's own prompt, it is read as written. Its leading token is what
 // Rexume's `UserPromptSubmit` hook records as the receipt.
 const TOKEN = /^\[rexume [^\s\]]+\]/;
+const CANCEL = /^\[rexume cancel ([\w-]+)\]$/;
+// The prompt a restore starts Claude Code with, which carries on the turn the server's end cut off.
+const CONTINUATION = /^\[rexume [^\s\]]+\/[^\s\]]+\]/;
+
+// Allowing one of these takes the user's choice as well.
+const CHOICES = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+type Request = {
+  /** Claude Code has the owner's answer, and alone can tell whether it is the one used. */
+  answered: boolean;
+  show: () => void;
+  end: (how: string) => void;
+};
+
+// Stands in where only the user is asked.
+const UNSHOWN: Request = { answered: false, show: () => {}, end: () => {} };
+
+/** A tool call of the turn that asks the user, first heard of from either side. */
+type Call = {
+  text: string;
+  /** Known once Claude Code draws the dialog. */
+  id?: string;
+  /** Known once the `PermissionRequest` hook runs, which is not told the ID. */
+  request?: Request;
+};
+
+type Turn = {
+  id: string;
+  prompt: Promise<string | undefined>;
+  runs: boolean;
+  /** Stopped as it started, which its `turn.complete` has yet to report. */
+  isStopped?: boolean;
+};
+
+let session: string | undefined;
+// The main conversation's last turn, with the prompt ID Rexume's record names it by. Unset while a
+// turn may run that this module did not see start, as after a reload.
+let turn: Turn | undefined;
+// The turn the owner cancelled before it started.
+let cancelled: string | undefined;
+let calls: Call[] = [];
+let hearsDecisions = false;
+let hasDialogs = false;
+let inRex = false;
+
+const describe = (tool: string, input: unknown) => `${tool} ${JSON.stringify(input)}`;
+
+// Claude Code refuses the ID of a turn that has ended; how it ended is then in the record.
+async function abort($: EngineInterface, turnId: string) {
+  return $.turn.abort({ turnId }).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function reportEnd($: EngineInterface, prompt: string | undefined) {
+  const ended = { hook_event_name: "Interrupt", session_id: session, prompt_id: prompt };
+  await $.process.run(["rexume", "report", "claude"], { stdin: JSON.stringify(ended) });
+}
+
+async function cancel($: EngineInterface, prompt: string) {
+  cancelled = prompt;
+  // Claude Code 2.1.316 has no `info`, and its turns no name to cancel them by.
+  const info = async () => (await $.session.info()).state?.status;
+  const status = await info().catch(() => undefined);
+  const last = turn;
+  const isLast = (await last?.prompt) === prompt;
+  // A turn that started meanwhile took the cancel.
+  if (last === undefined || cancelled !== prompt) return;
+  if (last.runs) {
+    cancelled = undefined;
+    if (!isLast) return;
+    for (const { request } of calls) if (request?.answered === false) request.end("cancel");
+    if (await abort($, last.id)) await reportEnd($, prompt);
+  } else if (isLast || status === "idle") {
+    // The record still shows it running: the user or the last process's end stopped it. A prompt
+    // whose hooks still run has yet to start its turn, and Claude Code is not idle.
+    cancelled = undefined;
+    await reportEnd($, prompt);
+  }
+}
 
 export const register: Register = (on) => {
+  // Without a dialog, as under `claude -p`, Claude Code would wait for its hooks and nothing else.
+  on("session.start", async ($, e, next) => {
+    hasDialogs = e.isInteractive;
+    inRex = (await $.env.get("REX_BLOCK")) !== undefined;
+    return next(e);
+  });
+
+  on("classic.SessionStart", ($, e, next) => {
+    if (e.agent_id === undefined) {
+      session = e.session_id;
+      if (e.source === "startup" || e.source === "resume")
+        turn ??= { id: "", prompt: Promise.resolve(undefined), runs: false };
+    }
+    return next({ ...e, controls: ["cancel", "answer"] } as typeof e);
+  });
+
+  on("turn.start", async ($, e, next) => {
+    if (e.agentId === undefined) {
+      const info = async () => (await $.session.info()).promptId;
+      const started: Turn = { id: e.turnId, prompt: info().catch(() => undefined), runs: true };
+      turn = started;
+      const prompt = await started.prompt;
+      const isCancelled =
+        cancelled !== undefined && (cancelled === prompt || CONTINUATION.test(e.text));
+      cancelled = undefined;
+      // The abort ends this hook's own calls as well, so the turn's end is reported by the next one.
+      if (isCancelled) started.isStopped = await abort($, e.turnId);
+    }
+    return next(e);
+  });
+
+  on("turn.complete", async ($, e, next) => {
+    if (e.agentId === undefined) {
+      const ended = turn;
+      if (ended !== undefined) ended.runs = false;
+      for (const { request } of calls) request?.end("over");
+      calls = [];
+      if (ended?.isStopped) await reportEnd($, await ended.prompt);
+    }
+    return next(e);
+  });
+
   on("session.receive", async ($, e, next) => {
     // A raw line on the socket arrives as `peer` without the fields another plugin or an agent
     // team adds (observed on Claude Code 2.1.316); a delivery for one of the session's own agents
     // names it.
-    const isRexume =
+    const isLine =
       e.agentId === undefined &&
       e.origin.kind === "peer" &&
       !("teammate" in e.origin) &&
-      e.origin.plugin === undefined &&
-      TOKEN.test(e.text);
-    if (!isRexume) return next(e);
+      e.origin.plugin === undefined;
+    const prompt = isLine ? CANCEL.exec(e.text)?.[1] : undefined;
+    if (prompt !== undefined) {
+      await cancel($, prompt);
+      return { consumed: "a cancel Rexume sent" };
+    }
+    if (!isLine || !TOKEN.test(e.text)) return next(e);
     // `drop` means the prompt did not enter, as after the user stopped a turn and typed nothing
     // since; a submit that throws fails this hook, which Claude Code skips.
     const { drop } = await $.prompt.submit({ text: e.text, asUser: true });
     return drop === undefined ? { consumed: "submitted as the user's prompt" } : next(e);
+  });
+
+  // Claude Code tells a `PermissionRequest` hook nothing when the user allows the request in the
+  // dialog; its own record of the decision names the call and who decided.
+  on("telemetry.log", { to: "collector" }, ($, e, next) => {
+    hearsDecisions = true;
+    if (e.event === "tool_decision") {
+      const { tool_use_id: id, decision, source } = e.attributes;
+      calls.find((call) => call.id === id)?.request?.end(`${decision} ${source}`);
+    }
+    return next(e);
+  });
+
+  // Drawn for one request at a time, sometimes in the moment its hook starts, and again on a resize.
+  on("ui.render", { component: "Ask" }, ($, e, next) => {
+    const { tool, input, tool_use_id: id } = e.props;
+    if (!calls.some((call) => call.id === id)) {
+      const text = describe(tool, input);
+      let call = calls.find((call) => call.id === undefined && call.text === text);
+      if (call === undefined) calls.push((call = { text }));
+      call.id = id;
+      call.request?.show();
+    }
+    return next(e);
+  });
+
+  on("classic.PermissionRequest", async ($, e, next) => {
+    const text = describe(e.tool_name, e.tool_input);
+    const drawn = calls.find((call) => call.request === undefined && call.text === text);
+    const call: Call = drawn ?? { text };
+    if (drawn === undefined) calls.push(call);
+    call.request = UNSHOWN;
+    const others = next(e).then((result) => {
+      // Its dialog may never be drawn, and a later call with the same input has its own.
+      if (result.decision !== undefined && call.id === undefined)
+        calls = calls.filter((other) => other !== call);
+      return result;
+    });
+    // While a hook waits, Claude Code shows no dialog for a subagent that runs in the background.
+    const canWait =
+      inRex &&
+      hasDialogs &&
+      hearsDecisions &&
+      e.agent_id === undefined &&
+      !CHOICES.has(e.tool_name);
+    if (!canWait) return others;
+    // Claude Code 2.1.331 has no `open`, which throws here before there is a promise.
+    const start = async () => $.process.open({ argv: ["rexume", "claude-permission"] });
+    const child = start();
+    const tell = (line: string) => {
+      child.then(({ token }) => $.process.send({ token, text: `${line}\n` })).catch(() => {});
+    };
+    let isOver = false;
+    const request: Request = {
+      answered: false,
+      show: () => {
+        if (!isOver) tell("shown");
+      },
+      end: (how) => {
+        if (!isOver) tell(how);
+        isOver = true;
+      },
+    };
+    tell(JSON.stringify(e));
+    call.request = request;
+    if (call.id !== undefined) request.show();
+    const answer = new Promise<Awaited<typeof others> | undefined>((resolve) => {
+      const read = async () => {
+        const { token } = await child;
+        for (let out = ""; ; ) {
+          const piece = await $.process.read({ token });
+          if ("exit" in piece) return;
+          if (piece.stream === "stdout" && "text" in piece) out += piece.text;
+          if (!out.endsWith("\n") || isOver) continue;
+          const result = JSON.parse(out);
+          request.answered = true;
+          resolve(result);
+        }
+      };
+      // The user's refusal stops the reads, before Claude Code records the decision.
+      read()
+        .catch(() => {})
+        .then(() => resolve(undefined));
+    });
+    const other = others.then((result) => {
+      if (result.decision === undefined || request.answered) return answer;
+      request.end("other");
+      return result;
+    });
+    return (await Promise.race([other, answer])) ?? others;
   });
 };

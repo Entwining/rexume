@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, claude};
 use crate::{acp, daemon, export, gate, install, report, rex, skill, status, store};
 
 #[derive(Parser)]
@@ -185,6 +185,9 @@ enum Command {
         #[command(flatten)]
         state: StateDir,
     },
+    /// Show a Claude Code permission request to the owner of the conversation's task
+    #[command(hide = true)]
+    ClaudePermission(StateDir),
     /// Wait for task registration before executing a worker
     #[command(hide = true)]
     Worker {
@@ -320,6 +323,9 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
             export::run(&state.resolve()?, &mut out).map(|()| None)
         }
         Command::Task { command, state } => task::run(command, &state.resolve()?).map(Some),
+        Command::ClaudePermission(state) => {
+            claude::permission::run(&state.resolve()?).map(|()| None)
+        }
         Command::Relay {
             socket,
             legacy_token: None,

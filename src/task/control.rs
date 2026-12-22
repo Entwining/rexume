@@ -49,7 +49,7 @@ fn cancel_turn(
     id: &str,
     requested: Option<&str>,
     timeout: Duration,
-    send: impl Fn(Runtime, &Target, &Path, &Control) -> Result<()>,
+    send: impl Fn(Runtime, &Target, &Path, &Control, Instant) -> Result<()>,
 ) -> Result<(Option<String>, State)> {
     let Some((runtime, native_id)) = conversation(store.conn(), id)? else {
         return Ok((requested.map(str::to_owned), unsupported(NOT_INTERACTIVE)));
@@ -123,7 +123,7 @@ fn answer_request(
     id: &str,
     (request, option): (&str, &str),
     timeout: Duration,
-    send: impl Fn(Runtime, &Target, &Path, &Control) -> Result<()>,
+    send: impl Fn(Runtime, &Target, &Path, &Control, Instant) -> Result<()>,
 ) -> Result<State> {
     let Some((runtime, native_id)) = conversation(store.conn(), id)? else {
         return Ok(unsupported(NOT_INTERACTIVE));
@@ -220,7 +220,7 @@ fn carry_out(
     control: &Control,
     operation: &Operation,
     timeout: Duration,
-    send: impl Fn(Runtime, &Target, &Path, &Control) -> Result<()>,
+    send: impl Fn(Runtime, &Target, &Path, &Control, Instant) -> Result<()>,
 ) -> Result<State> {
     let until = Instant::now()
         .checked_add(timeout)
@@ -231,14 +231,20 @@ fn carry_out(
             .look()?
             .is_some_and(|look| look.state == State::Pending)
     {
-        send(worker.runtime, &worker.target(), store.dir(), control)?;
+        send(
+            worker.runtime,
+            &worker.target(),
+            store.dir(),
+            control,
+            until,
+        )?;
     }
     settle(operation, until)
 }
 
 const FILES: Token = 0;
 
-/// The operation's state once it is settled, or when the time runs out.
+/// The operation's state once it is settled, or at `until`.
 fn settle(operation: &Operation, until: Instant) -> Result<State> {
     let mut queue = Queue::new()?;
     queue.file(operation.dir(), FILES)?;

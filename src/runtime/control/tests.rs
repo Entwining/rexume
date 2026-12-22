@@ -277,3 +277,25 @@ fn only_a_plain_reference_names_a_file() {
         assert_eq!(new(request_control), request, "{reference}");
     }
 }
+
+#[test]
+fn a_resumed_conversation_closes_what_nothing_took_up_and_leaves_the_rest() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    close_left(Runtime::Omp, dir.path(), "c")?;
+    let (cancel, answered) = (
+        operation(dir.path(), &CANCEL),
+        operation(dir.path(), &answer("y")),
+    );
+    let claimed = Control::Cancel { turn: "t2" };
+    let claimed = operation(dir.path(), &claimed);
+    for operation in [&cancel, &answered, &claimed] {
+        operation.intend()?;
+    }
+    claimed.claim(Winner::Owner)?;
+    close_left(Runtime::Omp, dir.path(), "c")?;
+    let closed = |reason: &str| Some(json!({"state": "closed", "reason": reason}));
+    assert_eq!(state(&cancel), closed("turn_cut_off"));
+    assert_eq!(state(&answered), closed("not_pending"));
+    assert_eq!(state(&claimed), Some(json!({"state": "claimed"})));
+    Ok(())
+}
