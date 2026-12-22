@@ -41,6 +41,7 @@ const handlers = {};
 let route = { type: "home" };
 const ctx = {
   client: {
+    permission: { list: async () => [] },
     message: {
       list: async ({ sessionID, cursor, limit }) => {
         const all = messages[sessionID];
@@ -72,7 +73,11 @@ const ctx = {
       (handlers[type] ??= []).push(handler);
       return () => handlers[type].splice(handlers[type].indexOf(handler), 1);
     },
-    session: { root: (id) => (id === "ses_child" ? "ses_a" : id) },
+    session: {
+      root: (id) => (id === "ses_child" ? "ses_a" : id),
+      family: (id) => [id],
+      status: () => "idle",
+    },
   },
   ui: {
     router: { current: () => route },

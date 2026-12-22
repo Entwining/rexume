@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { appendFileSync, type FSWatcher, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { SessionMessageInfo } from "@opencode/client";
+import type { PermissionReply, PermissionRequest, SessionMessageInfo } from "@opencode/client";
 import type { Plugin } from "@opencode/plugin/tui";
 import { createEffect, createRoot } from "solid-js";
 
@@ -15,6 +15,9 @@ const recordOf = (id: string) => join(state, `${id}.jsonl`);
 // rexume (`opencode::inbox`) writes each message to a conversation's inbox as `<id>.json`, and reads
 // `<id>.accepted` as the receipt that OpenCode holds it.
 const inboxOf = (id: string) => join(state, "inbox", id);
+
+// Where the task's owner asks to cancel a turn or answer a permission (`Runtime::control_dir`).
+const controlOf = (id: string) => join(state, "control", id);
 
 // The most messages OpenCode lists at once.
 const PAGE = 200;
@@ -43,6 +46,190 @@ function recordLength(file: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The turn the record's lines leave open, named as `opencode::Parser` names it: by the message that
+// opened it.
+function turnFold() {
+  let open: { ref?: string } | undefined;
+  let answered = false;
+  return {
+    feed(line: { type?: string; id?: string; finish?: string }) {
+      if (line.type === "user" || line.type === "synthetic") {
+        if (answered) open = undefined;
+        answered = false;
+        open ??= { ref: line.id };
+      } else if (line.type === "assistant") {
+        answered = !!line.finish && !["tool-calls", "length", "error"].includes(line.finish);
+        open ??= {};
+      } else if (line.type === "idle") {
+        open = undefined;
+        answered = false;
+      }
+    },
+    ref: () => open?.ref,
+  };
+}
+
+const decisions = [
+  { id: "once", name: "Allow once", kind: "allow_once" },
+  { id: "always", name: "Always allow", kind: "allow_always" },
+  { id: "reject", name: "Reject", kind: "reject_once" },
+];
+
+// A session's permissions, those of its subagents included: the owner is shown the oldest, under an
+// ID of Rexume's own, and the rest wait their turn. OpenCode's dialog asks no plugin first, so a
+// person's choice is learned from its reply. `refresh` reads which permissions still wait.
+function permissionsOf(
+  ctx: Plugin.Context,
+  id: string,
+  append: (line: object) => void,
+  refresh: () => Promise<void>,
+  warn: (message: string) => void,
+) {
+  // `sent` is how OpenCode took the owner's reply, unset while unknown, and `reply` the first reply it
+  // reported: it takes a second one that arrives while the first is still settling, which then does
+  // not count.
+  type Answer = { option: PermissionReply; done: Done; sent?: boolean; failed?: boolean };
+  type Shown = { id: string; request: PermissionRequest; cancelled?: boolean; answer?: Answer; reply?: PermissionReply };
+  const waiting: PermissionRequest[] = [];
+  // The permissions that ended, which a listing taken before their end still holds.
+  const ended = new Set<string>();
+  let shown: Shown | undefined;
+  // An ended permission may have settled others, which a listing has yet to show.
+  let listing = false;
+
+  // Bookkeeping that fails is lost, and what follows it still happens.
+  const attempt = (write: () => void) => {
+    try {
+      write();
+    } catch (error) {
+      warn(`could not record a permission: ${error}`);
+    }
+  };
+
+  const present = () => {
+    const [request] = waiting;
+    if (shown || listing || !request) return;
+    const next = { id: Bun.randomUUIDv7(), request };
+    const { source } = request;
+    const message = source && ctx.data.session.message.get(request.sessionID, source.messageID);
+    const call = message?.type === "assistant" ? message.content.find((part) => part.type === "tool" && part.id === source?.id) : undefined;
+    const input = call?.type === "tool" && typeof call.state.input === "object" ? call.state.input : undefined;
+    append(
+      permissionRequest({
+        id: next.id,
+        title: request.action,
+        preview:
+          typeof input?.command === "string" ? input.command : input ? JSON.stringify(input) : request.resources.join("\n"),
+        options: decisions.filter((option) => option.id !== "always" || request.save?.length),
+      }),
+    );
+    // Only a request the record holds can be answered or end there.
+    shown = next;
+  };
+
+  const end = (fields: { outcome?: string; option?: PermissionReply; by?: string }) => {
+    const ended = shown?.id;
+    waiting.shift();
+    shown = undefined;
+    // `always` and `reject` make OpenCode settle others that wait.
+    listing = fields.option === "always" || fields.option === "reject";
+    attempt(() => append({ type: "permission_end", id: ended, ...fields }));
+    if (!listing) return present();
+    refresh().finally(() => {
+      listing = false;
+      attempt(present);
+    });
+  };
+
+  const settle = () => {
+    const { answer, reply } = shown ?? {};
+    if (!answer || !reply) return;
+    // Whether the failed call reached OpenCode is unknown, so the owner's operation stays claimed,
+    // and only a reply with another option is surely the pane's.
+    if (answer.failed) return end({ outcome: "selected", option: reply, by: reply === answer.option ? undefined : "pane" });
+    if (answer.sent === undefined) return;
+    const counted = answer.sent && reply === answer.option;
+    attempt(() => (counted ? answer.done("selected") : answer.done("closed", "not_pending")));
+    end({ outcome: "selected", option: reply, by: counted ? "owner" : "pane" });
+  };
+
+  return {
+    asked(request: PermissionRequest) {
+      if (ended.has(request.id) || waiting.some((other) => other.id === request.id)) return;
+      waiting.push(request);
+      present();
+    },
+    replied(requestID: string, reply: PermissionReply) {
+      ended.add(requestID);
+      if (shown?.request.id !== requestID) {
+        const at = waiting.findIndex((request) => request.id === requestID);
+        if (at >= 0) waiting.splice(at, 1);
+        return;
+      }
+      if (shown.answer) {
+        shown.reply ??= reply;
+        settle();
+        return;
+      }
+      const { id: request } = shown;
+      attempt(() => claimControl(controlOf(id), `answer-${request}`, "pane", reply));
+      end({ outcome: "selected", option: reply, by: "pane" });
+    },
+    ids: () => waiting.map((request) => request.id),
+    // Drops what OpenCode no longer waits on of `known`, the permissions that waited when the
+    // listing was asked for. An interruption removes a permission without a reply; one gone
+    // otherwise, as while the event stream was disconnected, ended in a way not known here.
+    keep(known: string[], pending: PermissionRequest[], interrupted?: "user" | "other") {
+      for (const requestID of known) {
+        if (!pending.some((request) => request.id === requestID)) ended.add(requestID);
+      }
+      for (let at = waiting.length - 1; at >= 0; at--) {
+        if (ended.has(waiting[at].id) && waiting[at] !== shown?.request) waiting.splice(at, 1);
+      }
+      if (!shown || !ended.has(shown.request.id)) return;
+      const source = shown.cancelled ? "cancel" : interrupted === "user" ? "pane" : interrupted && "agent";
+      if (!source || shown.answer) return end({});
+      const { id: request, cancelled } = shown;
+      if (!cancelled) attempt(() => claimControl(controlOf(id), `answer-${request}`, source));
+      end({ outcome: "cancelled", by: source });
+    },
+    cancel() {
+      attempt(() => {
+        if (shown && !shown.answer && claimControl(controlOf(id), `answer-${shown.id}`, "cancel")) shown.cancelled = true;
+      });
+    },
+    answer(intent: Intent) {
+      if (shown?.id !== intent.ref) return refuseControl(controlOf(id), intent, "not_pending");
+      if (shown.answer) return;
+      const done = claimControl(controlOf(id), intent.op, "owner", intent.option);
+      if (!done) return;
+      const answer: Answer = { option: intent.option as PermissionReply, done };
+      shown.answer = answer;
+      const { sessionID, id: requestID } = shown.request;
+      ctx.client.permission
+        .reply({ sessionID, requestID, decision: answer.option })
+        .then(
+          () => {
+            answer.sent = true;
+            settle();
+          },
+          (error) => {
+            // Any other failure leaves unknown whether OpenCode took the reply.
+            if ((error as { _tag?: string })._tag !== "PermissionNotFoundError") {
+              answer.failed = true;
+              warn(`could not answer a permission: ${error}`);
+            } else {
+              answer.sent = false;
+              attempt(() => answer.done("closed", "not_pending"));
+            }
+            settle();
+          },
+        )
+        .catch((error) => warn(`could not record a permission: ${error}`));
+    },
+  };
 }
 
 // What `opencode::Parser` reads of a message; a type it does not read is left out.
@@ -83,6 +270,13 @@ export default {
       // `since` holds the messages copied after its line, which an interrupted copy wrote.
       let anchor: { id: string; at: number; cursor: string | null } | undefined;
       const since = new Set<string>();
+      const turn = turnFold();
+      // Rexume's messages that reached the record, and those this TUI submitted that have not, which
+      // may still wait in OpenCode's queue behind the running turn.
+      const started = new Set<string>();
+      const submitted = new Set<string>();
+      // The claim of a cancel whose interrupt was sent, until the turn's `idle` shows how it ended.
+      let interrupting: Done | undefined;
       let text = "";
       try {
         text = readFileSync(recordOf(id), "utf8");
@@ -96,6 +290,8 @@ export default {
         } catch {
           continue;
         }
+        turn.feed(line);
+        if (line.type === "user") started.add(line.id);
         if ("cursor" in line) {
           anchor = { id: line.anchor, at: line.at, cursor: line.cursor };
           since.clear();
@@ -121,6 +317,14 @@ export default {
           if (line) {
             append(id, line);
             since.add(message.id);
+            turn.feed(line);
+            if (message.type === "user") {
+              started.add(message.id);
+              submitted.delete(message.id);
+            } else if (message.type === "idle") {
+              interrupting?.(message.outcome === "succeeded" ? "completed" : "cancelled");
+              interrupting = undefined;
+            }
           }
         }
         const [last] = ready;
@@ -179,15 +383,15 @@ export default {
         copy(messages, cursor);
       };
 
-      let running = false;
+      let running: Promise<void> | undefined;
       let again = false;
+      // Resolves once a copy that started after this call is done.
       const sync = () => {
         if (running) {
           again = true;
-          return;
+          return running;
         }
-        running = true;
-        (async () => {
+        running = (async () => {
           do {
             again = false;
             await pass();
@@ -195,16 +399,34 @@ export default {
         })()
           .catch((error) => warn(`could not record session ${id}: ${error}`))
           .finally(() => {
-            running = false;
+            running = undefined;
           });
+        return running;
       };
 
       const inbox = inboxOf(id);
       const sending = new Set<string>();
+      // The cancels being carried out, while which no message is sent.
+      const cancels = new Set<string>();
+      try {
+        for (const name of readdirSync(inbox)) {
+          const message = `msg_${name.replace(/\.accepted$/, "")}`;
+          if (name.endsWith(".accepted") && !started.has(message)) submitted.add(message);
+        }
+      } catch {}
+      // Of those an earlier TUI left, only what OpenCode's queue still holds can start: the user may
+      // have removed the rest. A queue that cannot be read leaves them all.
+      const dropRemoved = async () => {
+        const earlier = [...submitted];
+        if (earlier.length === 0) return;
+        const queued = new Set((await ctx.client.session.inbox.list({ sessionID: id })).map((item) => item.id));
+        for (const message of earlier) if (!queued.has(message)) submitted.delete(message);
+      };
+      const rebuilt = dropRemoved().catch((error) => warn(`could not read the queue of session ${id}: ${error}`));
       // rexume sends to a pane's conversation, which stays the session the TUI showed last while it
       // shows its home screen, so a message waits until a TUI shows its session.
       const drain = () => {
-        if (shown !== id) return;
+        if (shown !== id || cancels.size > 0) return;
         let names: string[];
         try {
           names = readdirSync(inbox);
@@ -215,6 +437,7 @@ export default {
           const pending = join(inbox, name);
           const message = name.replace(/\.json$/, "");
           sending.add(name);
+          submitted.add(`msg_${message}`);
           (async () => {
             const { text } = JSON.parse(readFileSync(pending, "utf8"));
             // OpenCode admits a message ID once, so a message sent again after a failed rename, a
@@ -227,7 +450,10 @@ export default {
             });
             renameSync(pending, join(inbox, `${message}.accepted`));
           })()
-            .catch((error) => warn(`could not deliver message ${name}: ${error}`))
+            .catch((error) => {
+              submitted.delete(`msg_${message}`);
+              warn(`could not deliver message ${name}: ${error}`);
+            })
             .finally(() => sending.delete(name));
         }
       };
@@ -241,12 +467,78 @@ export default {
       } catch (error) {
         warn(`cannot watch its inbox for messages: ${error}`);
       }
+      const control = controlOf(id);
+      const permissions = permissionsOf(ctx, id, (line) => append(id, line), () => check(), warn);
+      const reconcile = async (interrupted?: "user" | "other") => {
+        const known = permissions.ids();
+        const pending = [];
+        for (const sessionID of ctx.data.session.family(id)) pending.push(...(await ctx.client.permission.list({ sessionID })));
+        if (disposed) return;
+        permissions.keep(known, pending, interrupted);
+        for (const request of pending) permissions.asked(request);
+      };
+      const check = (interrupted?: "user" | "other") =>
+        reconcile(interrupted).catch((error) => warn(`could not read the permissions of session ${id}: ${error}`));
+
+      // `session.interrupt` stops whatever turn runs, so a cancel is sent only while the named turn
+      // runs with no message of Rexume's that could start the next one.
+      const cancel = async (intent: Intent, atStart: boolean) => {
+        if (cancels.has(intent.op)) return;
+        cancels.add(intent.op);
+        try {
+          await sync();
+          if (disposed) return;
+          if (turn.ref() !== intent.ref || ctx.data.session.status(id) !== "running") {
+            return refuseControl(control, intent, atStart ? "turn_cut_off" : "not_running");
+          }
+          if (submitted.size > 0) return refuseControl(control, intent, "queued_prompt");
+          const done = claimControl(control, intent.op, "owner");
+          if (!done) return;
+          permissions.cancel();
+          interrupting = done;
+          const { interrupted } = await ctx.client.session.interrupt({ sessionID: id });
+          if (!interrupted) {
+            interrupting = undefined;
+            done("closed", "not_running");
+          }
+        } finally {
+          cancels.delete(intent.op);
+          drain();
+        }
+      };
+
+      let unwatch = () => {};
       const resume = () => {
         sync();
         drain();
       };
       resume();
-      return { sync, drain, resume, close: () => watcher?.close() };
+      // The permissions that wait and the queue are read first, so that a control asked for before
+      // finds them.
+      Promise.all([check(), rebuilt]).then(() => {
+        if (disposed) return;
+        unwatch = watchControls(
+          control,
+          (intent, atStart) => {
+            if (intent.kind === "answer") return permissions.answer(intent);
+            cancel(intent, atStart).catch((error) => warn(`could not cancel the turn of session ${id}: ${error}`));
+          },
+          warn,
+        );
+      });
+      return {
+        sync,
+        drain,
+        resume,
+        permissions,
+        // A prompt the user removed from the queue never starts.
+        removed: (message: string) => void submitted.delete(message),
+        check,
+        close: () => {
+          watcher?.close();
+          unwatch();
+        },
+      };
     };
 
     const mirrors = new Map<string, ReturnType<typeof mirror>>();
@@ -260,7 +552,7 @@ export default {
     const report = (id: string) => {
       // Measured before the plugin's next line, since the report runs while the session goes on;
       // `undefined` leaves the measurement, and its error, to the report.
-      const input = JSON.stringify({ session_id: id, record_length: recordLength(recordOf(id)) });
+      const input = JSON.stringify({ session_id: id, record_length: recordLength(recordOf(id)), controls: ["cancel", "answer"] });
       reporting = reporting.then(() => new Promise<void>((done) => send(input, done)));
     };
     const send = (input: string, done: () => void) => {
@@ -298,8 +590,33 @@ export default {
       return dispose;
     });
 
-    const offs = settling.map((type) => ctx.data.on(type, (event) => mirrors.get(event.data.sessionID)?.sync()));
-    offs.push(ctx.data.on("server.connected", () => mirrors.forEach((m) => m.resume())));
+    // OpenCode calls these listeners in the update that draws its own dialog, so an exception leaving
+    // one would hide the dialog.
+    const on: typeof ctx.data.on = (type, handler) =>
+      ctx.data.on(type, (event) => {
+        try {
+          handler(event);
+        } catch (error) {
+          warn(`could not handle ${type}: ${error}`);
+        }
+      });
+    const offs = settling.map((type) => on(type, (event) => mirrors.get(event.data.sessionID)?.sync()));
+    offs.push(
+      on("server.connected", () =>
+        mirrors.forEach((m) => {
+          m.resume();
+          m.check();
+        }),
+      ),
+      on("session.inbox.cancelled", ({ data }) => mirrors.get(data.sessionID)?.removed(data.inboxID)),
+      on("permission.asked", ({ data }) => mirrors.get(ctx.data.session.root(data.sessionID))?.permissions.asked(data)),
+      on("permission.replied", ({ data }) =>
+        mirrors.get(ctx.data.session.root(data.sessionID))?.permissions.replied(data.requestID, data.reply),
+      ),
+      on("session.execution.interrupted", ({ data }) =>
+        mirrors.get(ctx.data.session.root(data.sessionID))?.check(data.reason === "user" ? "user" : "other"),
+      ),
+    );
 
     // Another TUI may have the same session open, so the line names this process.
     let signalled = false;

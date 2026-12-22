@@ -1,4 +1,6 @@
-A blocked episode now shows one thing. When the worker's integration records permission requests, each request gets its own episode, `blocked_episode_id`, and blocked notice, even while the worker stays blocked, and `task show` prints the request under `blocked.input_request` and `worker_blocked.input_request`. `rexume acp` is the only integration that records requests so far. A dialog that opens within a second of an earlier episode's end is reported once it has lasted a second from that end.
+A blocked episode now shows one thing. When the worker's integration records permission requests, each request gets its own episode, `blocked_episode_id`, and blocked notice, even while the worker stays blocked, and `task show` prints the request under `blocked.input_request` and `worker_blocked.input_request`. `rexume acp`, the omp extension, and the OpenCode plugin record them. A dialog that opens within a second of an earlier episode's end is reported once it has lasted a second from that end.
+
+`task cancel` stops the running turn of a Pi, omp, or OpenCode worker, and `task answer` answers an omp or OpenCode worker's permission request, without typing into its pane. An agent already running keeps its old extension or plugin, for which both commands print `unsupported`; restart it after the upgrade.
 
 `export` prints the worker's conversation with each task, as `conversation`. It holds what Rexume saved to reopen the conversation, such as its model and launch flags.
 

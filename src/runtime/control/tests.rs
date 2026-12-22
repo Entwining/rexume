@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::claim::Winner;
 use super::*;
+pub(crate) mod harness;
 
 const CANCEL: Control = Control::Cancel { turn: "t1" };
 

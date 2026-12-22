@@ -3,13 +3,27 @@ import { execFile } from "node:child_process";
 import { appendFileSync, type FSWatcher, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const state = join(homedir(), ".local/state/rexume");
 
 // rexume (`pi::inbox`) writes each message to a conversation's inbox as `<id>.json`, and reads
 // `<id>.accepted` as the receipt that Pi holds it.
 const inboxRoot = join(state, "inbox");
+
+// Where the task's owner asks to cancel a turn (`Runtime::control_dir`).
+const controlRoot = join(state, "pi", "control");
+
+// The entry that opened the turn the session is in, by which `pi::Parser` names it: the last user or
+// Rexume message, unless an answer after it ended the turn.
+function openTurn({ sessionManager }: ExtensionContext): string | undefined {
+  for (const entry of sessionManager.getBranch().toReversed()) {
+    if (entry.type === "custom_message" && entry.customType === "rexume") return entry.id;
+    if (entry.type !== "message") continue;
+    if (entry.message.role === "user") return entry.id;
+    if (entry.message.role === "assistant" && ["stop", "aborted", "error"].includes(entry.message.stopReason)) return undefined;
+  }
+}
 
 // `pi::killed_at` reads the signals' ends here. An entry in Pi's session file would become the
 // branch Pi opens the session on next, even from a process that only had it open, and would move the
@@ -38,6 +52,45 @@ export default function (pi: ExtensionAPI) {
   pi.registerMarkdownTransformer((markdown) => markdown.replace(leadingToken, ""), { messageTypes: ["custom"] });
   let watcher: FSWatcher | undefined;
   let signalled: NodeJS.Signals | undefined;
+  let unwatchControls: (() => void) | undefined;
+  let cancelling: Done | undefined;
+  // Rexume's messages that Pi has yet to start. A person's are not counted.
+  const queued = new Set<string>();
+
+  const watchControl = (ctx: ExtensionContext) => {
+    unwatchControls?.();
+    unwatchControls = undefined;
+    cancelling = undefined;
+    if (ctx.mode !== "tui") return;
+    const dir = join(controlRoot, ctx.sessionManager.getSessionId().replaceAll("/", "_"));
+    unwatchControls = watchControls(
+      dir,
+      (intent, atStart) => {
+        // Pi takes only cancels: it shows dialogs of other extensions, none of which reports them.
+        if (intent.kind !== "cancel") return;
+        if (ctx.isIdle() || openTurn(ctx) !== intent.ref) {
+          return refuseControl(dir, intent, atStart ? "turn_cut_off" : "not_running");
+        }
+        // Pi's abort drops the messages it holds queued.
+        if (queued.size > 0) return refuseControl(dir, intent, "queued_prompt");
+        cancelling = claimControl(dir, intent.op, "owner");
+        if (cancelling) ctx.abort();
+      },
+      (message) => ctx.hasUI && ctx.ui.notify(`rexume ${message}`, "warning"),
+    );
+  };
+
+  pi.on("agent_end", ({ messages }) => {
+    const answer = messages.findLast((m) => m.role === "assistant");
+    const done = cancelling;
+    cancelling = undefined;
+    done?.(!answer || ["aborted", "error"].includes(answer.stopReason) ? "cancelled" : "completed");
+  });
+  pi.on("message_start", ({ message }) => {
+    if (message.role === "custom" && message.customType === "rexume") queued.delete(String(message.content));
+  });
+  // Nothing Pi still holds runs after it settled.
+  pi.on("agent_settled", () => queued.clear());
   // Pi's own handlers, registered before any session starts, end Pi; this one only notes the signal.
   const note = (signal: NodeJS.Signals) => {
     signalled = signal;
@@ -67,11 +120,13 @@ export default function (pi: ExtensionAPI) {
         provider: ctx.model?.provider,
         model: ctx.model?.id,
         thinking: ctx.thinkingLevel,
+        controls: ctx.mode === "tui" ? ["cancel"] : undefined,
       }),
     );
 
     watcher?.close();
     watcher = undefined;
+    watchControl(ctx);
     for (const signal of signals) process.off(signal, note);
     // Outside a Rex pane nothing reports the session, so no restore would read its end.
     if (ctx.mode === "tui" && process.env.REX_BLOCK) for (const signal of signals) process.on(signal, note);
@@ -92,9 +147,11 @@ export default function (pi: ExtensionAPI) {
           // Claiming the file before sending keeps a message from reaching Pi twice; a message Pi
           // refused goes back for the next change.
           renameSync(pending, accepted);
+          queued.add(text);
           try {
             pi.sendMessage({ customType: "rexume", content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" });
           } catch (error) {
+            queued.delete(text);
             renameSync(accepted, pending);
             throw error;
           }
@@ -119,6 +176,8 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", (event, ctx) => {
     watcher?.close();
     watcher = undefined;
+    unwatchControls?.();
+    unwatchControls = undefined;
     for (const signal of signals) process.off(signal, note);
     // One write per line to a file opened for appending, so rexume reads each line whole or not yet.
     // Another Pi may have the same session open, so the line names this process.

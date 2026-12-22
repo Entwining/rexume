@@ -1,0 +1,58 @@
+use anyhow::Result;
+use serde_json::json;
+
+use crate::runtime::Runtime;
+use crate::runtime::control::Control;
+use crate::runtime::control::tests::harness::Owner;
+use crate::runtime::pi::EXTENSION;
+
+const HARNESS: &str = include_str!("controls.mjs");
+
+#[test]
+fn the_extension_stops_only_the_named_turn() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let owner = Owner {
+        runtime: Runtime::Pi,
+        home: home.path(),
+        native_id: "s",
+    };
+    let cancel = |turn| Control::Cancel { turn };
+    owner.intend(&cancel("old"))?;
+    for turn in ["u1", "a1", "n1", "u2", "u3", "u4", "u5", "u6", "u7"] {
+        owner.stage(&cancel(turn))?;
+    }
+
+    assert_eq!(owner.run(EXTENSION, HARNESS)?, json!({ "aborted": 5 }));
+    assert_eq!(owner.reported()?, json!(["cancel"]));
+
+    let closed = |reason: &str| json!({ "state": "closed", "reason": reason });
+    for (turn, seen) in [
+        ("old", closed("turn_cut_off")),
+        ("u1", closed("not_running")),
+        ("a1", closed("not_running")),
+        (
+            "n1",
+            json!({ "state": "confirmed", "outcome": "cancelled" }),
+        ),
+        // It finished before the abort took effect.
+        ("u2", closed("turn_completed")),
+        // It ended without an answer.
+        (
+            "u3",
+            json!({ "state": "confirmed", "outcome": "cancelled" }),
+        ),
+        ("u4", closed("not_running")),
+        ("u5", closed("queued_prompt")),
+        (
+            "u6",
+            json!({ "state": "confirmed", "outcome": "cancelled" }),
+        ),
+        (
+            "u7",
+            json!({ "state": "confirmed", "outcome": "cancelled" }),
+        ),
+    ] {
+        assert_eq!(owner.sees(&cancel(turn))?, seen, "{turn}");
+    }
+    Ok(())
+}
