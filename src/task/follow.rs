@@ -68,7 +68,7 @@ impl Follow {
     ) -> Result<Interest> {
         let mut interest = Interest::default();
         self.evaluate_open(store, &mut interest)?;
-        self.watch.pass(store, &mut interest)?;
+        self.watch.pass(store, &self.trackers, &mut interest)?;
         request::send_due(store, &mut interest)?;
         self.next_notice = notice::send_due(store, &mut interest)?;
         notice::receipt::settle(store, &mut self.receipts, &mut interest)?;
@@ -182,6 +182,9 @@ impl Follow {
             outcome::evaluate(&tx, &task, round, shown)?;
         }
         tx.commit()?;
+        for tracker in self.trackers.values_mut() {
+            tracker.resolutions_saved();
+        }
         Ok(())
     }
 }

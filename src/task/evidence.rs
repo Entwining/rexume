@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::runtime::{Runtime, Taken, Tracker, Turn};
+use crate::runtime::{Resolution, Runtime, Taken, Tracker, Turn};
 
 const RESULT_LIMIT: u64 = 1 << 20;
 
@@ -29,6 +29,7 @@ pub(super) struct Reading {
     pub chosen: Option<Take>,
     pub received: bool,
     pub replaced: bool,
+    pub resolutions: Vec<Resolution>,
 }
 
 impl Reading {
@@ -42,6 +43,7 @@ impl Reading {
             chosen,
             received: tracker.received(),
             replaced: tracker.replaced(),
+            resolutions: tracker.resolutions().to_vec(),
         }
     }
 }

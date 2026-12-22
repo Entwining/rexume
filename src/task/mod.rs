@@ -28,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::runtime::{Runtime, Tracker};
+use crate::runtime::{InputRequest, Runtime, Tracker};
 use crate::store::Store;
 
 use caller::{caller, owned};
@@ -60,7 +60,8 @@ const OPEN: &str = "r.state IN ('running', 'blocked')";
 
 const COLUMNS: &str = "t.id, t.title, r.round, r.state, t.result_file IS NULL, t.keep_pane,
   l.live_id, r.result_ref, r.note, r.finished_at, r.acked_at, t.pane_state, t.pane_closed_at,
-  t.pane_note, t.released_at, q.id, q.state, q.note, e.started_at, e.kind, e.message, e.id";
+  t.pane_note, t.released_at, q.id, q.state, q.note, e.started_at, e.kind, e.message, e.id,
+  e.input_request";
 
 static ROUND_REQUEST: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -108,6 +109,7 @@ struct Blocked {
     kind: Option<String>,
     message: Option<String>,
     started_at: i64,
+    input_request: Option<InputRequest>,
 }
 
 #[derive(Serialize)]
@@ -136,6 +138,7 @@ impl Task {
                     kind: row.get(19)?,
                     message: row.get(20)?,
                     started_at,
+                    input_request: blocked::recorded(row, 22)?,
                 })
             })
             .transpose()?;

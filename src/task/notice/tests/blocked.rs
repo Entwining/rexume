@@ -183,3 +183,27 @@ fn a_claim_refuses_text_composed_for_a_round_that_ended_since() -> Result<()> {
     assert!(claim(&tx, "d", None, None, None)?);
     Ok(())
 }
+
+#[test]
+fn a_blocked_notice_names_its_request_without_what_the_request_says() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = tempfile::NamedTempFile::new()?;
+    let (mut store, listener) = blocked_world(dir.path(), transcript.path(), "pending")?;
+    store.conn().execute_batch(
+        r#"UPDATE blocked_episode SET input_request = '{"type":"permission","id":"r7",
+             "title":"Run a command","input_preview":"cargo test",
+             "options":[{"id":"o1","name":"Allow once"}]}'"#,
+    )?;
+    send_due(&mut store, &mut Interest::default())?;
+    let sent = read_notice(&listener)?;
+    for part in [
+        "`rexume task show t --round 1`",
+        "`blocked.input_request` is request `r7`",
+    ] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    for text in ["Run a command", "cargo test", "o1", "Allow once"] {
+        assert!(!sent.contains(text), "{text}: {sent}");
+    }
+    Ok(())
+}

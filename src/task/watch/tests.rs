@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Write as _;
 
 use anyhow::Result;
@@ -125,7 +126,7 @@ fn a_block_between_rounds_is_the_task_s_until_it_is_released() -> Result<()> {
 
     let tx = store.write()?;
     abandon_round(&tx, "t", None)?;
-    release_task(&tx, "t")?;
+    release_task(&tx, "t", &[])?;
     tx.commit()?;
     follow.pass(&mut store, None)?;
     let reasons: Vec<String> = store
@@ -174,9 +175,9 @@ fn a_release_after_the_read_keeps_a_new_episode_off_the_task() -> Result<()> {
     blocked_since(&store, now_ms() - 2000)?;
     let mut watch = Watch::default();
     let mut interest = Interest::default();
-    let observed = watch.observe(&store, &mut interest)?;
+    let observed = watch.observe(&store, &HashMap::new(), &mut interest)?;
     let tx = store.write()?;
-    release_task(&tx, "t")?;
+    release_task(&tx, "t", &[])?;
     tx.commit()?;
     watch.apply(&mut store, &observed)?;
     let episodes: i64 =

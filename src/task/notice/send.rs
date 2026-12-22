@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::{HOLDER, Kind, WANTED, supersede_unread};
 use crate::proc;
-use crate::runtime::{Runtime, Sent, Target};
+use crate::runtime::{InputRequest, Runtime, Sent, Target};
 use crate::store::{Store, now_ms};
 use crate::task::{Interest, OPEN, blocked, turns};
 
@@ -24,7 +24,7 @@ pub(super) const REPORTED: &str = "its turns were taken or reported before it wa
 pub(in crate::task) static PENDING: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT n.id, n.kind, t.id, t.title, n.round, nr.state, nr.note, w.waiter_pid, n.created_at,
-           l.live_id, q.state, r.round, ep.kind, t.result_file IS NULL
+           l.live_id, q.state, r.round, ep.kind, t.result_file IS NULL, ep.input_request
          FROM notice n JOIN task t ON t.id = n.task_id
          LEFT JOIN task_round nr ON nr.task_id = n.task_id AND nr.round = n.round
          LEFT JOIN task_round r ON r.task_id = n.task_id AND {OPEN}
@@ -55,6 +55,8 @@ struct Due {
     open_round: Option<i64>,
     waited_on: Option<String>,
     interactive: bool,
+    /// The ID of the request the notice's episode shows.
+    input_request: Option<String>,
 }
 
 pub(in crate::task) fn send_due(
@@ -80,6 +82,7 @@ pub(in crate::task) fn send_due(
                 open_round: row.get(11)?,
                 waited_on: row.get(12)?,
                 interactive: row.get(13)?,
+                input_request: blocked::recorded::<InputRequest>(row, 14)?.map(|r| r.id),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
