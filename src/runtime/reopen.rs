@@ -20,6 +20,12 @@ impl Runtime {
         }
     }
 
+    /// What its resume command takes before a continuation prompt. `rexume acp` has to know the prompt
+    /// from one a person gives, since without it the cut-off turn ends.
+    pub fn continuation_flag(self) -> Option<&'static str> {
+        (self == Self::Acp).then_some("--continue")
+    }
+
     pub fn resume_env(self, conversation: &Conversation) -> Vec<(String, String)> {
         let mut env = match self {
             Self::Claude => claude::resume_env(conversation),

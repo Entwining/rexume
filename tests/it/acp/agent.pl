@@ -1,8 +1,8 @@
 # An agent that speaks the Agent Client Protocol and does what a prompt's `{"do": [STEP...]}` says;
 # any other prompt it answers with its own text. It appends each line it receives to the file named
 # by its first argument. A step before `answer` comes in the turn, one after it once the turn was
-# answered. A second argument holds steps to do instead of answering a method, by its name, or at the
-# start, by `start`.
+# answered. It keeps no session: opening one replays a fixed turn. A second argument holds steps to
+# do instead of answering a method, by its name, or at the start, by `start`.
 use strict;
 use warnings;
 use JSON::PP;
@@ -44,6 +44,14 @@ my %step = (
     withdraw => sub { reply(method => '$/cancel_request', params => { requestId => $_[0] }) },
     receive => \&receive,
     read_to => sub { while ((receive()->{id} // '') ne $_[0]) {} },
+    # Until its input ends, or for good when the file is there.
+    hold => sub { receive() unless @_ && -e $_[0] },
+    replay => sub {
+        update(sessionUpdate => 'user_message_chunk', content => { type => 'text', text => 'An earlier prompt' });
+        chunk('An earlier answer.');
+        reply(id => $id, result => {});
+    },
+    result => sub { reply(id => $id, result => $_[0]) },
     run => sub { system('sh', '-c', $_[0]) },
     wait => sub {
         # A test that failed leaves no file, but its directory goes.
@@ -78,9 +86,12 @@ while (my $message = receive()) {
     if ($instead->{$method}) {
         act($instead->{$method});
     } elsif ($method eq 'initialize') {
-        reply(id => $id, result => { protocolVersion => 1, agentInfo => { name => 'scripted', version => '1' } });
+        reply(id => $id, result => { protocolVersion => 1, agentInfo => { name => 'scripted', version => '1' },
+            agentCapabilities => { loadSession => JSON::PP::true } });
     } elsif ($method eq 'session/new') {
         reply(id => $id, result => { sessionId => 's1' });
+    } elsif ($method eq 'session/load') {
+        act([['replay']]);
     } elsif ($method eq 'session/prompt') {
         my $text = $message->{params}{prompt}[0]{text};
         my $steps = $text =~ /(\{"do".*\})/s ? $json->decode($1)->{do} : [[say => $text]];

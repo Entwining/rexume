@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::super::Turn;
+use super::super::{Conversation, Runtime, Turn};
 
 fn prompt(turn: u64, token: &str) -> Value {
     json!({ "type": "prompt", "turn": turn, "tokens": [token] })
@@ -106,4 +106,40 @@ fn a_prompt_after_a_turn_without_an_end_cancels_that_turn() {
     assert_eq!(cut_off.turn, Turn::Cancelled);
     assert_eq!((cut_off.span.start, cut_off.span.end), (0, 1));
     assert!(!cut_off.received("[rexume a]"));
+}
+
+#[test]
+fn a_continuation_goes_on_with_the_turn_that_was_cut_off() {
+    let answer = json!({ "answer": "Done." });
+    let done = |reference: &str| Turn::Completed {
+        reference: reference.into(),
+        text: "Done.".into(),
+    };
+    let lines = [
+        prompt(1, "[rexume a]"),
+        prompt(2, "[rexume i/block:b]"),
+        end(2, "end_turn", &answer),
+    ];
+    assert_eq!(turns(&lines), [(done("2"), true)]);
+}
+
+#[test]
+fn only_the_hosts_own_end_by_a_signal_counts_as_one() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let conversation = Conversation {
+        native_id: "c".into(),
+        ..Conversation::default()
+    };
+    let killed = |pid| Runtime::Acp.killed_at(dir.path(), &conversation, pid);
+    let record = super::record(dir.path(), "c");
+    std::fs::create_dir_all(record.parent().unwrap())?;
+    let session = json!({ "type": "session", "pid": 8, "started": 5 });
+    let quit = json!({ "type": "exit", "reason": "quit" });
+    std::fs::write(&record, format!("{session}\n{quit}\n"))?;
+    assert_eq!(killed(None)?, None);
+    let signal = json!({ "type": "exit", "reason": "signal", "pid": 7, "at": 6 });
+    std::fs::write(&record, format!("{session}\n{signal}\n{session}\n"))?;
+    assert_eq!((killed(None)?, killed(Some(7))?), (Some(6), Some(6)));
+    assert_eq!(killed(Some(8))?, None);
+    Ok(())
 }

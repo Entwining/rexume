@@ -4,4 +4,4 @@ A blocked episode now shows one thing. When the worker's integration records per
 
 The first command to open the database upgrades it to schema 16. Older binaries cannot open it afterwards. Upgrade the daemon and CLI together.
 
-`rexume acp [PROMPT] -- COMMAND` runs an agent that speaks the Agent Client Protocol, such as `qwen --acp`, in a pane. It works as a task's worker and as an owner of tasks. A permission the agent asks for is answered in the pane or by the worker's owner with `rexume task answer`, and a turn is cancelled with Ctrl-C or `rexume task cancel`.
+`rexume acp [PROMPT] -- COMMAND` runs an agent that speaks the Agent Client Protocol, such as `qwen --acp`, in a pane. It works as a task's worker and as an owner of tasks. A permission the agent asks for is answered in the pane or by the worker's owner with `rexume task answer`, and a turn is cancelled with Ctrl-C or `rexume task cancel`. After a restart its conversation reopens, and a cut-off turn continues, when the agent supports the protocol's `session/load` or `session/resume`.

@@ -107,6 +107,28 @@ fn a_claim_continues_a_turn_still_open_once() -> Result<()> {
 }
 
 #[test]
+fn rexume_acp_is_told_that_the_prompt_continues_the_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = dir.path().join("t.jsonl");
+    std::fs::write(&transcript, format!("{PROMPT}\n"))?;
+    let mut store = typed(dir.path(), &transcript)?;
+    let record = crate::runtime::acp::record(dir.path(), "c");
+    std::fs::create_dir_all(record.parent().unwrap())?;
+    std::fs::write(&record, "{\"type\":\"prompt\",\"turn\":1,\"tokens\":[]}\n")?;
+    store.conn().execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+           VALUES ('acp', 'c', 1, 0);
+         UPDATE restore SET runtime = 'acp', plan = json_remove(json_set(plan,
+           '$.argv', json('[\"rexume\",\"acp\",\"--resume\",\"c\"]')), '$.transcript');",
+    )?;
+    let (_, plan) = claim(&mut store, "r", "b", 42)?;
+    assert_eq!(plan.argv, ["rexume", "acp", "--resume", "c", "--continue"]);
+    let again = claim(&mut store, "r", "b", 43).unwrap_err().to_string();
+    assert!(again.contains("  rexume acp --resume c\n"), "{again}");
+    Ok(())
+}
+
+#[test]
 fn a_turn_end_or_a_prompt_after_the_plan_reopens_without_the_prompt() -> Result<()> {
     let prompt = r#"{"event":"prompt","prompt_id":"p2","token":null}"#;
     for since in [ANSWER, prompt] {

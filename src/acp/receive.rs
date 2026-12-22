@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::Value;
 
+use super::answer::Answer;
 use super::terminal::Style;
 use super::{Host, Request, protocol};
 
@@ -37,25 +38,36 @@ impl Host<'_> {
     }
 
     fn update(&mut self, update: &Value) {
-        let Some((_, Request::Prompt(turn))) = &mut self.awaited else {
-            return;
+        // A replayed tool call is no part of what a request may refer to.
+        let (answer, asked) = match &mut self.awaited {
+            Some((_, Request::Prompt(turn))) => (&mut turn.answer, Some(&mut turn.asked)),
+            Some((_, Request::OpenSession(history))) => (history, None),
+            _ => return,
         };
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => {
                 let text = update["content"]["text"].as_str().unwrap_or("");
-                if turn.answer.chunk(update["messageId"].as_str(), text) {
+                if answer.chunk(update["messageId"].as_str(), text) {
                     self.terminal.end_stream();
                 }
                 self.terminal.stream(text);
             }
             Some(kind @ ("tool_call" | "tool_call_update" | "plan")) => {
-                turn.answer.tool();
-                turn.asked.tool(kind, update);
+                answer.tool();
+                if let Some(asked) = asked {
+                    asked.tool(kind, update);
+                }
                 self.terminal.end_stream();
                 if kind == "tool_call" {
                     let title = update["title"].as_str().unwrap_or("");
                     self.terminal.row(Style::Dim, &format!("* {title}"));
                 }
+            }
+            Some("user_message_chunk") if asked.is_none() => {
+                answer.tool();
+                self.terminal.end_stream();
+                let text = update["content"]["text"].as_str().unwrap_or("");
+                self.terminal.print(Style::Bold, &format!("> {text}"));
             }
             _ => {}
         }
@@ -82,15 +94,38 @@ impl Host<'_> {
                     .filter_map(|method| method["name"].as_str())
                     .map(str::to_owned)
                     .collect();
-                let params = protocol::new_session(&self.session.cwd);
-                self.request(Request::NewSession, "session/new", &params)
+                let opening = protocol::opening(&result["agentCapabilities"]);
+                self.session.resumable = opening.is_some();
+                let cwd = &self.session.cwd;
+                let Some(id) = &self.session.id else {
+                    let params = protocol::new_session(cwd);
+                    return self.request(Request::NewSession, "session/new", &params);
+                };
+                let params = protocol::open_session(id, cwd);
+                let Some(method) = opening else {
+                    return self.lost("the agent cannot reopen its sessions any more");
+                };
+                self.request(Request::OpenSession(Answer::default()), method, &params)
             }
             Request::NewSession => {
                 self.refused("start a session", error)?;
                 let id = response["result"]["sessionId"]
                     .as_str()
                     .context("the agent started a session without an ID")?;
-                self.begin(id.to_owned())
+                self.session.id = Some(id.to_owned());
+                self.begin(false)
+            }
+            Request::OpenSession(_) => {
+                self.terminal.end_stream();
+                match self.refused("reopen its session", error) {
+                    Err(e)
+                        if error
+                            .is_some_and(|e| e["code"] != protocol::AUTHENTICATION_REQUIRED) =>
+                    {
+                        self.lost(&e.to_string())
+                    }
+                    opened => opened.and_then(|()| self.begin(true)),
+                }
             }
             Request::Prompt(turn) => {
                 match error {
@@ -106,6 +141,12 @@ impl Host<'_> {
                 self.take_prompt()
             }
         }
+    }
+
+    /// Stops the host because no later one can reopen the conversation either.
+    fn lost(&mut self, why: &str) -> Result<()> {
+        self.session.fail_waiting(why)?;
+        bail!("{why}")
     }
 
     fn refused(&self, what: &str, error: Option<&Value>) -> Result<()> {

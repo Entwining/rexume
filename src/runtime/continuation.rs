@@ -22,7 +22,7 @@ pub fn continuation_prompt(instance: &str, block: &str, tasks: &[String]) -> Str
 }
 
 /// A continuation prompt's token holds a `/`, which no notice or request ID, a UUID, does.
-pub(super) fn is_continuation(token: &str) -> bool {
+pub fn is_continuation(token: &str) -> bool {
     token.contains('/')
 }
 

@@ -279,6 +279,7 @@ fn a_signal_leaves_the_turn_open_and_ends_the_agents_input() {
         let exit = record.pop().unwrap();
         assert_eq!(exit["reason"], "signal");
         assert_eq!(exit["signal"], format!("SIG{signal}"));
+        assert_eq!(exit["pid"], host.process.0.id());
         assert_eq!(record.pop().unwrap()["type"], "prompt");
         assert!(host.reads_lines());
         std::fs::write(go, "").unwrap();

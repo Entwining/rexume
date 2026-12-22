@@ -200,7 +200,7 @@ impl Host<'_> {
             } else if running.is_some_and(|turn| operation == Operation::cancel_of(&dir, &turn)) {
                 self.cancel(claimed)?;
             } else {
-                claimed.over()?;
+                self.session.close(&operation, claimed)?;
             }
         }
         self.go_on()

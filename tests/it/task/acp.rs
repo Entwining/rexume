@@ -1,5 +1,6 @@
 mod control;
 mod end;
+mod restore;
 
 use std::path::PathBuf;
 
@@ -26,34 +27,7 @@ impl Worker {
     }
 
     fn run(world: Orchestration, log: PathBuf, prompt: &str, agent: &[String]) -> Self {
-        let path = format!(
-            "PATH={}:/usr/bin:/bin",
-            rex_bin().parent().unwrap().display()
-        );
-        let state = world.state.to_str().unwrap();
-        let mut args = vec![
-            "start",
-            "--key",
-            "acp",
-            "--title",
-            "scripted",
-            "--interactive",
-            "--",
-        ];
-        args.extend([
-            "env",
-            &path,
-            REXUME,
-            "acp",
-            "--state-dir",
-            state,
-            prompt,
-            "--",
-        ]);
-        args.extend(agent.iter().map(String::as_str));
-        let started = task(&world.server, &world.state, &world.owner, &args);
-        let field = |name: &str| started[name].as_str().unwrap().to_owned();
-        let (id, block) = (field("id"), field("worker"));
+        let (id, block) = start(&world, "scripted", prompt, agent);
         Self {
             world,
             id,
@@ -129,11 +103,30 @@ impl Worker {
     }
 
     fn wait_status(&self, status: &str) {
-        let read = format!("SELECT status FROM block WHERE lineage = '{}'", self.block);
+        let read = format!(
+            "SELECT status FROM block WHERE lineage = '{}' AND status NOT NULL",
+            self.block
+        );
         wait_until(status, WAIT, || {
             query::<String>(&self.world.state, &read).filter(|s| s == status)
         });
     }
+}
+
+/// Starts a worker of `agent`; returns its task and its pane.
+fn start(world: &Orchestration, title: &str, prompt: &str, agent: &[String]) -> (String, String) {
+    let path = format!(
+        "PATH={}:/usr/bin:/bin",
+        rex_bin().parent().unwrap().display()
+    );
+    let state = world.state.to_str().unwrap();
+    let mut args = vec!["start", "--key", title, "--title", title, "--interactive"];
+    args.extend(["--", "env", &path, REXUME, "acp"]);
+    args.extend(["--state-dir", state, prompt, "--"]);
+    args.extend(agent.iter().map(String::as_str));
+    let started = task(&world.server, &world.state, &world.owner, &args);
+    let field = |name: &str| started[name].as_str().unwrap().to_owned();
+    (field("id"), field("worker"))
 }
 
 fn completed(result: &str, request: Option<&str>) -> (String, Option<String>, Option<String>) {
