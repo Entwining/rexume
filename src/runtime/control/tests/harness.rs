@@ -30,12 +30,13 @@ impl Owner<'_> {
 
     /// An intent already there when the integration starts.
     pub fn intend(&self, control: &Control) -> Result<()> {
-        self.operation(&self.state(), control)?.intend()
+        self.operation(&self.state(), control)?.intend(None)
     }
 
     /// An intent the harness publishes when it gets to it.
     pub fn stage(&self, control: &Control) -> Result<()> {
-        self.operation(&self.home.join("staged"), control)?.intend()
+        self.operation(&self.home.join("staged"), control)?
+            .intend(None)
     }
 
     pub fn sees(&self, control: &Control) -> Result<Value> {

@@ -25,6 +25,8 @@ fn a_turn_whose_cancel_was_requested_is_not_continued() -> Result<()> {
         request_cancel(Runtime::Claude, dir, "b-conversation", "p0")
     })?;
     assert_eq!((start, plan.turn.as_deref()), (Start::Continue, Some("p1")));
+    // Nothing took this one up before Claude Code was gone. The owner asked for the turn to stop all
+    // the same, and only a worker whose integration takes cancels up is asked.
     let (start, plan) = planned(&[], |dir| {
         request_cancel(Runtime::Claude, dir, "b-conversation", "p1")
     })?;

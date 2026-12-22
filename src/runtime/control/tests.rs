@@ -28,7 +28,7 @@ pub(crate) fn request_cancel(
     let cancel = Control::Cancel { turn };
     Operation::new(runtime, state_dir, native_id, &cancel)
         .unwrap()
-        .intend()
+        .intend(None)
 }
 
 pub(crate) fn claim_cancel(
@@ -199,7 +199,7 @@ fn an_operations_state_follows_from_its_files() {
 fn one_of_two_racing_claims_wins_and_the_other_writes_nothing() -> Result<()> {
     for _ in 0..20 {
         let dir = tempfile::tempdir()?;
-        operation(dir.path(), &answer("y")).intend()?;
+        operation(dir.path(), &answer("y")).intend(None)?;
         let ready = Barrier::new(2);
         let won: Vec<bool> = std::thread::scope(|scope| {
             [Winner::Owner, Winner::Pane { option: "x" }]
@@ -236,7 +236,7 @@ fn a_claim_and_its_end_are_what_the_owner_reads() -> Result<()> {
         cancel.claim(Winner::Owner).is_err(),
         "nothing was requested"
     );
-    cancel.intend()?;
+    cancel.intend(None)?;
     assert!(cancel.has_intent());
     let claimed = cancel.claim(Winner::Owner)?.unwrap();
     assert_eq!(state(&cancel), Some(json!({"state": "claimed"})));
@@ -283,7 +283,7 @@ fn a_resumed_conversation_closes_what_nothing_took_up_and_leaves_the_rest() -> R
     let claimed = Control::Cancel { turn: "t2" };
     let claimed = operation(dir.path(), &claimed);
     for operation in [&cancel, &answered, &claimed] {
-        operation.intend()?;
+        operation.intend(None)?;
     }
     claimed.claim(Winner::Owner)?;
     close_left(Runtime::Omp, dir.path(), "c")?;

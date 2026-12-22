@@ -1,5 +1,4 @@
-//! The side of an operation's files that resolves a request or stops a turn: the integration, or
-//! the owner's command where that sends the control itself.
+//! The side of an operation's files that resolves a request or stops a turn: the integration's.
 
 use std::path::Path;
 
@@ -54,6 +53,11 @@ impl Operation {
         Self::named(dir, format!("cancel-{turn}"))
     }
 
+    /// The turn, when the operation cancels one.
+    pub fn cancelled_turn(&self) -> Option<&str> {
+        self.name.strip_prefix("cancel-")
+    }
+
     fn named(dir: &Path, name: String) -> Self {
         Self {
             dir: dir.to_owned(),
@@ -83,6 +87,12 @@ impl Operation {
         }))
     }
 
+    /// Whether another pane than `block` was asked, which can have the same conversation open.
+    pub fn is_for_another(&self, block: Option<&str>) -> Result<bool> {
+        let asked = self.intended()?.block;
+        Ok(asked.is_some() && asked.as_deref() != block)
+    }
+
     fn intended(&self) -> Result<Intent> {
         self.read("intent")
             .with_context(|| format!("no intent for {}", self.name))?
@@ -92,7 +102,7 @@ impl Operation {
 impl Claimed {
     /// Ends an operation whose request is not presented, or whose turn does not run, any more.
     pub fn over(self) -> Result<()> {
-        let reason = if self.operation.name.starts_with("cancel-") {
+        let reason = if self.operation.cancelled_turn().is_some() {
             "not_running"
         } else {
             "not_pending"
@@ -121,7 +131,7 @@ pub fn close_left(runtime: Runtime, state_dir: &Path, native_id: &str) -> Result
         let Some(claimed) = operation.claim(Winner::Owner)? else {
             continue;
         };
-        if operation.name.starts_with("cancel-") {
+        if operation.cancelled_turn().is_some() {
             claimed.done(Outcome::Closed, Some("turn_cut_off"))?;
         } else {
             claimed.over()?;

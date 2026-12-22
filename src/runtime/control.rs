@@ -13,14 +13,13 @@ pub(crate) mod tests;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::input_request::Source;
-use super::{Runtime, Target, claude, inbox};
+use super::{Runtime, inbox};
 use crate::proc;
 use crate::store::{create_private_dir, now_ms};
 
@@ -44,31 +43,15 @@ impl Runtime {
     pub fn control_dir(self, state_dir: &Path, native_id: &str) -> PathBuf {
         inbox::dir(&state_dir.join(self.as_str()).join("control"), native_id)
     }
-
-    /// Called once the control's intent is published and while nothing has claimed it. An integration
-    /// that watches its conversation's control directory claims there itself, and nothing is sent from
-    /// here; for one that does not, this claims and sends the control, and waits until `until` for
-    /// what shows how it ended. An error means nothing was sent.
-    pub fn control(
-        self,
-        target: &Target,
-        state_dir: &Path,
-        control: &Control,
-        until: Instant,
-    ) -> Result<()> {
-        match (self, control) {
-            (Self::Claude, Control::Cancel { turn }) => {
-                claude::cancel(target, state_dir, turn, until)
-            }
-            _ => Ok(()),
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Intent {
     #[serde(skip_serializing_if = "Option::is_none")]
     option: Option<String>,
+    /// The worker's pane as `REX_BLOCK` names it there; an integration's own intent has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block: Option<String>,
     at: i64,
 }
 
@@ -184,10 +167,11 @@ impl Operation {
 
     /// Publishes the intent, unless the operation has files already. An answer fails when the owner
     /// chose another option before.
-    pub fn intend(&self) -> Result<()> {
+    pub fn intend(&self, block: Option<&str>) -> Result<()> {
         if self.look()?.is_none() {
             let intent = Intent {
                 option: self.option.clone(),
+                block: block.map(str::to_owned),
                 at: now_ms(),
             };
             self.publish("intent", &intent)?;
@@ -265,8 +249,7 @@ impl Operation {
                 },
                 true,
             ),
-            // A command that claims the operation itself writes `done` before it looks, if at all.
-            None if runs => look(State::Claimed, claim.pid == i64::from(std::process::id())),
+            None if runs => look(State::Claimed, false),
             None => look(State::Unknown, false),
         }
     }

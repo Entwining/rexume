@@ -11,7 +11,7 @@ use super::request::{self, Worker};
 use super::{VERSION, caller, owned, turns};
 use crate::event::{Queue, Token};
 use crate::runtime::control::{Control, Operation, State};
-use crate::runtime::{InputRequest, Runtime, Target, Turn};
+use crate::runtime::{InputRequest, Runtime, Turn};
 use crate::store::Store;
 
 #[derive(Serialize)]
@@ -31,7 +31,7 @@ pub fn cancel(
 ) -> Result<(Value, State)> {
     let store = Store::open(state_dir)?;
     owned(store.conn(), id, &caller(&store)?)?;
-    let (turn, state) = cancel_turn(&store, id, turn, timeout, Runtime::control)?;
+    let (turn, state) = cancel_turn(&store, id, turn, timeout)?;
     let printed = serde_json::to_value(Cancel {
         version: VERSION,
         task_id: id,
@@ -49,7 +49,6 @@ fn cancel_turn(
     id: &str,
     requested: Option<&str>,
     timeout: Duration,
-    send: impl Fn(Runtime, &Target, &Path, &Control, Instant) -> Result<()>,
 ) -> Result<(Option<String>, State)> {
     let Some((runtime, native_id)) = conversation(store.conn(), id)? else {
         return Ok((requested.map(str::to_owned), unsupported(NOT_INTERACTIVE)));
@@ -61,22 +60,18 @@ fn cancel_turn(
         (None, Some(Turn::Open { reference })) => reference.clone(),
         (None, _) => None,
     };
-    let control = turn.as_deref().map(|turn| Control::Cancel { turn });
-    let operation = control.and_then(|control| {
-        let operation = Operation::new(runtime, store.dir(), &native_id, &control)?;
-        Some((control, operation))
+    let operation = turn.as_deref().and_then(|turn| {
+        Operation::new(runtime, store.dir(), &native_id, &Control::Cancel { turn })
     });
     let state = match operation {
-        Some((control, operation)) if operation.look()?.is_some() => {
-            carry_out(store, worker, &control, &operation, timeout, send)?
+        Some(operation) if operation.look()?.is_some() => {
+            carry_out(&operation, worker.as_ref(), timeout)?
         }
         operation => match (reachable(worker.as_ref(), "cancel"), open, operation) {
             (Err(reason), ..) => unsupported(&reason),
             (_, None, _) => bail!("the record of task {id}'s worker cannot be read"),
-            (_, Some(Turn::Open { reference }), Some((control, operation)))
-                if reference == turn =>
-            {
-                carry_out(store, worker, &control, &operation, timeout, send)?
+            (_, Some(Turn::Open { reference }), Some(operation)) if reference == turn => {
+                carry_out(&operation, worker.as_ref(), timeout)?
             }
             (_, Some(Turn::Open { reference }), _) if reference.is_none() || reference == turn => {
                 unsupported("the worker's record gives its turn no name a cancel can use")
@@ -106,7 +101,7 @@ pub fn answer(
 ) -> Result<(Value, State)> {
     let store = Store::open(state_dir)?;
     owned(store.conn(), id, &caller(&store)?)?;
-    let state = answer_request(&store, id, (request, option), timeout, Runtime::control)?;
+    let state = answer_request(&store, id, (request, option), timeout)?;
     let printed = serde_json::to_value(Answer {
         version: VERSION,
         task_id: id,
@@ -123,7 +118,6 @@ fn answer_request(
     id: &str,
     (request, option): (&str, &str),
     timeout: Duration,
-    send: impl Fn(Runtime, &Target, &Path, &Control, Instant) -> Result<()>,
 ) -> Result<State> {
     let Some((runtime, native_id)) = conversation(store.conn(), id)? else {
         return Ok(unsupported(NOT_INTERACTIVE));
@@ -148,7 +142,7 @@ fn answer_request(
             "request {request} offers no option {option}"
         );
     }
-    carry_out(store, worker, &control, &operation, timeout, send)
+    carry_out(&operation, worker.as_ref(), timeout)
 }
 
 /// The request the task's open blocked episode shows its owner.
@@ -192,14 +186,14 @@ fn conversation(conn: &Connection, id: &str) -> Result<Option<(Runtime, String)>
     Ok(runtime.zip(native_id).filter(|_| interactive))
 }
 
-/// The worker, or why no control named `control` can reach it.
-fn reachable<'a>(worker: Option<&'a Worker>, control: &str) -> Result<&'a Worker, String> {
+/// Why no control named `control` can reach it.
+fn reachable(worker: Option<&Worker>, control: &str) -> Result<(), String> {
     let worker = worker
         .filter(|worker| worker.in_pane)
         .ok_or("no process runs the worker's conversation in its pane")?;
     let declared = worker.transport.get("controls").and_then(Value::as_array);
     if declared.is_some_and(|controls| controls.iter().any(|name| name == control)) {
-        return Ok(worker);
+        return Ok(());
     }
     Err(format!(
         "the worker's {} integration did not report that it handles `{control}`",
@@ -208,32 +202,12 @@ fn reachable<'a>(worker: Option<&'a Worker>, control: &str) -> Result<&'a Worker
 }
 
 /// Requests the operation unless its files show that it was requested or settled before, and waits
-/// for its outcome. It is sent only while nothing has claimed it.
-fn carry_out(
-    store: &Store,
-    worker: Option<Worker>,
-    control: &Control,
-    operation: &Operation,
-    timeout: Duration,
-    send: impl Fn(Runtime, &Target, &Path, &Control, Instant) -> Result<()>,
-) -> Result<State> {
+/// for its outcome. The worker's integration takes it up.
+fn carry_out(operation: &Operation, worker: Option<&Worker>, timeout: Duration) -> Result<State> {
     let until = Instant::now()
         .checked_add(timeout)
         .context("the wait timeout is too large")?;
-    operation.intend()?;
-    if let Ok(worker) = reachable(worker.as_ref(), control.name())
-        && operation
-            .look()?
-            .is_some_and(|look| look.state == State::Pending)
-    {
-        send(
-            worker.runtime,
-            &worker.target(),
-            store.dir(),
-            control,
-            until,
-        )?;
-    }
+    operation.intend(worker.and_then(|worker| worker.block.as_deref()))?;
     settle(operation, until)
 }
 

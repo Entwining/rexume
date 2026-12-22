@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::io::Write as _;
 
 use serde_json::json;
@@ -29,53 +28,41 @@ fn cancel_operation(dir: &Path, turn: &str) -> Operation {
     Operation::new(Runtime::Claude, dir, "worker", &cancel).unwrap()
 }
 
-fn nothing_sent(_: Runtime, _: &Target, _: &Path, _: &Control, _: Instant) -> Result<()> {
-    bail!("a control was sent")
-}
-
 #[test]
-fn a_cancel_is_sent_once_and_its_outcome_stays_readable() -> Result<()> {
+fn a_cancel_is_asked_for_once_and_its_outcome_stays_readable() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut transcript = record(&[PROMPT])?;
     let store = world(dir.path(), transcript.path(), &json!(["cancel"]))?;
-    let sends = Cell::new(0);
-    let stand_in =
-        |runtime: Runtime, target: &Target, dir: &Path, control: &Control, _: Instant| {
-            let Control::Cancel { turn } = control else {
-                bail!("not a cancel");
-            };
-            sends.set(sends.get() + 1);
-            claim_cancel(runtime, dir, target.native_id, turn)
-        };
-    let cancelled = |turn: Option<&str>| cancel_turn(&store, "t", turn, NOW, stand_in);
-    let claimed = (Some("p1".to_owned()), State::Claimed);
-    assert_eq!(cancelled(None)?, claimed);
-    assert_eq!(cancelled(None)?, claimed);
-    assert_eq!(cancelled(Some("p1"))?, claimed);
-    assert_eq!(sends.get(), 1);
+    let cancelled = |turn: Option<&str>| cancel_turn(&store, "t", turn, NOW);
+    let is = |state| (Some("p1".to_owned()), state);
+    assert_eq!(cancelled(None)?, is(State::Pending));
+    assert_eq!(cancelled(None)?, is(State::Pending));
+    claim_cancel(Runtime::Claude, dir.path(), "worker", "p1")?;
+    assert_eq!(cancelled(None)?, is(State::Claimed));
     // The turn ended and its process is gone, and the claim still tells what became of it.
     writeln!(transcript, "{ANSWER}")?;
     store
         .conn()
         .execute_batch("DELETE FROM occupant WHERE block_lineage = 'b'")?;
-    assert_eq!(cancelled(Some("p1"))?, claimed);
-    assert_eq!(sends.get(), 1);
+    assert_eq!(cancelled(Some("p1"))?, is(State::Claimed));
     Ok(())
 }
 
 #[test]
-fn a_cancel_nothing_took_up_is_sent_again() -> Result<()> {
+fn a_cancel_names_the_pane_the_worker_is_in_now() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT])?;
     let store = world(dir.path(), transcript.path(), &json!(["cancel"]))?;
-    let failed = cancel_turn(&store, "t", None, NOW, nothing_sent);
-    assert!(failed.is_err_and(|e| e.to_string().contains("a control was sent")));
-    let sends = Cell::new(0);
-    let state = cancel_turn(&store, "t", None, NOW, |_, _, _, _, _| {
-        sends.set(sends.get() + 1);
-        Ok(())
-    })?;
-    assert_eq!((state.1, sends.get()), (State::Pending, 1));
+    store.conn().execute_batch(
+        "INSERT INTO live SELECT instance_id, 'block:now', lineage FROM block WHERE lineage = 'b';
+         INSERT INTO live VALUES ('before', 'b', 'b')",
+    )?;
+    cancel_turn(&store, "t", None, NOW)?;
+    let intent = cancel_operation(dir.path(), "p1")
+        .dir()
+        .join("cancel-p1.intent");
+    let intent: Value = serde_json::from_slice(&std::fs::read(intent)?)?;
+    assert_eq!(intent["block"], "block:now");
     Ok(())
 }
 
@@ -84,7 +71,7 @@ fn a_wait_too_long_to_end_requests_nothing() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT])?;
     let store = world(dir.path(), transcript.path(), &json!(["cancel"]))?;
-    assert!(cancel_turn(&store, "t", None, Duration::MAX, nothing_sent).is_err());
+    assert!(cancel_turn(&store, "t", None, Duration::MAX).is_err());
     assert!(!Runtime::Claude.control_dir(dir.path(), "worker").exists());
     Ok(())
 }
@@ -94,7 +81,7 @@ fn a_cancel_names_a_turn_that_ended_and_leaves_the_next_one_alone() -> Result<()
     let dir = tempfile::tempdir()?;
     let mut transcript = record(&[PROMPT, ANSWER])?;
     let store = world(dir.path(), transcript.path(), &json!(["cancel"]))?;
-    let cancelled = |turn: Option<&str>| cancel_turn(&store, "t", turn, NOW, nothing_sent);
+    let cancelled = |turn: Option<&str>| cancel_turn(&store, "t", turn, NOW);
     let not_running = |turn: Option<&str>| (turn.map(str::to_owned), State::closed("not_running"));
     assert_eq!(cancelled(None)?, not_running(None));
     writeln!(transcript, "{PROMPT_2}")?;
@@ -129,7 +116,7 @@ fn a_worker_that_cannot_take_a_cancel_is_unsupported() -> Result<()> {
         let transcript = record(&[prompt])?;
         let store = world(dir.path(), transcript.path(), &controls)?;
         store.conn().execute_batch(change)?;
-        let (_, state) = cancel_turn(&store, "t", None, NOW, nothing_sent)?;
+        let (_, state) = cancel_turn(&store, "t", None, NOW)?;
         assert_eq!(state, unsupported(expected));
         assert!(!Runtime::Claude.control_dir(dir.path(), "worker").exists());
     }
@@ -146,7 +133,7 @@ fn concurrent_cancels_leave_one_intent() -> Result<()> {
         let cancel = || {
             let store = Store::open(dir.path())?;
             ready.wait();
-            cancel_turn(&store, "t", None, NOW, |_, _, _, _, _| Ok(()))
+            cancel_turn(&store, "t", None, NOW)
         };
         for thread in [scope.spawn(cancel), scope.spawn(cancel)] {
             let (turn, state) = thread.join().unwrap()?;
@@ -190,14 +177,4 @@ fn the_wait_goes_on_for_an_end_whose_claimant_cannot_be_seen() -> Result<()> {
         );
         Ok(())
     })
-}
-
-#[test]
-fn the_wait_ends_at_once_for_a_claim_of_its_own() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    request_cancel(Runtime::Claude, dir.path(), "worker", "p1")?;
-    claim_cancel(Runtime::Claude, dir.path(), "worker", "p1")?;
-    let operation = cancel_operation(dir.path(), "p1");
-    assert_eq!(settle(&operation, Instant::now() + LONG)?, State::Claimed);
-    Ok(())
 }

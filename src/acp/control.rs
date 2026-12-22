@@ -215,7 +215,7 @@ impl Host<'_> {
             return Ok(false);
         };
         let operation = Operation::cancel_of(&dir, &turn.number.to_string());
-        operation.intend()?;
+        operation.intend(None)?;
         if let Some(claimed) = operation.claim(Winner::Owner)? {
             self.cancel(claimed)?;
         }

@@ -1,4 +1,4 @@
-mod cancel;
+pub mod cancel;
 pub mod launch;
 pub mod permission;
 
@@ -14,7 +14,6 @@ use super::lines::last_record;
 use super::{Conversation, Runtime, Sealed, Sent, Span, Target, Turn, control, text_at};
 use crate::rex::{require_str, str_at};
 use crate::store::new_id;
-pub use cancel::cancel;
 
 pub const PLUGIN: &str = include_str!("claude/plugin.ts");
 

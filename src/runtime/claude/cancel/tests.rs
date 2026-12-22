@@ -1,105 +1,140 @@
-use std::io::{BufRead as _, BufReader, Read as _};
-use std::os::unix::net::UnixListener;
-use std::time::Duration;
+use std::io::{BufRead as _, BufReader, PipeWriter};
+use std::os::fd::OwnedFd;
+use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value, json};
+use anyhow::Context as _;
+use serde_json::{Value, json};
 
 use super::super::append;
 use super::super::tests::{ANSWER, ANSWER_2, PROMPT, PROMPT_2};
 use super::*;
-use crate::runtime::control::State;
+use crate::runtime::control::tests::{claim_cancel, request_cancel};
+use crate::runtime::control::{Control, Operation, State};
 use crate::runtime::tests::transcript;
 
-const LONG: Duration = Duration::from_secs(20);
-
-fn worker(dir: &Path) -> Map<String, Value> {
-    let socket = json!({ "messaging_socket": dir.join("s.sock").to_string_lossy() });
-    socket.as_object().unwrap().clone()
+/// Claude Code's side of a running `rexume claude-cancel`: what it is told, and its hold on it.
+struct Canceller {
+    dir: tempfile::TempDir,
+    told: std::sync::mpsc::Receiver<String>,
+    input: PipeWriter,
+    process: std::thread::JoinHandle<Result<()>>,
 }
 
-fn cancel_p1(dir: &Path, wait: Duration) -> Result<()> {
-    let target = Target {
-        native_id: "s",
-        transport: &worker(dir),
-    };
-    let cancel = Control::Cancel { turn: "p1" };
-    Runtime::Claude.control(&target, dir, &cancel, Instant::now() + wait)
-}
-
-fn operation(dir: &Path) -> Operation {
-    let cancel = Control::Cancel { turn: "p1" };
-    Operation::new(Runtime::Claude, dir, "s", &cancel).unwrap()
-}
-
-fn state(dir: &Path) -> Result<State> {
-    Ok(operation(dir).look()?.unwrap().state)
-}
-
-/// Runs a cancel of `p1` with Claude Code's side of it: `ends` is recorded once the line arrived.
-fn cancelled(ends: Option<Value>, wait: Duration) -> Result<State> {
-    let dir = tempfile::tempdir()?;
-    append(dir.path(), "s", &serde_json::from_str(PROMPT)?)?;
-    operation(dir.path()).intend()?;
-    let listener = UnixListener::bind(dir.path().join("s.sock"))?;
-    std::thread::scope(|scope| {
-        let claude = scope.spawn(|| -> Result<Value> {
-            let mut line = String::new();
-            BufReader::new(listener.accept()?.0).read_line(&mut line)?;
-            anyhow::ensure!(state(dir.path())? == State::Claimed, "sent without a claim");
-            if let Some(ends) = ends {
-                append(dir.path(), "s", &ends)?;
-            }
-            Ok(serde_json::from_str(&line)?)
+impl Canceller {
+    /// Started on a conversation whose turn `p1` runs, after `before` acted on its state directory.
+    fn start(before: impl FnOnce(&Path) -> Result<()>) -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        record_line(dir.path(), PROMPT)?;
+        before(dir.path())?;
+        let (read, input) = std::io::pipe()?;
+        let (out, mut told) = std::io::pipe()?;
+        let state_dir = dir.path().to_owned();
+        let process = std::thread::spawn(move || {
+            let conversation = (state_dir.as_path(), "s", Some("block:worker"));
+            follow(conversation, &File::from(OwnedFd::from(read)), &mut told)
         });
-        cancel_p1(dir.path(), wait)?;
-        let content = "[rexume cancel p1]";
-        assert_eq!(
-            claude.join().unwrap()?,
-            json!({ "type": "user", "message": { "role": "user", "content": content } })
-        );
-        anyhow::Ok(())
-    })?;
-    state(dir.path())
-}
-
-#[test]
-fn a_cancel_ends_as_the_record_shows_the_turn_ended() -> Result<()> {
-    let interrupt = json!({ "event": "interrupt", "prompt_id": "p1" });
-    let failure = json!({ "event": "failure", "prompt_id": "p1", "text": "overloaded" });
-    for end in [interrupt, failure] {
-        let outcome = Outcome::Cancelled;
-        assert_eq!(cancelled(Some(end), LONG)?, State::Confirmed { outcome });
+        let (hear, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines() {
+                hear.send(line.unwrap()).unwrap();
+            }
+        });
+        Ok(Self {
+            dir,
+            told: heard,
+            input,
+            process,
+        })
     }
-    let answer = serde_json::from_str(ANSWER)?;
-    assert_eq!(
-        cancelled(Some(answer), LONG)?,
-        State::closed("turn_completed")
-    );
-    // Nothing tells whether Claude Code took it.
-    assert_eq!(cancelled(None, Duration::ZERO)?, State::Claimed);
+
+    fn told(&self) -> Result<String> {
+        let line = self.told.recv_timeout(Duration::from_secs(20));
+        line.context("nothing was told")
+    }
+
+    /// The state of the cancel of `turn` once `reached` accepts it.
+    fn state(&self, turn: &str, reached: impl Fn(&State) -> bool) -> Result<State> {
+        let cancel = Control::Cancel { turn };
+        let operation = Operation::new(Runtime::Claude, self.dir.path(), "s", &cancel).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let state = operation.look()?.context("no such cancel")?.state;
+            if reached(&state) {
+                return Ok(state);
+            }
+            anyhow::ensure!(Instant::now() < until, "still {state:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn end(self) -> Result<Vec<String>> {
+        drop(self.input);
+        self.process.join().unwrap()?;
+        Ok(self.told.iter().collect())
+    }
+}
+
+fn record_line(state_dir: &Path, line: &str) -> Result<()> {
+    append(state_dir, "s", &serde_json::from_str::<Value>(line)?)
+}
+
+fn request(state_dir: &Path, turn: &str) -> Result<()> {
+    request_cancel(Runtime::Claude, state_dir, "s", turn)
+}
+
+#[test]
+fn each_cancel_is_claimed_before_claude_code_is_told_and_ends_as_the_record_shows() -> Result<()> {
+    let interrupt = json!({ "event": "interrupt", "prompt_id": "p1" }).to_string();
+    let failure = json!({ "event": "failure", "prompt_id": "p1", "text": "busy" }).to_string();
+    let cancelled = || State::Confirmed {
+        outcome: Outcome::Cancelled,
+    };
+    for (end, expected) in [
+        (interrupt.as_str(), cancelled()),
+        (failure.as_str(), cancelled()),
+        (ANSWER, State::closed("turn_completed")),
+    ] {
+        let claude = Canceller::start(|_| Ok(()))?;
+        request(claude.dir.path(), "p1")?;
+        assert_eq!(claude.told()?, "p1");
+        assert_eq!(claude.state("p1", |_| true)?, State::Claimed);
+        record_line(claude.dir.path(), end)?;
+        assert_eq!(claude.state("p1", |s| *s != State::Claimed)?, expected);
+        // The process goes on for the conversation's next turn.
+        record_line(claude.dir.path(), PROMPT_2)?;
+        request(claude.dir.path(), "p2")?;
+        assert_eq!(claude.told()?, "p2");
+        assert!(claude.end()?.is_empty());
+    }
     Ok(())
 }
 
 #[test]
-fn a_cancel_another_command_claimed_is_not_sent_again() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let operation = operation(dir.path());
-    operation.intend()?;
-    let listener = UnixListener::bind(dir.path().join("s.sock"))?;
-    assert!(operation.claim(Winner::Owner)?.is_some());
-    cancel_p1(dir.path(), LONG)?;
-    let mut sent = String::new();
-    listener.accept()?.0.read_to_string(&mut sent)?;
-    assert_eq!(sent, "");
+fn a_cancel_asked_for_before_the_process_ran_is_taken_up_and_a_claimed_one_is_not() -> Result<()> {
+    let claude = Canceller::start(|dir| request(dir, "p1"))?;
+    assert_eq!(claude.told()?, "p1");
+    assert!(claude.end()?.is_empty());
+    let claude = Canceller::start(|dir| {
+        request(dir, "p1")?;
+        claim_cancel(Runtime::Claude, dir, "s", "p1")
+    })?;
+    assert!(claude.end()?.is_empty());
     Ok(())
 }
 
 #[test]
-fn a_cancel_that_cannot_be_sent_is_not_claimed() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    operation(dir.path()).intend()?;
-    assert!(cancel_p1(dir.path(), LONG).is_err());
-    assert_eq!(state(dir.path())?, State::Pending);
+fn a_cancel_that_names_another_pane_is_left_to_it() -> Result<()> {
+    let claude = Canceller::start(|dir| {
+        for (turn, block) in [("p1", "block:other"), ("p2", "block:worker")] {
+            let cancel = Control::Cancel { turn };
+            let operation = Operation::new(Runtime::Claude, dir, "s", &cancel).unwrap();
+            operation.intend(Some(block))?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(claude.told()?, "p2");
+    assert_eq!(claude.state("p1", |_| true)?, State::Pending);
+    assert!(claude.end()?.is_empty());
     Ok(())
 }
 
@@ -126,11 +161,7 @@ fn only_the_named_turns_end_ends_the_wait() -> Result<()> {
         (vec![PROMPT_2, ANSWER_2], None),
     ] {
         let record = transcript(&lines);
-        assert_eq!(
-            end_of("p1", record.path(), Instant::now())?,
-            end,
-            "{lines:?}"
-        );
+        assert_eq!(End::new("p1", record.path()).read()?, end, "{lines:?}");
     }
     Ok(())
 }
