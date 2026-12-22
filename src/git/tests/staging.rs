@@ -2,8 +2,10 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
-use super::{fake_lfs, git, holds, left, lfs_repository, objects, random, repository, write};
-use crate::git::{BUDGET, Capture, worktree};
+use super::{
+    TEST_BUDGET, fake_lfs, git, holds, left, lfs_repository, objects, random, repository, write,
+};
+use crate::git::{Capture, worktree};
 
 #[test]
 fn a_file_changed_as_the_index_was_written_is_found() -> Result<()> {
@@ -31,7 +33,7 @@ fn a_capture_writes_only_its_lock_file_before_it_stages() -> Result<()> {
     git(&repo, &["add", "big.bin"])?;
     git(&repo, &["commit", "-qm", "big"])?;
     write(&repo.join("big.bin"), "x\n")?;
-    let capture = Capture::list(&worktree(&repo)?, state.path(), BUDGET)?;
+    let capture = Capture::list(&worktree(&repo)?, state.path(), TEST_BUDGET)?;
     assert_eq!(capture.estimate(), 2);
     let lock = std::ffi::OsString::from(format!("{}.lock", capture.id()));
     assert_eq!(left(state.path())?, [lock]);
@@ -46,7 +48,7 @@ fn a_capture_keeps_its_objects_only_whole_and_once() -> Result<()> {
     write(&repo.join("new.txt"), "untracked\n")?;
     let top = worktree(&repo)?;
     holds(root.path(), &repo, state.path())?.expect("a tree");
-    let mut again = Capture::list(&top, state.path(), BUDGET)?;
+    let mut again = Capture::list(&top, state.path(), TEST_BUDGET)?;
     assert_eq!(again.stage()?.1, 0, "the second capture wrote objects");
     drop(again);
     // A nested repository without a commit fails `git add` after it stored the files before it.
@@ -69,10 +71,12 @@ fn a_file_grown_after_the_listing_gets_no_snapshot() -> Result<()> {
         tempfile::tempdir()?,
     );
     let grow = format!(
-        "head -c {} /dev/urandom >> grow.txt\nprintf '0013status=success\\n000000000000'\ncat >/dev/null",
+        "head -c {} /dev/zero >> grow.txt\nprintf '0013status=success\\n000000000000'\ncat >/dev/null",
         crate::git::CONTENT_LIMIT + (1 << 20)
     );
     let repo = lfs_repository(root.path(), &fake_lfs(tools.path(), &grow)?)?;
+    // Git stores the zeros at their full size, and spends none of the capture's budget compressing.
+    git(&repo, &["config", "core.compression", "0"])?;
     write(&repo.join("a.bin"), "changed\n")?;
     write(&repo.join("grow.txt"), "small\n")?;
     let before = objects(state.path())?;

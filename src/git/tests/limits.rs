@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use super::{fake_lfs, left, lfs_repository, objects, repository, write};
+use super::{TEST_BUDGET, fake_lfs, left, lfs_repository, objects, repository, write};
 use crate::git::run::Git;
-use crate::git::{BUDGET, Capture, PATH_LIMIT, worktree};
+use crate::git::{Capture, PATH_LIMIT, worktree};
 
 #[test]
 fn a_snapshot_ends_with_its_processes_at_its_deadline() -> Result<()> {
@@ -80,7 +80,7 @@ fn a_snapshot_takes_no_more_than_its_paths() -> Result<()> {
 
 #[test]
 fn a_note_quotes_the_beginning_of_what_a_command_printed() -> Result<()> {
-    let mut git = Git::new(BUDGET)?;
+    let mut git = Git::new(TEST_BUDGET)?;
     let print = "printf start >&2; head -c 5000000 /dev/zero | tr '\\0' e >&2; exit 3";
     let ran = git.run(Command::new("sh"), &["-c", print], Stdio::null(), false)?;
     let quoted = ran.stderr.as_deref().unwrap_or_default();
