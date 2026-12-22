@@ -1,4 +1,4 @@
-// A TUI showing one session, whose permissions, status, and interrupt a test drives. Its script follows.
+// A TUI showing one session, which has a subagent, and whose permissions, status, and interrupt a test drives. Its script follows.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
@@ -29,7 +29,7 @@ const handlers = {};
 const ctx = {
   client: {
     permission: {
-      list: async () => listed,
+      list: async ({ sessionID }) => listed.filter((request) => request.sessionID === sessionID),
       reply: async ({ requestID, decision }) => {
         calls.replies.push([requestID, decision]);
         if (failure) throw { _tag: failure };
@@ -51,8 +51,8 @@ const ctx = {
   data: {
     on: (type, handler) => ((handlers[type] = handler), () => {}),
     session: {
-      root: (id) => id,
-      family: (id) => [id],
+      root: (id) => (id === "child" ? "s" : id),
+      family: (id) => [id, "child"],
       status: () => status,
       message: { get: () => ({ type: "assistant", content: [{ type: "tool", id: "c1", state: { input: { command: "make" } } }] }) },
     },
