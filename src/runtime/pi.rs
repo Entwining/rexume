@@ -12,8 +12,8 @@ pub fn records(state_dir: &Path) -> PathBuf {
     state_dir.join("pi")
 }
 
-/// The extension appends a line for each signal that ended an interactive Pi in a Rex pane, since
-/// Pi reports that end to extensions as a quit.
+/// The extension appends a line for each signal or lost terminal that ended an interactive Pi in a
+/// Rex pane, since Pi reports that end to extensions as a quit.
 pub fn exits(state_dir: &Path, native_id: &str) -> PathBuf {
     records(state_dir).join(format!("{}.jsonl", native_id.replace('/', "_")))
 }
@@ -118,6 +118,10 @@ pub fn received(record: &Value) -> bool {
 pub struct Parser {
     turn: Option<Turn>,
     open: Option<u64>,
+    /// The extension marked the assistant message that follows as an error Pi has not settled.
+    marked: bool,
+    /// The text of a marked error: the turn stays open, since Pi may still retry or compact.
+    unsettled: Option<String>,
 }
 
 impl Parser {
@@ -125,6 +129,7 @@ impl Parser {
         let message = match record.get("type").and_then(Value::as_str) {
             Some("message") => record.get("message"),
             Some("custom_message") if received(record) => return self.start(record, span),
+            Some("custom") => return self.marker(record, span, sealed),
             _ => return,
         };
         let Some(message) = message else {
@@ -132,28 +137,61 @@ impl Parser {
         };
         let ended = match message.get("role").and_then(Value::as_str) {
             Some("user") => return self.start(record, span),
-            Some("assistant") => match message.get("stopReason").and_then(Value::as_str) {
-                Some("stop") => Turn::Completed {
-                    reference: text_at(record, "/id"),
-                    text: content_texts(message.get("content")).join("\n"),
-                },
-                Some("aborted") => Turn::Cancelled,
-                Some("error") => Turn::Failed {
-                    text: text_at(message, "/errorMessage"),
-                },
-                _ => {
-                    if self.open.is_none() {
-                        self.turn = Some(Turn::Open { reference: None });
-                        self.open = Some(span.start);
+            Some("assistant") => {
+                let marked = std::mem::take(&mut self.marked);
+                self.unsettled = None;
+                match message.get("stopReason").and_then(Value::as_str) {
+                    Some("stop") => Turn::Completed {
+                        reference: text_at(record, "/id"),
+                        text: content_texts(message.get("content")).join("\n"),
+                    },
+                    Some("aborted") => Turn::Cancelled,
+                    Some("error") if marked => {
+                        self.unsettled = Some(text_at(message, "/errorMessage"));
+                        return self.go_on(span);
                     }
-                    return;
+                    Some("error") => Turn::Failed {
+                        text: text_at(message, "/errorMessage"),
+                    },
+                    _ => return self.go_on(span),
                 }
-            },
+            }
             _ => return,
         };
-        self.turn = Some(ended.clone());
+        self.seal(ended, span, sealed);
+    }
+
+    /// The extension's markers around an error, which `pi::EXTENSION` writes as custom entries.
+    fn marker(&mut self, record: &Value, span: Span, sealed: &mut Vec<Sealed>) {
+        match record.get("customType").and_then(Value::as_str) {
+            Some("rexume-unsettled") => self.marked = true,
+            Some("rexume-settled") => {
+                let Some(text) = self.unsettled.take() else {
+                    return;
+                };
+                let aborted = record.pointer("/data/aborted").and_then(Value::as_bool);
+                let turn = if aborted == Some(true) {
+                    Turn::Cancelled
+                } else {
+                    Turn::Failed { text }
+                };
+                self.seal(turn, span, sealed);
+            }
+            _ => {}
+        }
+    }
+
+    fn go_on(&mut self, span: Span) {
+        if self.open.is_none() {
+            self.turn = Some(Turn::Open { reference: None });
+            self.open = Some(span.start);
+        }
+    }
+
+    fn seal(&mut self, turn: Turn, span: Span, sealed: &mut Vec<Sealed>) {
+        self.turn = Some(turn.clone());
         sealed.push(Sealed {
-            turn: ended,
+            turn,
             span: Span {
                 start: self.open.take().unwrap_or(span.start),
                 end: span.end,

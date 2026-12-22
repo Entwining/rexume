@@ -14,21 +14,39 @@ const inboxRoot = join(state, "inbox");
 // Where the task's owner asks to cancel a turn (`Runtime::control_dir`).
 const controlRoot = join(state, "pi", "control");
 
+// Pi retries a failed request, or compacts and goes on, after it recorded the error, and only
+// `agent_settled` says that nothing follows. These entries tell `pi::Parser` which errors to wait on.
+const unsettled = "rexume-unsettled";
+const settled = "rexume-settled";
+
+// Pi has had `agent_settled` since 0.80.4; on an older one a marked error would never end its turn.
+const canSettle = import("@earendil-works/pi-coding-agent").then(
+  ({ VERSION }) => VERSION.localeCompare("0.80.4", undefined, { numeric: true }) >= 0,
+  () => false,
+);
+
 // The entry that opened the turn the session is in, by which `pi::Parser` names it: the last user or
 // Rexume message, unless an answer after it ended the turn.
 function openTurn({ sessionManager }: ExtensionContext): string | undefined {
-  for (const entry of sessionManager.getBranch().toReversed()) {
+  const branch = sessionManager.getBranch();
+  let ended = false;
+  for (const [i, entry] of [...branch.entries()].reverse()) {
+    if (entry.type === "custom" && entry.customType === settled) ended = true;
     if (entry.type === "custom_message" && entry.customType === "rexume") return entry.id;
     if (entry.type !== "message") continue;
     if (entry.message.role === "user") return entry.id;
-    if (entry.message.role === "assistant" && ["stop", "aborted", "error"].includes(entry.message.stopReason)) return undefined;
+    if (entry.message.role !== "assistant") continue;
+    if (["stop", "aborted"].includes(entry.message.stopReason)) return undefined;
+    const before = branch[i - 1];
+    if (entry.message.stopReason === "error" && (ended || before?.type !== "custom" || before.customType !== unsettled)) return undefined;
   }
 }
 
 // `pi::killed_at` reads the signals' ends here. An entry in Pi's session file would become the
 // branch Pi opens the session on next, even from a process that only had it open, and would move the
-// file's modification time, by which `pi --continue` picks a session. Pi takes the ID of a session
-// file it opens from the file, so it may hold a `/`.
+// file's modification time, by which `pi --continue` picks a session. The markers above risk
+// neither: only the process running a turn writes them, inside that turn, beside the entries Pi
+// itself appends. Pi takes the ID of a session file it opens from the file, so it may hold a `/`.
 const exitsOf = (id: string) => join(state, "pi", `${id.replaceAll("/", "_")}.jsonl`);
 
 function recordLength(file: string | undefined): number | undefined {
@@ -56,6 +74,14 @@ export default function (pi: ExtensionAPI) {
   let cancelling: Done | undefined;
   // Rexume's messages that Pi has yet to start. A person's are not counted.
   const queued = new Set<string>();
+  // This process marked an error of the running turn and has yet to say that it settled.
+  let marked = false;
+  // The pane's terminal went away, which Pi may notice before the hangup that comes with it, and
+  // then ends as on `/quit` with no signal to note.
+  let terminalLost = false;
+  const noteLost = () => {
+    terminalLost = true;
+  };
 
   const watchControl = (ctx: ExtensionContext) => {
     unwatchControls?.();
@@ -89,8 +115,27 @@ export default function (pi: ExtensionAPI) {
   pi.on("message_start", ({ message }) => {
     if (message.role === "custom" && message.customType === "rexume") queued.delete(String(message.content));
   });
-  // Nothing Pi still holds runs after it settled.
-  pi.on("agent_settled", () => queued.clear());
+  // Pi tells extensions of a message before it records it, so the marker lands before the error.
+  pi.on("message_end", async ({ message }, ctx) => {
+    if (message.role !== "assistant") return;
+    if (message.stopReason !== "error") marked = false;
+    // Only a pane's TUI has turns Rexume reads from the session file.
+    else if (ctx.mode === "tui" && process.env.REX_BLOCK && (await canSettle)) {
+      pi.appendEntry(unsettled);
+      marked = true;
+    }
+  });
+  pi.on("agent_settled", ({ aborted }) => {
+    // Nothing Pi still holds runs after it settled.
+    queued.clear();
+    // An abort by the pane's end leaves the turn open, so that a restore goes on with it.
+    if (marked && !signalled && !terminalLost) pi.appendEntry(settled, { aborted });
+    marked = false;
+    // A cancel that stopped the backoff before a retry is followed by no `agent_end`.
+    const done = cancelling;
+    cancelling = undefined;
+    done?.("cancelled");
+  });
   // Pi's own handlers, registered before any session starts, end Pi; this one only notes the signal.
   const note = (signal: NodeJS.Signals) => {
     signalled = signal;
@@ -128,8 +173,13 @@ export default function (pi: ExtensionAPI) {
     watcher = undefined;
     watchControl(ctx);
     for (const signal of signals) process.off(signal, note);
+    for (const stream of [process.stdin, process.stdout]) stream.off("error", noteLost);
     // Outside a Rex pane nothing reports the session, so no restore would read its end.
-    if (ctx.mode === "tui" && process.env.REX_BLOCK) for (const signal of signals) process.on(signal, note);
+    if (ctx.mode === "tui" && process.env.REX_BLOCK) {
+      for (const signal of signals) process.on(signal, note);
+      // Ahead of Pi's own listener, which can end the session within the event. Its handling stays.
+      for (const stream of [process.stdin, process.stdout]) stream.prependListener("error", noteLost);
+    }
     if (ctx.mode !== "tui") return;
     const inbox = join(inboxRoot, id.replaceAll("/", "_"));
     const drain = () => {
@@ -181,8 +231,10 @@ export default function (pi: ExtensionAPI) {
     for (const signal of signals) process.off(signal, note);
     // One write per line to a file opened for appending, so rexume reads each line whole or not yet.
     // Another Pi may have the same session open, so the line names this process.
-    if (event.reason === "quit" && signalled) {
-      const line = { pid: process.pid, signal: signalled, at: Date.now() };
+    // A terminal gone before its hangup arrived is that hangup.
+    const signal = signalled ?? (terminalLost ? "SIGHUP" : undefined);
+    if (event.reason === "quit" && signal) {
+      const line = { pid: process.pid, signal, at: Date.now() };
       appendFileSync(exitsOf(ctx.sessionManager.getSessionId()), `${JSON.stringify(line)}\n`);
     }
   });

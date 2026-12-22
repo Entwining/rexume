@@ -114,3 +114,56 @@ fn a_report_keeps_the_launch_flags_pi_reports_for_a_resume_and_they_reopen_it() 
 
 mod controls;
 mod extension;
+mod retries;
+
+#[test]
+fn a_marked_error_ends_the_turn_only_once_settled() -> Result<()> {
+    let user = r#"{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"go"}]}}"#;
+    let marker = r#"{"type":"custom","id":"m","customType":"rexume-unsettled"}"#;
+    let first = r#"{"type":"message","id":"e1","message":{"role":"assistant","stopReason":"error","errorMessage":"504","content":[]}}"#;
+    let edit = r#"{"type":"context_edit","id":"c","targetId":"e1","replacement":null}"#;
+    let last = r#"{"type":"message","id":"e2","message":{"role":"assistant","stopReason":"error","errorMessage":"529","content":[]}}"#;
+    let settled =
+        r#"{"type":"custom","id":"s","customType":"rexume-settled","data":{"aborted":false}}"#;
+    let aborted =
+        r#"{"type":"custom","id":"s","customType":"rexume-settled","data":{"aborted":true}}"#;
+    let stop = r#"{"type":"message","id":"a1","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"ok"}]}}"#;
+    let turns = |lines: &[&str]| -> Result<(Vec<Turn>, Option<Turn>)> {
+        let (mut parser, mut sealed) = (Parser::default(), Vec::new());
+        for line in lines {
+            let span = Span { start: 0, end: 0 };
+            parser.feed(&serde_json::from_str(line)?, span, &mut sealed);
+        }
+        let ended = sealed.into_iter().map(|s| s.turn).collect();
+        Ok((ended, last_turn(Runtime::Pi, transcript(lines).path(), 0)?))
+    };
+    let failed = |text: &str| Turn::Failed { text: text.into() };
+    let answered = Turn::Completed {
+        reference: "a1".into(),
+        text: "ok".into(),
+    };
+    let open = Some(Turn::Open {
+        reference: Some("u1".into()),
+    });
+    let retried = [user, marker, first, edit];
+    assert_eq!(turns(&retried)?, (vec![], open.clone()));
+    assert_eq!(
+        turns(&[user, marker, first, edit, stop])?,
+        (vec![answered.clone()], Some(answered))
+    );
+    let gave_up = [user, marker, first, edit, marker, last];
+    assert_eq!(turns(&gave_up)?, (vec![], open));
+    assert_eq!(
+        turns(&[user, marker, first, edit, marker, last, settled])?,
+        (vec![failed("529")], Some(failed("529")))
+    );
+    assert_eq!(
+        turns(&[user, marker, first, edit, aborted])?,
+        (vec![Turn::Cancelled], Some(Turn::Cancelled))
+    );
+    assert_eq!(
+        turns(&[user, first])?,
+        (vec![failed("504")], Some(failed("504")))
+    );
+    Ok(())
+}
