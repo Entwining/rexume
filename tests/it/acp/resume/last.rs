@@ -48,7 +48,7 @@ fn an_agent_that_outlives_its_host_is_killed_before_the_next_one_starts() {
     host.wait_shown(&format!("last agent (process {last}) to stop"));
     host.wait_end(2);
     assert!(!alive(last));
-    assert!(host.shown().contains("Rexume kills it"));
+    host.wait_shown("Rexume kills it");
     assert!(!survived.exists());
 }
 
@@ -69,6 +69,7 @@ fn a_process_that_got_the_last_agents_id_is_left_alone() {
         std::fs::write(host.record_path().unwrap(), record).unwrap();
         let host = host.reopen(&["--continue", CONTINUATION]);
         host.wait_end(2);
+        host.wait_shown("state=done");
         assert!(!host.shown().contains("last agent"), "{started}");
         assert!(alive(other.0.id()));
     }

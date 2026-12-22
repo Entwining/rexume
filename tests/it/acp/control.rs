@@ -86,6 +86,7 @@ fn the_owners_answer_reaches_the_agent_and_its_request_shows_the_earlier_command
         "end end_turn",
     ];
     assert_eq!(story(&host), expected);
+    host.wait_shown("state=done");
     let shown = host.shown();
     let blocked = shown.find("state=blocked").unwrap();
     assert!(shown[blocked..].contains("state=working"), "{shown}");
