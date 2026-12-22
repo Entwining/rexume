@@ -1,6 +1,6 @@
 // Written by `rexume install` and kept current by the rexume daemon; `rexume uninstall` removes it.
 import { execFile } from "node:child_process";
-import { appendFileSync, type FSWatcher, mkdirSync, readdirSync, readFileSync, renameSync, statSync, watch } from "node:fs";
+import { appendFileSync, type FSWatcher, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -19,8 +19,7 @@ const state = join(homedir(), ".local/state/rexume");
 // UUIDs, which name a file as they are.
 const recordOf = (id: string) => join(state, "omp", `${id}.jsonl`);
 
-// rexume (`omp::inbox`) writes each message to a conversation's inbox as `<id>.json`, and reads
-// `<id>.accepted` as the receipt that omp holds it.
+// Where rexume (`omp::inbox`) leaves each conversation's messages.
 const inboxOf = (id: string) => join(state, "omp", "inbox", id.replaceAll("/", "_"));
 
 // Where the task's owner asks to cancel a turn or answer an approval (`Runtime::control_dir`).
@@ -195,45 +194,12 @@ export default function (omp: ExtensionAPI) {
     watcher = undefined;
     if (ctx.mode !== "tui") return;
     const inbox = inboxOf(ctx.sessionManager.getSessionId());
-    const drain = () => {
-      let names: string[];
-      try {
-        names = readdirSync(inbox);
-      } catch {
-        return;
-      }
-      for (const name of names.filter((n) => n.endsWith(".json"))) {
-        const pending = join(inbox, name);
-        const accepted = pending.replace(/\.json$/, ".accepted");
-        try {
-          const { text } = JSON.parse(readFileSync(pending, "utf8"));
-          // Claiming the file before sending keeps a message from reaching omp twice; a message
-          // omp refused goes back for the next change.
-          renameSync(pending, accepted);
-          queued.add(text);
-          try {
-            omp.sendMessage({ customType: "rexume", content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" });
-          } catch (error) {
-            queued.delete(text);
-            renameSync(accepted, pending);
-            throw error;
-          }
-        } catch (error) {
-          if (ctx.hasUI) ctx.ui.notify(`rexume could not deliver message ${name}: ${error}`, "warning");
-        }
-      }
-    };
-    try {
-      mkdirSync(inbox, { recursive: true, mode: 0o700 });
-      // An `error` event nothing handles would end the process.
-      watcher = watch(inbox, drain).on("error", (error) => {
-        if (ctx.hasUI) ctx.ui.notify(`rexume stopped watching its inbox for messages: ${error}`, "warning");
-      });
-    } catch (error) {
-      if (ctx.hasUI) ctx.ui.notify(`rexume cannot watch its inbox for messages: ${error}`, "warning");
-      return;
-    }
-    drain();
+    watcher = deliverInbox(
+      inbox,
+      queued,
+      (text) => omp.sendMessage({ customType: "rexume", content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" }),
+      (message) => ctx.hasUI && ctx.ui.notify(`rexume ${message}`, "warning"),
+    );
   };
 
   const started = (_event: unknown, ctx: ExtensionContext) => {
