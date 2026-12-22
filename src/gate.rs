@@ -93,7 +93,7 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
         .with_context(|| format!("no restore {id}"))?;
     let runtime: Runtime = runtime.parse()?;
     let start: Start = start.parse()?;
-    let plan: Plan = serde_json::from_str(&plan)?;
+    let mut plan: Plan = serde_json::from_str(&plan)?;
     let mut started = start;
     let record = runtime.record(store.dir(), &native_id, plan.transcript.as_deref());
     let state_dir = store.dir().to_owned();
@@ -143,6 +143,10 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
         if let Err(e) = record_started(store, id, started) {
             eprintln!("rexume: failed to record that restore {id} sends no prompt: {e:#}");
         }
+    }
+    if started == Start::Continue {
+        plan.argv
+            .extend(runtime.continuation_flag().map(str::to_owned));
     }
     Ok((started, plan))
 }

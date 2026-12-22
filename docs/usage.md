@@ -4,11 +4,11 @@
 
 Rex restores its own sessions after its server stops. Tabs, panes, and labels come back under the same IDs. Each pane starts a new login shell. Rexume needs [a Rex version that saves sessions](setup.md) to reopen their conversations.
 
-In each restored pane that ran Claude Code, Codex, Pi, omp, or OpenCode, Rexume waits for the shell to be ready with nothing typed at its prompt.
+In each restored pane that ran Claude Code, Codex, Pi, omp, OpenCode, or an agent under [`rexume acp`](#agents-under-rexume-acp), Rexume waits for the shell to be ready with nothing typed at its prompt.
 
 An interrupted conversation that Rexume reopens continues once. Its last status must have been working, and its own record must show a turn that had not ended, or one the server's end itself cancelled: the server's end hangs up the terminal, and Pi records the turn it was running as cancelled before it exits. A worker's turn cancelled that way does not continue: its task shows the turn as cancelled, and the task's owner decides what follows. Rexume reopens it with one prompt to continue. OpenCode runs its turns in a background service of its own, which goes on with a cut-off turn by itself, so an OpenCode conversation reopens without that prompt.
 
-A conversation otherwise reopens without a new turn when it was still the pane's program. It also reopens when the pane was created to run it and it had exited. A conversation a shutdown, a logout, or another signal ended also reopens, as long as Rex saw no other program in its pane afterwards: the system ends the pane's programs before the Rex server stops. That needs Rex to have seen the conversation's program leave the pane, and no pane to have run the conversation since. Pi, omp, and OpenCode record such an end; Claude Code and Codex do not, so their panes keep the shell. Finished, cancelled, or waiting conversations get no new turn, and neither does one a signal ended before the server stopped. Panes you closed stay closed. The same conversation never reopens in two panes.
+A conversation otherwise reopens without a new turn when it was still the pane's program. It also reopens when the pane was created to run it and it had exited. A conversation a shutdown, a logout, or another signal ended also reopens, as long as Rex saw no other program in its pane afterwards: the system ends the pane's programs before the Rex server stops. That needs Rex to have seen the conversation's program leave the pane, and no pane to have run the conversation since. Pi, omp, OpenCode, and `rexume acp` record such an end; Claude Code and Codex do not, so their panes keep the shell. Finished, cancelled, or waiting conversations get no new turn, and neither does one a signal ended before the server stopped. Panes you closed stay closed. The same conversation never reopens in two panes.
 
 The shell stays in every other pane. That includes a pane whose conversation you quit, or whose conversation another pane reopens. It includes a Claude Code, Codex, or omp conversation that had no session record yet. Runs with no record to reopen also leave the shell, such as an ephemeral `codex exec`, `pi -p`, or `omp -p`. Other programs are not restarted.
 
@@ -206,4 +206,6 @@ A pane reopens the OpenCode session it showed last, also after the TUI went back
 
 A permission such an agent asks for shows in its pane. Press Tab, then the key next to an option. A worker's owner is told that the worker is blocked and can answer with `rexume task answer`; the first answer is used. Ctrl-C on an empty line cancels the turn, and pressed again closes the agent. The [command reference](cli.md#acp) lists the keys.
 
-These conversations do not reopen after a restart. Their panes keep the shell.
+These conversations reopen after a restart when the agent supports the protocol's `session/load` or `session/resume`. Otherwise their panes keep the shell. The agent starts with the command line it had, so options you changed while it ran may be lost.
+
+When the agent can no longer open the session, the pane shows its error and returns to the shell, and a task's round ends as `failed` with that error. Start a new conversation to go on.

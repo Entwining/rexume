@@ -47,6 +47,22 @@ pub fn new_session(cwd: &str) -> Value {
     json!({ "cwd": cwd, "mcpServers": [] })
 }
 
+pub fn open_session(id: &str, cwd: &str) -> Value {
+    json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] })
+}
+
+/// The method that opens an earlier session, by the agent's `agentCapabilities`. `session/load`
+/// first, since it also replays the conversation, which the pane then shows.
+pub fn opening(capabilities: &Value) -> Option<&'static str> {
+    if capabilities["loadSession"] == true {
+        Some("session/load")
+    } else if capabilities["sessionCapabilities"]["resume"].is_object() {
+        Some("session/resume")
+    } else {
+        None
+    }
+}
+
 pub fn prompt(session: &str, text: &str) -> Value {
     json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] })
 }
@@ -70,5 +86,24 @@ pub fn error_text(error: &Value) -> String {
         None | Some(Value::Null) => message.to_owned(),
         Some(Value::String(data)) => format!("{message}: {data}"),
         Some(data) => format!("{message}: {data}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_is_opened_with_what_the_agent_declares() {
+        let both = json!({ "loadSession": true, "sessionCapabilities": { "resume": {} } });
+        assert_eq!(opening(&both), Some("session/load"));
+        let resume = json!({ "loadSession": false, "sessionCapabilities": { "resume": {} } });
+        assert_eq!(opening(&resume), Some("session/resume"));
+        for neither in [
+            json!({ "sessionCapabilities": { "resume": null } }),
+            Value::Null,
+        ] {
+            assert_eq!(opening(&neither), None);
+        }
     }
 }

@@ -4,17 +4,23 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use nix::sys::signal::{SigSet, Signal, killpg};
+use nix::unistd::Pid;
 use serde_json::Value;
 
-use super::protocol;
+use super::{WAIT, protocol};
 use crate::event::{Queue, Token};
+use crate::proc;
 
 const CHUNK: usize = 64 << 10;
 const ERRORS_LIMIT: usize = 4 << 10;
 /// How long an agent whose input ended has to exit, before the host stops without it.
 const EXIT_TIME: Duration = Duration::from_secs(1);
+/// The most a recorded start is later than the process's own, in milliseconds.
+const START_MARGIN: i64 = 10_000;
 
 pub struct Tokens {
     pub output: Token,
@@ -189,6 +195,41 @@ pub fn exec(argv: &[String]) -> Result<()> {
     };
     println!("{}", protocol::not_started(&error.to_string()));
     Err(error.into())
+}
+
+/// Waits for the last host's agent, whose input ended with that host, so that two agents never write
+/// one session. One that goes on running is killed with its process group, which it leads. Ctrl-C,
+/// which the terminal still turns into a signal then, ends the wait and the host.
+pub fn wait_for_last(pid: i64, recorded: i64) -> Result<()> {
+    const INTERRUPT: Token = 1;
+    let queue = &mut Queue::new()?;
+    // Watched first, so that the process whose start is read is the one that is waited for.
+    let runs = queue.exit(pid, 0)?
+        && proc::started(pid)
+            .is_some_and(|started| (0..=START_MARGIN).contains(&(recorded - started)));
+    if !runs {
+        return Ok(());
+    }
+    let interrupt = SigSet::from(Signal::SIGINT);
+    interrupt.thread_block()?;
+    queue.signal(Signal::SIGINT, INTERRUPT)?;
+    println!("Waiting for the conversation's last agent (process {pid}) to stop.");
+    let fired = queue.wait(Some(WAIT))?;
+    ensure!(
+        fired.iter().all(|fired| fired.token != INTERRUPT),
+        "the conversation was closed in its pane before its agent started"
+    );
+    // The new agent and its tools would inherit it blocked.
+    interrupt.thread_unblock()?;
+    if !fired.is_empty() {
+        return Ok(());
+    }
+    println!("It goes on running without its input, so Rexume kills it.");
+    match killpg(Pid::from_raw(i32::try_from(pid)?), Signal::SIGKILL) {
+        Ok(()) => queue.wait(None).map(drop),
+        Err(Errno::ESRCH) => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("failed to kill process {pid}")),
+    }
 }
 
 fn nonblocking(pipe: Option<&impl AsFd>) -> Result<()> {

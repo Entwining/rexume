@@ -5,6 +5,7 @@ use serde_json::json;
 use super::terminal::{Style, printable};
 use super::{Host, Request, Stop};
 use crate::runtime::acp::UNANSWERED;
+use crate::store::now_ms;
 
 impl Host<'_> {
     /// Records how the host stopped. Dropping the host then ends the agent's input, at which agents
@@ -32,8 +33,7 @@ impl Host<'_> {
         };
         let recorded = match self.awaited.take() {
             Some((_, Request::Prompt(turn))) => self.finish(*turn, UNANSWERED, Some(&why)),
-            _ if self.session.turns == 0 => self.session.fail(&why),
-            _ => Ok(()),
+            _ => self.session.fail(&why),
         };
         // An owner's control that the turn's end overtook is told so.
         let recorded = recorded.and_then(|()| self.take_controls());
@@ -49,6 +49,7 @@ impl Host<'_> {
     fn end_by(&mut self, signal: Signal) -> Result<u8> {
         self.session.record.append(&json!({
             "type": "exit", "reason": "signal", "signal": signal.as_str(),
+            "pid": std::process::id(), "at": now_ms(),
         }))?;
         Ok(128 + signal as u8)
     }

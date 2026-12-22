@@ -25,8 +25,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use serde_json::{Map, Value};
 
 pub use codex::asked;
-use continuation::is_continuation;
-pub use continuation::{continuation_prompt, continuation_vetoed};
+pub use continuation::{continuation_prompt, continuation_vetoed, is_continuation};
 pub use input_request::{
     InputRequest, InputResponse, Interaction, Outcome, RequestOption, Resolution, Source,
 };
@@ -157,7 +156,8 @@ impl Runtime {
                 .transcript
                 .as_deref()
                 .map_or(Ok(None), |t| omp::killed_at(Path::new(t))),
-            Self::Claude | Self::Codex | Self::Acp => Ok(None),
+            Self::Acp => exit_of(&acp::record(state_dir, &c.native_id), pid),
+            Self::Claude | Self::Codex => Ok(None),
         }
     }
 
@@ -301,8 +301,8 @@ impl Turn {
 }
 
 /// When a signal ended process `pid`, or without it the last process a signal ended, by the lines
-/// the Pi extension or the OpenCode plugin wrote. Another process may have the same session open,
-/// so a caller that knows the process the pane ran names it.
+/// the Pi extension, the OpenCode plugin, or `rexume acp` wrote. Another process may have the same
+/// session open, so a caller that knows the process the pane ran names it.
 fn exit_of(exits: &Path, pid: Option<i64>) -> Result<Option<i64>> {
     lines::last_record(exits, "\"pid\"", |exit| {
         let ended = exit.get("pid").and_then(Value::as_i64)?;

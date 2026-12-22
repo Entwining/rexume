@@ -3,6 +3,7 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use crate::common::{REXUME, Running, wait_until};
 
 pub mod control;
 mod host;
+mod resume;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -28,7 +30,7 @@ pub fn script(steps: &Value) -> String {
     json!({ "do": steps }).to_string()
 }
 
-fn lines(path: &Path) -> Vec<Value> {
+pub fn lines(path: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.split_inclusive('\n')
         .filter(|line| line.ends_with('\n'))
@@ -57,6 +59,14 @@ pub fn prompts(log: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Publishes a control as `rexume task answer` and `rexume task cancel` do: whole, since a host that
+/// reads it half written does not look again.
+pub fn publish_intent(path: &Path, option: Option<&str>) {
+    let new = path.with_extension("new");
+    std::fs::write(&new, json!({ "option": option, "at": 0 }).to_string()).unwrap();
+    std::fs::rename(new, path).unwrap();
+}
+
 /// Runs its arguments with standard input as the controlling terminal, as a pane's program has it.
 /// macOS revokes that terminal at the program's exit, so a test cannot read its settings then.
 const IN_TERMINAL: &str = "POSIX::setsid(); ioctl(STDIN, shift, 0) or die $!; exec @ARGV";
@@ -74,7 +84,7 @@ struct Host {
     shown: Arc<Mutex<Vec<u8>>>,
     state: PathBuf,
     log: PathBuf,
-    dir: tempfile::TempDir,
+    dir: Rc<tempfile::TempDir>,
 }
 
 impl Host {
@@ -93,12 +103,15 @@ impl Host {
         Self::spawn(Command::new(REXUME), prompt, agent)
     }
 
-    fn spawn(
-        mut program: Command,
-        prompt: Option<&str>,
-        agent: impl Fn(&Path) -> Vec<String>,
-    ) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+    fn spawn(program: Command, prompt: Option<&str>, agent: impl Fn(&Path) -> Vec<String>) -> Self {
+        let dir = Rc::new(tempfile::tempdir().unwrap());
+        let mut args: Vec<String> = prompt.map(str::to_owned).into_iter().collect();
+        args.push("--".to_owned());
+        args.extend(agent(&dir.path().join("log")));
+        Self::open(program, dir, &args)
+    }
+
+    fn open(mut program: Command, dir: Rc<tempfile::TempDir>, args: &[String]) -> Self {
         let (state, log) = (dir.path().join("state"), dir.path().join("log"));
         let person = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         grantpt(&person).unwrap();
@@ -109,9 +122,7 @@ impl Host {
         let process = program
             .args(["acp", "--state-dir"])
             .arg(&state)
-            .args(prompt)
-            .arg("--")
-            .args(agent(&log))
+            .args(args)
             .current_dir(dir.path())
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -221,11 +232,8 @@ impl Host {
             .join(file)
     }
 
-    /// Publishes a control as `rexume task answer` and `rexume task cancel` do.
     fn intend(&self, operation: &str, option: Option<&str>) {
-        let new = self.control(&format!(".{operation}"));
-        std::fs::write(&new, json!({ "option": option, "at": 0 }).to_string()).unwrap();
-        std::fs::rename(new, self.control(&format!("{operation}.intent"))).unwrap();
+        publish_intent(&self.control(&format!("{operation}.intent")), option);
     }
 
     fn wait_control(&self, file: &str) -> Value {

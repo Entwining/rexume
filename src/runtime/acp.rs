@@ -47,7 +47,7 @@ pub fn inbox(state_dir: &Path, native_id: &str) -> PathBuf {
 /// count as received with an `end` that the agent's answer gave alone: an agent sends updates after
 /// it has answered a prompt, so none of them shows that the next prompt arrived. An `end` without a
 /// number is that of a conversation that sent no prompt. A host that was killed leaves its turn
-/// without an `end`, and the next prompt cancels it.
+/// without an `end`, which the prompt that continues it carries on, and any other prompt cancels it.
 #[derive(Default)]
 pub struct Parser {
     turn: Option<Turn>,
@@ -66,22 +66,28 @@ impl Parser {
         let number = record.get("turn").and_then(Value::as_u64);
         match text("type") {
             Some("prompt") => {
-                if let Some(open) = self.open.take() {
-                    sealed.push(Sealed {
-                        turn: Turn::Cancelled,
-                        span: Span {
-                            start: open.start,
-                            end: span.start,
-                        },
-                        took: open.tokens,
-                        answered: false,
-                    });
+                let tokens = strings(record.get("tokens"));
+                match &mut self.open {
+                    Some(open) if tokens.iter().any(|t| super::is_continuation(t)) => {
+                        open.number = number;
+                    }
+                    open => {
+                        let before = open.replace(Open {
+                            number,
+                            start: span.start,
+                            tokens,
+                        });
+                        sealed.extend(before.map(|open| Sealed {
+                            turn: Turn::Cancelled,
+                            span: Span {
+                                start: open.start,
+                                end: span.start,
+                            },
+                            took: open.tokens,
+                            answered: false,
+                        }));
+                    }
                 }
-                self.open = Some(Open {
-                    number,
-                    start: span.start,
-                    tokens: strings(record.get("tokens")),
-                });
                 self.turn = Some(Turn::Open {
                     reference: number.map(|number| number.to_string()),
                 });

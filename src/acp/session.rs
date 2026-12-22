@@ -7,52 +7,82 @@ use super::answer::Answer;
 use super::permission::Asked;
 use super::record::Record;
 use super::terminal::Style;
-use super::{Host, Request, Turn, protocol};
+use super::{Host, Request, Turn, agent, protocol};
 use crate::report::{self, Report, Role};
 use crate::runtime::acp::{self, UNANSWERED};
 use crate::runtime::control::Outcome;
 use crate::runtime::{Runtime, claude, inbox};
 use crate::store::{create_private_dir, new_id};
 
+mod reopen;
+
 /// The conversation. It exists before the agent starts, so that the task of a worker that cannot
 /// start has a record that says why.
 pub(super) struct Session<'a> {
     state_dir: &'a Path,
-    pub argv: &'a [String],
+    pub argv: Vec<String>,
     pub cwd: String,
     native_id: String,
     /// The agent's own ID of its session, once it has started one.
     pub id: Option<String>,
+    /// `agentInfo`, as the conversation's settings keep it.
+    agent: Value,
+    pub resumable: bool,
     pub record: Record,
     pub inbox: PathBuf,
     pub turns: u64,
+    /// The turn the last host left open, until a prompt continues it or this host ends it.
+    cut: Option<u64>,
+    last_agent: Option<(i64, i64)>,
 }
 
 impl<'a> Session<'a> {
-    /// The record and the inbox exist before the report lets the daemon use them.
-    pub fn create(state_dir: &'a Path, argv: &'a [String]) -> Result<Self> {
+    pub fn create(state_dir: &'a Path, argv: Vec<String>) -> Result<Self> {
         let cwd = std::env::current_dir()?;
         let cwd = cwd.to_str().context("the working directory is not UTF-8")?;
-        let native_id = new_id();
-        create_private_dir(&acp::records(state_dir))?;
-        let record = Record::create(&acp::record(state_dir, &native_id))?;
-        let inbox = acp::inbox(state_dir, &native_id);
-        create_private_dir(&inbox)?;
-        let session = Self {
-            state_dir,
-            argv,
-            cwd: cwd.to_owned(),
-            native_id,
-            id: None,
-            record,
-            inbox,
-            turns: 0,
-        };
-        session.report(&Value::Null)?;
-        Ok(session)
+        Self::open(state_dir, new_id(), argv, cwd.to_owned())
     }
 
-    fn report(&self, agent: &Value) -> Result<()> {
+    /// The record and both directories exist before a report lets the daemon and the owner use them.
+    fn open(
+        state_dir: &'a Path,
+        native_id: String,
+        argv: Vec<String>,
+        cwd: String,
+    ) -> Result<Self> {
+        create_private_dir(&acp::records(state_dir))?;
+        let record = Record::open(&acp::record(state_dir, &native_id))?;
+        let past = record.past()?;
+        let inbox = acp::inbox(state_dir, &native_id);
+        create_private_dir(&inbox)?;
+        create_private_dir(&Runtime::Acp.control_dir(state_dir, &native_id))?;
+        Ok(Self {
+            state_dir,
+            argv,
+            cwd,
+            native_id,
+            id: None,
+            agent: Value::Null,
+            resumable: false,
+            record,
+            inbox,
+            turns: past.turns,
+            cut: past.cut,
+            last_agent: past.agent,
+        })
+    }
+
+    /// What comes before the agent's start.
+    pub fn enter(&self) -> Result<()> {
+        self.report()?;
+        if let Some((pid, started)) = self.last_agent {
+            agent::wait_for_last(pid, started)?;
+        }
+        std::env::set_current_dir(&self.cwd)
+            .with_context(|| format!("failed to enter `{}`", self.cwd))
+    }
+
+    fn report(&self) -> Result<()> {
         let Some(block) = std::env::var_os("REX_BLOCK") else {
             return Ok(());
         };
@@ -60,9 +90,8 @@ impl<'a> Session<'a> {
             native_id: self.native_id.clone(),
             role: Role::Own,
             transcript: None,
-            // `rexume acp` cannot open an earlier session yet.
-            resumable: false,
-            settings: acp::settings(self.argv, &self.cwd, self.id.as_deref(), agent),
+            resumable: self.resumable,
+            settings: acp::settings(&self.argv, &self.cwd, self.id.as_deref(), &self.agent),
             record_length: None,
         };
         report::bind(
@@ -76,15 +105,32 @@ impl<'a> Session<'a> {
         )
     }
 
+    /// Whether the turn the last host left open is to go on.
+    pub fn continues(&self) -> bool {
+        self.cut.is_some()
+    }
+
     pub fn control_dir(&self) -> PathBuf {
         Runtime::Acp.control_dir(self.state_dir, &self.native_id)
     }
 
-    /// Records that the host stops before any prompt went out, as the end of a turn, so that a
-    /// task's round ends with it.
+    /// Records that the host stops before it sent a prompt, as the end of the turn it was to
+    /// continue or else of a turn without a number, so that a task's round ends with it.
     pub fn fail(&mut self, error: &str) -> Result<()> {
+        if self.turns == 0 {
+            return self
+                .record
+                .append(&json!({ "type": "end", "stop_reason": UNANSWERED, "error": error }));
+        }
+        self.close_cut(error)
+    }
+
+    fn begin_turn(&mut self, text: &str) -> Result<()> {
+        self.turns += 1;
+        self.cut = None;
+        let tokens: Vec<&str> = claude::leading_token(text).into_iter().collect();
         self.record
-            .append(&json!({ "type": "end", "stop_reason": UNANSWERED, "error": error }))
+            .append(&json!({ "type": "prompt", "turn": self.turns, "tokens": tokens }))
     }
 
     pub fn exit(&mut self, reason: &str) -> Result<()> {
@@ -94,8 +140,8 @@ impl<'a> Session<'a> {
 }
 
 impl Host<'_> {
-    pub(super) fn begin(&mut self, id: String) -> Result<()> {
-        let agent = self.info.as_object().map_or(Value::Null, |info| {
+    pub(super) fn begin(&mut self, loaded: bool) -> Result<()> {
+        let agent: Value = self.info.as_object().map_or(Value::Null, |info| {
             info.iter()
                 .filter(|(key, _)| matches!(key.as_str(), "name" | "version"))
                 .map(|(key, value)| (key.clone(), value.clone()))
@@ -104,11 +150,11 @@ impl Host<'_> {
         });
         let session = &mut self.session;
         session.record.append(&json!({
-            "type": "session", "protocol": protocol::VERSION, "session_id": id, "agent": agent,
-            "pid": self.agent.pid(), "started": self.started, "loaded": false,
+            "type": "session", "protocol": protocol::VERSION, "session_id": session.id,
+            "agent": agent, "pid": self.agent.pid(), "started": self.started, "loaded": loaded,
         }))?;
-        session.id = Some(id);
-        session.report(&agent)?;
+        session.agent = agent;
+        session.report()?;
         let name = self.info["title"]
             .as_str()
             .or_else(|| self.info["name"].as_str())
@@ -117,8 +163,11 @@ impl Host<'_> {
             Style::Dim,
             &format!("{name} is ready. Enter sends a line; Ctrl-C cancels the turn, or quits."),
         );
-        self.terminal.status("idle");
-        self.take_prompt()
+        self.take_prompt()?;
+        if self.awaited.is_none() {
+            self.terminal.status("idle");
+        }
+        Ok(())
     }
 
     /// Starts the next turn when none runs: with what the person typed first, then with the inbox's
@@ -142,17 +191,17 @@ impl Host<'_> {
                 }
             },
         };
-        session.turns += 1;
-        let number = session.turns;
-        let tokens: Vec<&str> = claude::leading_token(&text).into_iter().collect();
-        session
-            .record
-            .append(&json!({ "type": "prompt", "turn": number, "tokens": tokens }))?;
         let params = protocol::prompt(id, &text);
+        if let Some(why) = session.drop_continuation(&text)? {
+            self.terminal
+                .print(Style::Dim, &format!("Nothing is continued: {why}."));
+            return self.take_prompt();
+        }
+        session.begin_turn(&text)?;
         self.terminal.print(Style::Bold, &format!("> {text}"));
         self.terminal.status("working");
         let turn = Box::new(Turn {
-            number,
+            number: session.turns,
             answer: Answer::default(),
             asked: Asked::default(),
             cancel: None,

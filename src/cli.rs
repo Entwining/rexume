@@ -127,8 +127,19 @@ enum Command {
         /// The first prompt
         #[arg(value_name = "PROMPT")]
         prompt: Option<String>,
+        /// Reopen this conversation of `rexume acp`, with the command and in the directory it had
+        #[arg(long, value_name = "ID", conflicts_with = "command")]
+        resume: Option<String>,
+        /// Go on with the turn the server's end cut off, with this prompt; a restore passes it
+        #[arg(
+            long = "continue",
+            value_name = "PROMPT",
+            requires = "resume",
+            conflicts_with = "prompt"
+        )]
+        continuation: Option<String>,
         /// The agent's command
-        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        #[arg(last = true, required_unless_present = "resume", num_args = 1.., value_name = "COMMAND")]
         command: Vec<String>,
         #[command(flatten)]
         state: StateDir,
@@ -234,12 +245,14 @@ pub fn main() -> ExitCode {
         },
         Command::Acp {
             prompt,
+            resume,
+            continuation,
             command,
             state,
-        } => match state
-            .resolve()
-            .and_then(|dir| acp::run(&dir, prompt, &command))
-        {
+        } => match state.resolve().and_then(|dir| match resume {
+            Some(id) => acp::resume(&dir, &id, continuation, prompt),
+            None => acp::run(&dir, prompt, command),
+        }) {
             Ok(status) => return ExitCode::from(status),
             Err(e) => Err(e),
         },

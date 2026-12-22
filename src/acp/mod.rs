@@ -23,6 +23,7 @@ use std::io::IsTerminal as _;
 use std::os::fd::AsFd as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use nix::sys::signal::{SigSet, Signal};
@@ -30,7 +31,7 @@ use serde_json::Value;
 
 use crate::event::{Queue, Token};
 use crate::runtime::control::Claimed;
-use crate::store::{create_private_dir, now_ms};
+use crate::store::now_ms;
 use agent::{Agent, Tokens};
 use answer::Answer;
 use editor::Typed;
@@ -46,6 +47,10 @@ const EXIT: Token = 5;
 const INBOX: Token = 6;
 const CONTROLS: Token = 7;
 const SIGNAL: Token = 100;
+
+/// How long the last host, and then its agent, may take to stop. Agents took up to two seconds once
+/// their input ended.
+const WAIT: Duration = Duration::from_secs(5);
 
 const SIGNALS: [Signal; 3] = [Signal::SIGHUP, Signal::SIGTERM, Signal::SIGINT];
 
@@ -67,6 +72,8 @@ struct Host<'a> {
 enum Request {
     Initialize,
     NewSession,
+    /// With what the agent replays of the conversation, which is history and no turn's answer.
+    OpenSession(Answer),
     Prompt(Box<Turn>),
 }
 
@@ -89,19 +96,44 @@ enum Stop {
 }
 
 /// Runs until the person quits, the agent exits, or a signal comes, and returns the exit status.
-pub fn run(state_dir: &Path, prompt: Option<String>, argv: &[String]) -> Result<u8> {
+pub fn run(state_dir: &Path, prompt: Option<String>, argv: Vec<String>) -> Result<u8> {
+    ensure_terminal()?;
+    let session = Session::create(state_dir, argv)?;
+    host(session, prompt)
+}
+
+/// Reopens the conversation `id`, whose last turn goes on with the prompt `continuation` when it was
+/// cut off, and otherwise ends here.
+pub fn resume(
+    state_dir: &Path,
+    id: &str,
+    continuation: Option<String>,
+    prompt: Option<String>,
+) -> Result<u8> {
+    ensure_terminal()?;
+    let session = Session::reopen(state_dir, id, continuation.is_some())?;
+    host(session, continuation.or(prompt))
+}
+
+fn ensure_terminal() -> Result<()> {
     ensure!(
         std::io::stdin().is_terminal(),
         "standard input is not a terminal; run this as a pane's program"
     );
-    let mut session = Session::create(state_dir, argv)?;
+    Ok(())
+}
+
+fn host(mut session: Session, prompt: Option<String>) -> Result<u8> {
     let tokens = Tokens {
         output: OUTPUT,
         errors: ERRORS,
         writable: WRITABLE,
         exit: EXIT,
     };
-    let agent = match Agent::spawn(argv, tokens) {
+    let agent = match session
+        .enter()
+        .and_then(|()| Agent::spawn(&session.argv, tokens))
+    {
         Ok(agent) => agent,
         Err(e) => {
             session.fail(&format!("{e:#}"))?;
@@ -133,7 +165,6 @@ impl<'a> Host<'a> {
         )?;
         queue.read(terminal.fd(), TERMINAL)?;
         let controls = session.control_dir();
-        create_private_dir(&controls)?;
         for (dir, token) in [(&session.inbox, INBOX), (&controls, CONTROLS)] {
             ensure!(queue.file(dir, token)?, "`{}` is gone", dir.display());
         }
@@ -155,12 +186,22 @@ impl<'a> Host<'a> {
     }
 
     fn run(&mut self) -> Result<Stop> {
-        let starting = format!("Starting {}", self.session.argv.join(" "));
+        let starting = match &self.session.id {
+            None => format!("Starting {}", self.session.argv.join(" ")),
+            // Its arguments, which nobody typed here, may hold what should not be shown.
+            Some(_) => format!("Reopening the conversation with {}", self.session.argv[0]),
+        };
         self.terminal.row(Style::Dim, &starting);
+        if self.session.continues() {
+            // A server that ends before the continuation goes out has still cut the turn off.
+            self.terminal.status("working");
+        }
         self.request(Request::Initialize, "initialize", &protocol::initialize())?;
         if !self.agent.watch(&mut self.queue)? {
             return self.drain();
         }
+        // Those that came before the directory was watched.
+        self.take_controls()?;
         loop {
             let fired = self.queue.wait(self.agent.time_to_exit())?;
             if fired.is_empty() {

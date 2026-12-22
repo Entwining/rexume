@@ -126,6 +126,7 @@ A round names the turn it took in its worker's record, the file the table gives 
 
 ```sh
 rexume acp [PROMPT] -- COMMAND [ARG...]
+rexume acp --resume ID [PROMPT | --continue PROMPT]
 ```
 
 Runs `COMMAND`, an agent that speaks version 1 of the [Agent Client Protocol](https://agentclientprotocol.com) on its standard input and output, such as `qwen --acp`, as this pane's conversation, and is the agent's only client. The pane shows the conversation as a transcript with a line to type on below it. `PROMPT` is the first turn's prompt. With `task start`, each command has its own `--`:
@@ -137,6 +138,10 @@ rexume task start --key review-1 --title 'review the parser' --interactive -- re
 Enter sends the typed line, or keeps it until the running turn ends. Backspace, Ctrl-U, and Ctrl-W edit it, and a pasted text's line ends stay in it. Ctrl-C clears it. On an empty line, Ctrl-C cancels the running turn. When no turn runs, or the turn is being cancelled already, it closes the agent, so a second Ctrl-C leaves an agent that does not answer the cancel. Ctrl-D on an empty line closes the agent at once. Messages of the agent's appear line by line, each tool call as one row, and other updates not at all; control characters in them are left out.
 
 Standard input must be a terminal. In a Rex pane the command records the conversation as the pane's before it starts the agent, by the same rule as [`report`](#report), and ends when it cannot, because no task could follow the conversation then. When the agent then does not start, exits first, or refuses to start a session, as one that is not signed in does, a task's round ends as `failed` with that reason. An agent that `COMMAND` runs with Rexume's hooks therefore does not replace the conversation. Outside a Rex pane it runs the agent without recording a conversation in the database.
+
+`--resume ID` reopens a conversation with the command and in the directory it had; a restore runs it. `ID` is Rexume's, the name of the conversation's record `acp/ID.jsonl` in the state directory. One started with `--state-dir` needs the option again, which a restore does not give. The agent must support `session/load`, with which it also sends the conversation for the pane to show, or `session/resume`. Only one process has a conversation open. The command says so while it waits up to 5 seconds for an earlier one to stop, and then exits 1 if it still runs. It waits as long for the earlier one's agent, and then kills it. Ctrl-C on an empty line before the session is open closes it, and ends a turn that was cut off as `interrupted`; the messages waiting for the conversation stay.
+
+`--continue PROMPT` goes on with the turn the server's end cut off. Without it, or when the turn's cancel was requested or the turn waited on a request, that turn ends in the record as `interrupted` or `cancelled` and nothing is sent for it. A `task cancel` of it that the earlier process did not take up is `closed` with the reason `turn_cut_off`. When the agent cannot open the session, the turn fails with the agent's reason, and so does each request or notice waiting for the conversation, whose error says that it was not delivered. When the agent only needs a sign-in, or exits first, those wait for the next `--resume`.
 
 The agent must be signed in already. Rexume offers it no file system, terminal, or MCP servers. The agent's own configuration decides what it asks permission for.
 
