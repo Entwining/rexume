@@ -1,5 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
+use serde_json::{Value, json};
+
 use super::super::super::exit_of;
 use super::super::super::tests::node;
 use super::*;

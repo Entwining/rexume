@@ -5,6 +5,7 @@ use crate::runtime::Runtime;
 use crate::runtime::control::Control;
 use crate::runtime::control::tests::harness::Owner;
 use crate::runtime::pi::EXTENSION;
+use crate::runtime::pi::tests::retries::pi_package;
 
 const HARNESS: &str = include_str!("controls.mjs");
 
@@ -17,12 +18,15 @@ fn the_extension_stops_only_the_named_turn() -> Result<()> {
         native_id: "s",
     };
     let cancel = |turn| Control::Cancel { turn };
+    pi_package(home.path(), "1.11.0")?;
     owner.intend(&cancel("old"))?;
-    for turn in ["u1", "a1", "n1", "u2", "u3", "u4", "u5", "u6", "u7"] {
+    for turn in [
+        "u1", "a1", "n1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9",
+    ] {
         owner.stage(&cancel(turn))?;
     }
 
-    assert_eq!(owner.run(EXTENSION, HARNESS)?, json!({ "aborted": 5 }));
+    assert_eq!(owner.run(EXTENSION, HARNESS)?, json!({ "aborted": 6 }));
     assert_eq!(owner.reported()?, json!(["cancel"]));
 
     let closed = |reason: &str| json!({ "state": "closed", "reason": reason });
@@ -51,6 +55,13 @@ fn the_extension_stops_only_the_named_turn() -> Result<()> {
             "u7",
             json!({ "state": "confirmed", "outcome": "cancelled" }),
         ),
+        // Waiting to retry, with no run for `agent_end` to close.
+        (
+            "u8",
+            json!({ "state": "confirmed", "outcome": "cancelled" }),
+        ),
+        // Pi had settled on the error.
+        ("u9", closed("not_running")),
     ] {
         assert_eq!(owner.sees(&cancel(turn))?, seen, "{turn}");
     }

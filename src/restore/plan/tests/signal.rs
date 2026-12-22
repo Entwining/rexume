@@ -106,3 +106,22 @@ fn a_conversation_that_reported_before_the_plan_continues_from_its_transcript() 
     assert_eq!(planned.plan.record_length, Some(7));
     Ok(())
 }
+
+#[test]
+fn a_turn_cut_off_while_pi_waited_to_retry_continues() -> Result<()> {
+    let user = r#"{"type":"message","id":"u","message":{"role":"user","content":"go"}}"#;
+    let marker = r#"{"type":"custom","id":"m","customType":"rexume-unsettled"}"#;
+    let error =
+        r#"{"type":"message","id":"e","message":{"role":"assistant","stopReason":"error"}}"#;
+    let settled = r#"{"type":"custom","id":"s","customType":"rexume-settled"}"#;
+    for (records, start) in [
+        (vec![user, marker, error], Start::Continue),
+        (vec![user, marker, error, settled], Start::Agent),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let store = cancelled(dir.path(), Some(6))?;
+        std::fs::write(dir.path().join("t.jsonl"), records.join("\n") + "\n")?;
+        assert_eq!(planned(&store)?.start, start, "{records:?}");
+    }
+    Ok(())
+}

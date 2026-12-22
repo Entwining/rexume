@@ -9,6 +9,7 @@ const sent = [];
   on: (event, handler) => (handlers[event] = handler),
   registerMarkdownTransformer: () => {},
   sendMessage: (message) => sent.push(message.content),
+  appendEntry: (customType) => branch.push({ id: `c${branch.length}`, type: "custom", customType }),
 });
 let branch = [];
 let idle = false;
@@ -78,5 +79,21 @@ handlers.agent_settled({}, ctx);
 await open("u7");
 await ask("cancel-u7", "claim");
 end("aborted");
+
+// An error Pi retries leaves the turn running, and its abort then ends no run.
+const fail = async (id) => {
+  await handlers.message_end({ message: { role: "assistant", stopReason: "error" } }, ctx);
+  branch.push(message(id, "assistant", "error"), { id: `${id}-edit`, type: "context_edit" });
+};
+branch.push(message("u8", "user"));
+await fail("e1");
+await ask("cancel-u8", "claim");
+handlers.agent_settled({ aborted: true }, ctx);
+await published("cancel-u8", "done");
+
+branch.push(message("u9", "user"));
+await fail("e2");
+handlers.agent_settled({ aborted: false }, ctx);
+await ask("cancel-u9");
 handlers.session_shutdown({ reason: "quit" }, ctx);
 console.log(JSON.stringify({ aborted }));
