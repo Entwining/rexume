@@ -94,6 +94,8 @@ If you install Claude Code, Codex, Pi, omp, or OpenCode later, run `rexume insta
 
 Codex runs a new hook only after you approve it. Open `/hooks` in Codex and trust the `rexume report codex` entry.
 
+Codex also has to run without its shared app-server, which Codex uses by default and which runs every session's hooks outside the session's pane ([openai/codex#48500](https://github.com/openai/codex/issues/48500)). Rexume cannot tell which pane such a conversation is in, so it does not reopen it or collect its task results. Set `daemon_auto_start = false` under `[features]` in `~/.codex/config.toml`, then stop a server that already runs with `codex app-server daemon stop`, since Codex goes on using one it finds. For a single launch, pass `--no-daemon` instead. This was observed on Codex 0.179.0.
+
 ## Server and terminal settings
 
 `install` records the first `rex` on `PATH` in the job. It uses the server in `REX_SERVER`, or else the default server: the Rex app's on macOS, `$XDG_RUNTIME_DIR/rex/server.sock` on Linux. Pass `--rex` or `--server` to choose others. The daemon keeps the `PATH` you ran `install` with. That is how it finds `codex` to send notices.

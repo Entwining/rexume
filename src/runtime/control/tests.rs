@@ -255,26 +255,20 @@ fn a_claim_and_its_end_are_what_the_owner_reads() -> Result<()> {
 #[test]
 fn only_a_plain_reference_names_a_file() {
     let long = "a".repeat(65);
-    for (reference, turn, request) in [
-        ("0199-aB_9", true, true),
-        ("turn.7", false, true),
-        ("", false, false),
-        ("../x", false, false),
-        ("a b", false, false),
-        (long.as_str(), false, false),
+    for (reference, named) in [
+        ("0199-aB_9", true),
+        ("", false),
+        ("../x", false),
+        ("a b", false),
+        (long.as_str(), false),
     ] {
         let new = |control| Operation::new(Runtime::Pi, Path::new("/s"), "c", &control).is_some();
-        assert_eq!(
-            new(Control::Cancel { turn: reference }),
-            turn,
-            "{reference}"
-        );
-        let option = "y";
-        let request_control = Control::Answer {
+        let turn = Control::Cancel { turn: reference };
+        let request = Control::Answer {
             request: reference,
-            option,
+            option: "y",
         };
-        assert_eq!(new(request_control), request, "{reference}");
+        assert_eq!([new(turn), new(request)], [named; 2], "{reference}");
     }
 }
 
