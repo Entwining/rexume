@@ -13,3 +13,5 @@ A Pi request that failed and was retried, as after a `504`, no longer ends the t
 A Codex turn that ends with an error, such as a failed model request, now finishes its round as `failed` with the error's message. It was recorded as `completed` with an empty result.
 
 Rexume neither reopens a Codex conversation nor follows it as a worker while Codex uses its shared app-server, which is Codex's default. This is not new in this version, but the docs did not say it. If you use Codex with Rexume, [turn the shared server off](https://github.com/Entwining/rexume/blob/v0.1.46/docs/setup.md#install-the-hooks-and-the-daemon).
+
+Task snapshots take less disk space, and their 1 GiB limit now counts the space they take on disk. It counted file lengths before, so many small objects could take several times what was counted. Each snapshot now keeps its objects in one Git pack. Snapshots taken by earlier versions keep the size recorded for them until they expire.

@@ -1,6 +1,7 @@
 mod command;
 mod filter;
 mod index;
+mod pack;
 mod run;
 mod scratch;
 
@@ -143,7 +144,8 @@ impl Capture {
                 CONTENT_LIMIT >> 20
             );
         }
-        Ok((tree, bytes))
+        pack::pack(git, worktree, isolation)?;
+        Ok((tree, scratch.taken()?))
     }
 
     pub fn keep(self) -> Result<()> {

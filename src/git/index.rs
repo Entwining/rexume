@@ -201,7 +201,7 @@ fn copy_objects(
     })
 }
 
-fn list(objects: &[String]) -> Result<File> {
+pub(super) fn list(objects: &[String]) -> Result<File> {
     let mut list = tempfile::tempfile()?;
     for object in objects {
         writeln!(list, "{object}")?;
