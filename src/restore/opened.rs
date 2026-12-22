@@ -135,7 +135,9 @@ fn recipient(conn: &Connection, id: &str) -> Result<Recipient> {
 }
 
 /// Sends the plan's prompt to the conversation found `opened` once it can take it, at most once:
-/// the claim is committed before the send, and a send that may have happened is never repeated.
+/// the claim is committed before the send, and a send that may have happened is never repeated. The
+/// record and the control files are read after the claim, which can wait for another writer, so that
+/// nothing but the send itself follows what they show.
 pub(super) fn continue_opened(store: &mut Store, restore: &Open) -> Result<Option<i64>> {
     let until = restore.created_at + millis(PANE_WAIT);
     let to = recipient(store.conn(), &restore.id)?;
@@ -152,14 +154,6 @@ pub(super) fn continue_opened(store: &mut Store, restore: &Open) -> Result<Optio
         return Ok(Some(until));
     }
     let plan: Plan = serde_json::from_str(&to.plan)?;
-    let record = to
-        .runtime
-        .record(store.dir(), &to.native_id, plan.transcript.as_deref());
-    if let Some(why) =
-        plan.continuation_withheld(to.runtime, store.dir(), &to.native_id, record.as_deref())
-    {
-        return skip_continuation(store, restore, why);
-    }
     let tx = store.write()?;
     let claimed = tx.execute(
         "UPDATE restore SET continuation_state = 'sending', note = NULL
@@ -169,6 +163,14 @@ pub(super) fn continue_opened(store: &mut Store, restore: &Open) -> Result<Optio
     tx.commit()?;
     if claimed == 0 {
         return Ok(None);
+    }
+    let record = to
+        .runtime
+        .record(store.dir(), &to.native_id, plan.transcript.as_deref());
+    if let Some(why) =
+        plan.continuation_withheld(to.runtime, store.dir(), &to.native_id, record.as_deref())
+    {
+        return skip_continuation(store, restore, why);
     }
     let transport = to
         .transport
@@ -210,7 +212,7 @@ fn skip_continuation(store: &mut Store, restore: &Open, note: &str) -> Result<Op
     let tx = store.write()?;
     tx.execute(
         "UPDATE restore SET continuation_state = 'skipped', note = ?1
-         WHERE id = ?2 AND continuation_state = 'pending'",
+         WHERE id = ?2 AND continuation_state IN ('pending', 'sending')",
         params![note, restore.id],
     )?;
     tx.commit()?;

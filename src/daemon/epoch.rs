@@ -84,7 +84,7 @@ impl Daemon<'_> {
         store::sweep_records(&self.store, Runtime::record_dirs(dir))?;
         for runtime in Runtime::value_variants() {
             let records = runtime.records(dir);
-            store::sweep_conversation_dirs(
+            store::sweep_conversation_files(
                 &self.store,
                 runtime.as_str(),
                 runtime.conversation_dirs(dir),

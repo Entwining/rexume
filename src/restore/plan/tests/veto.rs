@@ -35,6 +35,15 @@ fn a_turn_whose_cancel_was_requested_is_not_continued() -> Result<()> {
         claim_cancel(Runtime::Claude, dir, "b-conversation", "p1")
     })?;
     assert_eq!(start, Start::Agent);
+    // Work a Stop hook had go on after the turn's answer is still that turn's.
+    let answer = r#"{"event":"stop","prompt_id":"p1","id":"s1","answer":"Done."}"#;
+    let answered = |cancelled: &str| {
+        planned(&[answer], |dir| {
+            request_cancel(Runtime::Claude, dir, "b-conversation", cancelled)
+        })
+    };
+    assert_eq!(answered("p0")?.0, Start::Continue);
+    assert_eq!(answered("p1")?.0, Start::Agent);
     Ok(())
 }
 

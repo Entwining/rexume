@@ -51,6 +51,7 @@ fn write(operation: &Operation, file: &str, content: &str) {
 fn state(operation: &Operation) -> Option<Value> {
     operation
         .look()
+        .unwrap()
         .map(|look| serde_json::to_value(look.state).unwrap())
 }
 
@@ -99,8 +100,10 @@ fn an_operations_state_follows_from_its_files() {
     let processes = Processes::new();
     let claim = |source: &str, pid: i64, at: i64| {
         let mut claim = json!({"source": source, "pid": pid, "at": at});
-        if source == "owner" || source == "pane" {
-            claim["option"] = json!("x");
+        match source {
+            "owner" => claim["option"] = json!("y"),
+            "pane" => claim["option"] = json!("x"),
+            _ => {}
         }
         claim.to_string()
     };

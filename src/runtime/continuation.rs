@@ -27,7 +27,7 @@ pub(super) fn is_continuation(token: &str) -> bool {
 }
 
 /// Why the cut-off turn `turn` must not be continued, whatever else says it is due: a cancel was
-/// requested for it, or it waits on a request, which the last status can miss when the server
+/// requested for it, or it stopped at a request, which the last status can miss when the server
 /// stopped right after the request was recorded. The cancel's intent is the evidence, claimed or
 /// not: it is on disk before anything acts on it, and says nothing about whether the work stopped.
 pub fn continuation_vetoed(
@@ -48,15 +48,15 @@ pub fn continuation_vetoed(
     if !runtime.owns_record() {
         return None;
     }
-    match waits_on_request(runtime, record) {
+    match stopped_at_request(runtime, record) {
         Ok(false) => None,
         Ok(true) => Some("the turn the server's end cut off was waiting on a request"),
         Err(_) => Some("the record could not be read"),
     }
 }
 
-fn waits_on_request(runtime: Runtime, record: &Path) -> Result<bool> {
+fn stopped_at_request(runtime: Runtime, record: &Path) -> Result<bool> {
     let mut tracker = Tracker::new(runtime, record, 0, Taken::default(), None);
     tracker.update()?;
-    Ok(tracker.pending_request().is_some())
+    Ok(tracker.stopped_at_request())
 }

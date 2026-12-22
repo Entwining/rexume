@@ -264,9 +264,11 @@ pub fn sweep_records(
     Ok(())
 }
 
-/// Removes a conversation's inbox and control directory, in one of `dirs`, once the conversation and
-/// Rexume's own record of it are gone: until then its files say what was sent and what became of it.
-pub fn sweep_conversation_dirs(
+/// Deletes the old files in a conversation's inbox and control directory, in one of `dirs`, once the
+/// conversation and Rexume's own record of it are gone: until then they say what was sent and what
+/// became of it. The directory stays, because an integration that just reopened the conversation may
+/// watch it before its report arrives, and would hear nothing from a new directory of that name.
+pub fn sweep_conversation_files(
     store: &Store,
     runtime: &str,
     dirs: impl IntoIterator<Item = PathBuf>,
@@ -282,14 +284,20 @@ pub fn sweep_conversation_dirs(
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            let changed = entry.metadata().and_then(|meta| meta.modified());
-            let recorded = records.is_some_and(|r| r.join(format!("{name}.jsonl")).exists());
-            if changed.is_ok_and(|at| at < cutoff)
-                && !recorded
-                && !known.query_row(params![runtime, name], |row| row.get(0))?
-                && let Err(e) = std::fs::remove_dir_all(entry.path())
+            if !entry.file_type()?.is_dir()
+                || records.is_some_and(|r| r.join(format!("{name}.jsonl")).exists())
+                || known.query_row(params![runtime, name], |row| row.get(0))?
             {
-                log::warn!("failed to delete `{}`: {e}", entry.path().display());
+                continue;
+            }
+            for file in entries(&entry.path())? {
+                let path = file?.path();
+                let written = std::fs::metadata(&path).and_then(|meta| meta.modified());
+                if written.is_ok_and(|at| at < cutoff)
+                    && let Err(e) = std::fs::remove_file(&path)
+                {
+                    log::warn!("failed to delete `{}`: {e}", path.display());
+                }
             }
         }
     }

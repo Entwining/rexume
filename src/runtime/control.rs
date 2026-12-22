@@ -19,7 +19,7 @@ pub(crate) mod tests;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -189,31 +189,37 @@ impl Operation {
     /// Publishes the intent, unless the operation has files already. An answer fails when the owner
     /// chose another option before.
     pub fn intend(&self) -> Result<()> {
-        if self.look().is_none() {
+        if self.look()?.is_none() {
             let intent = Intent {
                 option: self.option.clone(),
                 at: now_ms(),
             };
             self.publish("intent", &intent)?;
         }
-        if let Some(Ok(first)) = self.read::<Intent>("intent") {
-            ensure!(
-                first.option == self.option,
-                "the request was already answered with the option {}",
-                first.option.unwrap_or_default()
-            );
+        match self.read::<Intent>("intent") {
+            Some(Ok(first)) => self.same_option(first.option.as_deref()),
+            _ => Ok(()),
+        }
+    }
+
+    fn same_option(&self, first: Option<&str>) -> Result<()> {
+        if let Some(first) = first
+            && self.option.as_deref() != Some(first)
+        {
+            bail!("the request was already answered with the option {first}");
         }
         Ok(())
     }
 
-    /// The operation's state by its files; `None` when it has none.
-    pub fn look(&self) -> Option<Look> {
-        let look = |state, settled| Some(Look { state, settled });
+    /// The operation's state by its files; `None` when it has none. An error when the owner's claim
+    /// holds another option than this answer's, whatever the intent says or is.
+    pub fn look(&self) -> Result<Option<Look>> {
+        let look = |state, settled| Ok(Some(Look { state, settled }));
         let mut done = self.read::<Done>("done");
         // Linked before `done`, so it is there whenever `done` was.
         let Some(claim) = self.read::<Claim>("claim") else {
             return match (done, self.read::<Intent>("intent")) {
-                (None, None) => None,
+                (None, None) => Ok(None),
                 (None, Some(Ok(_))) => look(State::Pending, false),
                 _ => look(State::Unknown, true),
             };
@@ -221,6 +227,9 @@ impl Operation {
         let Ok(claim) = claim else {
             return look(State::Unknown, true);
         };
+        if claim.source == Source::Owner {
+            self.same_option(claim.option.as_deref())?;
+        }
         let runs = runs(&claim);
         if done.is_none() && !runs {
             // It may have written `done` and exited between the two reads.
@@ -252,6 +261,8 @@ impl Operation {
                 outcome: Outcome::Completed,
                 ..
             })) => look(State::closed("turn_completed"), true),
+            // The owner is told that an option won only by the claim that names it.
+            Some(Ok(_)) if claim.option != self.option => look(State::Unknown, true),
             Some(Ok(done)) => look(
                 State::Confirmed {
                     outcome: done.outcome,

@@ -67,7 +67,7 @@ fn cancel_turn(
         Some((control, operation))
     });
     let state = match operation {
-        Some((control, operation)) if operation.look().is_some() => {
+        Some((control, operation)) if operation.look()?.is_some() => {
             carry_out(store, worker, &control, &operation, timeout, send)?
         }
         operation => match (reachable(worker.as_ref(), "cancel"), open, operation) {
@@ -133,7 +133,7 @@ fn answer_request(
     let operation =
         Operation::new(runtime, store.dir(), &native_id, &control).with_context(not_waiting)?;
     let worker = request::worker(store.conn(), id)?;
-    if operation.look().is_none() {
+    if operation.look()?.is_none() {
         let worker = match reachable(worker.as_ref(), control.name()) {
             Ok(worker) => worker,
             Err(reason) => return Ok(unsupported(&reason)),
@@ -222,29 +222,29 @@ fn carry_out(
     timeout: Duration,
     send: impl Fn(Runtime, &Target, &Path, &Control) -> Result<()>,
 ) -> Result<State> {
+    let until = Instant::now()
+        .checked_add(timeout)
+        .context("the wait timeout is too large")?;
     operation.intend()?;
     if let Ok(worker) = reachable(worker.as_ref(), control.name())
         && operation
-            .look()
+            .look()?
             .is_some_and(|look| look.state == State::Pending)
     {
         send(worker.runtime, &worker.target(), store.dir(), control)?;
     }
-    settle(operation, timeout)
+    settle(operation, until)
 }
 
 const FILES: Token = 0;
 
 /// The operation's state once it is settled, or when the time runs out.
-fn settle(operation: &Operation, timeout: Duration) -> Result<State> {
-    let until = Instant::now()
-        .checked_add(timeout)
-        .context("the wait timeout is too large")?;
+fn settle(operation: &Operation, until: Instant) -> Result<State> {
     let mut queue = Queue::new()?;
     queue.file(operation.dir(), FILES)?;
     loop {
         let look = operation
-            .look()
+            .look()?
             .context("the control's files were removed")?;
         let left = until.saturating_duration_since(Instant::now());
         if look.settled || left.is_zero() {

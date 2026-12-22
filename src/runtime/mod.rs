@@ -26,7 +26,7 @@ pub use codex::asked;
 use continuation::is_continuation;
 pub use continuation::{continuation_prompt, continuation_vetoed};
 pub use input_request::{InputRequest, InputResponse, Resolution};
-pub use lines::{Lines, Taken, Tracker, last_turn};
+pub use lines::{Lines, Taken, Tracker, last_opened, last_turn};
 use lines::{Sealed, Span};
 pub use receipt::Receipt;
 

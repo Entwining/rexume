@@ -8,6 +8,8 @@ use crate::runtime::control::tests::{claim_cancel, request_cancel};
 use crate::runtime::control::{Outcome, Winner};
 use crate::task::tests::{ANSWER, PROMPT, PROMPT_2, record, task_world};
 
+mod answer;
+
 const NOW: Duration = Duration::ZERO;
 /// Longer than any test may take, so that only a file event ends the wait.
 const LONG: Duration = Duration::from_secs(600);
@@ -25,23 +27,6 @@ fn world(dir: &Path, transcript: &Path, controls: &Value) -> Result<Store> {
 fn cancel_operation(dir: &Path, turn: &str) -> Operation {
     let cancel = Control::Cancel { turn };
     Operation::new(Runtime::Claude, dir, "worker", &cancel).unwrap()
-}
-
-/// Shows request `r1`, with options `x` and `y`, as what the worker is blocked on.
-fn show_request(store: &Store, answerable: Option<bool>) -> Result<()> {
-    let mut request = json!({
-        "type": "permission", "id": "r1", "title": "Run a command",
-        "options": [{"id": "x", "name": "Allow"}, {"id": "y", "name": "Deny"}],
-    });
-    if let Some(answerable) = answerable {
-        request["answerable"] = json!(answerable);
-    }
-    store.conn().execute(
-        "INSERT INTO blocked_episode (id, task_id, started_at, input_request)
-           VALUES ('e', 't', 1, ?1)",
-        params![request.to_string()],
-    )?;
-    Ok(())
 }
 
 fn nothing_sent(_: Runtime, _: &Target, _: &Path, _: &Control) -> Result<()> {
@@ -84,8 +69,22 @@ fn a_cancel_nothing_took_up_is_sent_again() -> Result<()> {
     let store = world(dir.path(), transcript.path(), &json!(["cancel"]))?;
     let failed = cancel_turn(&store, "t", None, NOW, nothing_sent);
     assert!(failed.is_err_and(|e| e.to_string().contains("a control was sent")));
-    let state = cancel_turn(&store, "t", None, NOW, |_, _, _, _| Ok(()))?.1;
-    assert_eq!(state, State::Pending);
+    let sends = Cell::new(0);
+    let state = cancel_turn(&store, "t", None, NOW, |_, _, _, _| {
+        sends.set(sends.get() + 1);
+        Ok(())
+    })?;
+    assert_eq!((state.1, sends.get()), (State::Pending, 1));
+    Ok(())
+}
+
+#[test]
+fn a_wait_too_long_to_end_requests_nothing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[PROMPT])?;
+    let store = world(dir.path(), transcript.path(), &json!(["cancel"]))?;
+    assert!(cancel_turn(&store, "t", None, Duration::MAX, nothing_sent).is_err());
+    assert!(!Runtime::Claude.control_dir(dir.path(), "worker").exists());
     Ok(())
 }
 
@@ -176,13 +175,18 @@ fn the_wait_goes_on_for_an_end_whose_claimant_cannot_be_seen() -> Result<()> {
         "cancel-p1.claim",
         json!({"source": "owner", "pid": -1, "at": 1}),
     );
-    assert_eq!(settle(&operation, NOW)?, State::Unknown);
+    assert_eq!(settle(&operation, Instant::now())?, State::Unknown);
     std::thread::scope(|scope| {
-        let waiting = scope.spawn(|| settle(&operation, LONG));
+        let waiting = scope.spawn(|| settle(&operation, Instant::now() + LONG));
         std::thread::sleep(Duration::from_millis(50));
+        let published = Instant::now();
         publish("cancel-p1.done", json!({"outcome": "cancelled"}));
         let outcome = Outcome::Cancelled;
         assert_eq!(waiting.join().unwrap()?, State::Confirmed { outcome });
+        assert!(
+            published.elapsed() < LONG / 10,
+            "the file did not end the wait"
+        );
         Ok(())
     })
 }
@@ -193,126 +197,6 @@ fn the_wait_ends_at_once_for_a_claim_of_its_own() -> Result<()> {
     request_cancel(Runtime::Claude, dir.path(), "worker", "p1")?;
     claim_cancel(Runtime::Claude, dir.path(), "worker", "p1")?;
     let operation = cancel_operation(dir.path(), "p1");
-    assert_eq!(settle(&operation, LONG)?, State::Claimed);
-    Ok(())
-}
-
-#[test]
-fn an_answer_goes_only_to_the_request_and_the_options_its_owner_was_shown() -> Result<()> {
-    let undeclared = "the worker's claude integration did not report that it handles `answer`";
-    let only_user = "only the user can answer this request";
-    for (controls, answerable, given, expected) in [
-        (
-            json!(["cancel"]),
-            None,
-            ("r1", "x"),
-            Ok(unsupported(undeclared)),
-        ),
-        (
-            json!(["answer"]),
-            Some(false),
-            ("r1", "x"),
-            Ok(unsupported(only_user)),
-        ),
-        (
-            json!(["answer"]),
-            None,
-            ("r2", "x"),
-            Err("is not waiting on request r2"),
-        ),
-        (
-            json!(["answer"]),
-            None,
-            ("r/1", "x"),
-            Err("is not waiting on request r/1"),
-        ),
-        (
-            json!(["answer"]),
-            None,
-            ("r1", "z"),
-            Err("offers no option z"),
-        ),
-        (json!(["answer"]), None, ("r1", "x"), Ok(State::Pending)),
-    ] {
-        let dir = tempfile::tempdir()?;
-        let transcript = record(&[PROMPT])?;
-        let store = world(dir.path(), transcript.path(), &controls)?;
-        show_request(&store, answerable)?;
-        let requested = expected == Ok(State::Pending);
-        let sends = Cell::new(0);
-        let state = answer_request(&store, "t", given, NOW, |_, _, _, _| {
-            sends.set(sends.get() + 1);
-            Ok(())
-        });
-        match (state, expected) {
-            (Ok(state), Ok(expected)) => assert_eq!(state, expected),
-            (Err(e), Err(expected)) => assert!(e.to_string().contains(expected), "{e}"),
-            (state, expected) => panic!("{state:?} instead of {expected:?}"),
-        }
-        assert_eq!(sends.get() == 1, requested);
-        let intent = Runtime::Claude
-            .control_dir(dir.path(), "worker")
-            .join("answer-r1.intent");
-        assert_eq!(intent.exists(), requested);
-    }
-    Ok(())
-}
-
-#[test]
-fn an_owner_whose_answer_lost_reads_who_answered_and_with_what() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let transcript = record(&[PROMPT])?;
-    let store = world(dir.path(), transcript.path(), &json!(["answer"]))?;
-    show_request(&store, None)?;
-    let sends = Cell::new(0);
-    let pane_wins = |runtime: Runtime, target: &Target, dir: &Path, control: &Control| {
-        sends.set(sends.get() + 1);
-        let operation = Operation::new(runtime, dir, target.native_id, control).unwrap();
-        let claimed = operation.claim(Winner::Pane { option: "x" })?.unwrap();
-        claimed.done(Outcome::Selected, None)
-    };
-    let answered = |option| answer_request(&store, "t", ("r1", option), LONG, pane_wins);
-    let lost = json!({
-        "state": "closed", "reason": "answered_by", "by": "pane", "answered_option": "x",
-    });
-    assert_eq!(serde_json::to_value(answered("y")?)?, lost);
-    // The request is over by the time the owner repeats the answer.
-    store
-        .conn()
-        .execute_batch("UPDATE blocked_episode SET ended_at = 2, end_reason = 'status_changed'")?;
-    assert_eq!(serde_json::to_value(answered("y")?)?, lost);
-    let other = answered("x").unwrap_err().to_string();
-    assert!(
-        other.contains("already answered with the option y"),
-        "{other}"
-    );
-    assert_eq!(sends.get(), 1);
-    Ok(())
-}
-
-#[test]
-fn concurrent_answers_leave_one_intent_and_the_other_option_fails() -> Result<()> {
-    for (options, failures) in [(["x", "x"], 0), (["x", "y"], 1)] {
-        let dir = tempfile::tempdir()?;
-        let transcript = record(&[PROMPT])?;
-        let store = world(dir.path(), transcript.path(), &json!(["answer"]))?;
-        show_request(&store, None)?;
-        let ready = std::sync::Barrier::new(2);
-        let failed = std::thread::scope(|scope| {
-            options
-                .map(|option| {
-                    let (dir, ready) = (dir.path(), &ready);
-                    scope.spawn(move || {
-                        let store = Store::open(dir).unwrap();
-                        ready.wait();
-                        answer_request(&store, "t", ("r1", option), NOW, |_, _, _, _| Ok(()))
-                    })
-                })
-                .map(|thread| thread.join().unwrap().is_err())
-        });
-        assert_eq!(failed.iter().filter(|failed| **failed).count(), failures);
-        let files = std::fs::read_dir(Runtime::Claude.control_dir(dir.path(), "worker"))?;
-        assert_eq!(files.count(), 1);
-    }
+    assert_eq!(settle(&operation, Instant::now() + LONG)?, State::Claimed);
     Ok(())
 }
