@@ -91,7 +91,7 @@ function permissionsOf(
   // reported: it takes a second one that arrives while the first is still settling, which then does
   // not count.
   type Answer = { option: PermissionReply; done: Done; sent?: boolean; failed?: boolean };
-  type Shown = { id: string; request: PermissionRequest; cancelled?: boolean; answer?: Answer; reply?: PermissionReply };
+  type Shown = { id: string; request: PermissionRequest; line: object; cancelled?: boolean; answer?: Answer; reply?: PermissionReply };
   const waiting: PermissionRequest[] = [];
   // The permissions that ended, which a listing taken before their end still holds.
   const ended = new Set<string>();
@@ -111,22 +111,21 @@ function permissionsOf(
   const present = () => {
     const [request] = waiting;
     if (shown || listing || !request) return;
-    const next = { id: Bun.randomUUIDv7(), request };
+    const requestID = Bun.randomUUIDv7();
     const { source } = request;
     const message = source && ctx.data.session.message.get(request.sessionID, source.messageID);
     const call = message?.type === "assistant" ? message.content.find((part) => part.type === "tool" && part.id === source?.id) : undefined;
     const input = call?.type === "tool" && typeof call.state.input === "object" ? call.state.input : undefined;
-    append(
-      permissionRequest({
-        id: next.id,
-        title: request.action,
-        preview:
-          typeof input?.command === "string" ? input.command : input ? JSON.stringify(input) : request.resources.join("\n"),
-        options: decisions.filter((option) => option.id !== "always" || request.save?.length),
-      }),
-    );
+    const line = permissionRequest({
+      id: requestID,
+      title: request.action,
+      preview:
+        typeof input?.command === "string" ? input.command : input ? JSON.stringify(input) : request.resources.join("\n"),
+      options: decisions.filter((option) => option.id !== "always" || request.save?.length),
+    });
+    append(line);
     // Only a request the record holds can be answered or end there.
-    shown = next;
+    shown = { id: requestID, request, line };
   };
 
   const end = (fields: { outcome?: string; option?: PermissionReply; by?: string }) => {
@@ -155,7 +154,12 @@ function permissionsOf(
     end({ outcome: "selected", option: reply, by: counted ? "owner" : "pane" });
   };
 
+  // A subagent runs beside the session's turns, whose end or interrupt leaves its permission waiting.
+  const ofSubagent = () => shown && shown.request.sessionID !== id;
+
   return {
+    // Written after each message, since rexume ends the request it read before a turn's start or end.
+    repeated: (): object[] => (shown && ofSubagent() ? [shown.line] : []),
     asked(request: PermissionRequest) {
       if (ended.has(request.id) || waiting.some((other) => other.id === request.id)) return;
       waiting.push(request);
@@ -197,7 +201,7 @@ function permissionsOf(
     },
     cancel() {
       attempt(() => {
-        if (shown && !shown.answer && claimControl(controlOf(id), `answer-${shown.id}`, "cancel")) shown.cancelled = true;
+        if (shown && !ofSubagent() && !shown.answer && claimControl(controlOf(id), `answer-${shown.id}`, "cancel")) shown.cancelled = true;
       });
     },
     answer(intent: Intent) {
@@ -260,8 +264,9 @@ export default {
     const warn = (message: string) => ctx.ui.toast.show({ variant: "warning", message: `rexume ${message}` });
     let disposed = false;
 
-    // One write per line to a file opened for appending, so rexume reads each line whole or not yet.
-    const append = (id: string, line: object) => appendFileSync(recordOf(id), `${JSON.stringify(line)}\n`);
+    // One write to a file opened for appending, so rexume reads the lines whole or not yet.
+    const append = (id: string, ...lines: object[]) =>
+      appendFileSync(recordOf(id), lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
 
     // OpenCode's service runs a session's turns whether or not a TUI shows it, so the record copies
     // the session's messages from the service: on start, after a reconnect, and on each change.
@@ -271,6 +276,8 @@ export default {
       let anchor: { id: string; at: number; cursor: string | null } | undefined;
       const since = new Set<string>();
       const turn = turnFold();
+      // The request an earlier TUI left in the record, until the first listing.
+      let left: string | undefined;
       // Rexume's messages that reached the record, and those this TUI submitted that have not, which
       // may still wait in OpenCode's queue behind the running turn.
       const started = new Set<string>();
@@ -292,6 +299,8 @@ export default {
         }
         turn.feed(line);
         if (line.type === "user") started.add(line.id);
+        if (line.type === "permission") left = line.id;
+        else if (line.type === "permission_end" && line.id === left) left = undefined;
         if ("cursor" in line) {
           anchor = { id: line.anchor, at: line.at, cursor: line.cursor };
           since.clear();
@@ -315,7 +324,7 @@ export default {
           if (since.has(message.id)) continue;
           const line = reduce(message);
           if (line) {
-            append(id, line);
+            append(id, line, ...permissions.repeated());
             since.add(message.id);
             turn.feed(line);
             if (message.type === "user") {
@@ -476,6 +485,9 @@ export default {
         if (disposed) return;
         permissions.keep(known, pending, interrupted);
         for (const request of pending) permissions.asked(request);
+        // A permission that waits was written under a new ID, in place of the one left.
+        if (left && permissions.ids().length === 0) append(id, { type: "permission_end", id: left });
+        left = undefined;
       };
       const check = (interrupted?: "user" | "other") =>
         reconcile(interrupted).catch((error) => warn(`could not read the permissions of session ${id}: ${error}`));

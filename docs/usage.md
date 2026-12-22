@@ -204,6 +204,8 @@ Codex 0.167.1 passes over a `SKILL.md` that is a symbolic link when it looks for
 
 OpenCode's background service runs a session's turns whether or not a pane shows it. Closing a worker's pane ends its open round as `worker_closed`, but the turn that round waited for goes on.
 
+A subagent goes on after its parent's turn ends or is cancelled, and can then wait on a permission. The parent's round finishes all the same. `rexume task show` prints the request under `worker_blocked`, and the orchestrator can answer it.
+
 A task belongs to the OpenCode session that registered it, even when the TUI shows another session or its home screen by then. Its notices wait until a pane shows that session again. Task commands from a session Rexume has not recorded, such as a subagent's, are refused.
 
 A pane reopens the OpenCode session it showed last, also after the TUI went back to its home screen, as `/clear` and `/new` do.
