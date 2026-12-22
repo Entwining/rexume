@@ -83,6 +83,11 @@ fn an_owner_who_answers_after_the_person_reads_who_did() {
     let request = blocked(&worker);
     worker.wait_shown("Tab, then an option's key");
     worker.type_in("\t1");
+    // Until then a wait returns the request as unanswered.
+    wait_until("the answer to end the block", WAIT, || {
+        let ended = "SELECT 1 FROM blocked_episode WHERE ended_at NOT NULL";
+        query::<i64>(&worker.world.state, ended)
+    });
     assert_eq!(worker.wait(), super::completed("Done.", None));
     let (code, late) = worker.exit(&["answer", &worker.id, &request, "no"]);
     assert_eq!(code, Some(5));
