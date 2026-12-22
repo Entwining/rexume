@@ -1,6 +1,6 @@
 CARGO ?= cargo
 
-.PHONY: build check rex-guide version
+.PHONY: build check check-target rex-guide version
 
 target_dir = $(or $(CARGO_TARGET_DIR),target)
 # A target triple, such as x86_64-unknown-linux-musl, builds and checks that target instead of the host.
@@ -48,5 +48,9 @@ rex-guide:
 check:
 	$(CARGO) deny --locked check
 	$(CARGO) fmt --check
+	$(MAKE) check-target
+
+# The checks whose result depends on the target; CI's macOS job runs only these.
+check-target:
 	CARGO_BUILD_WARNINGS=deny $(CARGO) clippy --locked --all-targets $(if $(TARGET),--target "$(TARGET)")
 	$(CARGO) test --locked $(if $(TARGET),--target "$(TARGET)")
