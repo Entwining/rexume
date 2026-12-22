@@ -59,6 +59,7 @@ const decide = (id, decision, source) =>
   });
 const draw = (tool, input, id) =>
   fire("ui.render", { component: "Ask", props: { tool, input, tool_use_id: id } });
+const judge = (id, verdict) => fire("tool.judge", { tool_use_id: id }, async () => verdict);
 const ask = async (command, more = {}, next = undefined) => {
   const e = { tool_name: "Bash", tool_input: { command }, ...more };
   const request = { result: "waits" };
@@ -191,6 +192,18 @@ await ask("a", { agent_id: "a" });
 await draw("Bash", { command: "a" }, "u1");
 await ask("a");
 out.apart = sent();
+await complete();
+
+// Auto mode refuses the first two calls, and Claude Code asks about each call all the same.
+reset();
+out.judged = await judge("u1", { decision: "deny", reason: "[Rule]\n\u0085It says why." });
+await judge("u2", { decision: "deny" });
+await judge("u3", { decision: "ask", reason: "no check" });
+await ask("u1");
+for (const id of ["u1", "u2", "u3"]) await draw("Bash", { command: id }, id);
+await ask("u2");
+await ask("u3");
+out.flagged = sent();
 await complete();
 
 // Another hook decides before the dialog is drawn, and not for the same call the next time.

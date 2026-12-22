@@ -189,7 +189,7 @@ fn a_request_stays_waiting_in_the_record_when_claude_code_is_gone() {
 #[test]
 fn a_request_shows_a_command_as_it_is_and_other_input_as_json_within_bounds() {
     let shown = |tool: &str, input: Value| {
-        let request = request(&asked(tool, &input), "r");
+        let request = request(&asked(tool, &input), "", "r");
         let text = |key: &str| request[key].as_str().unwrap().to_owned();
         (
             text("title"),
@@ -214,4 +214,31 @@ fn a_request_shows_a_command_as_it_is_and_other_input_as_json_within_bounds() {
         json!({ "command": format!("x{long}"), "description": long }),
     );
     assert_eq!((title.len(), preview.len(), truncated), (256, 4095, true));
+}
+
+#[test]
+fn a_request_for_a_call_auto_mode_refused_says_so_and_why() {
+    let shown = |description: &str, reason: &str| {
+        let asked = asked(
+            "Bash",
+            &json!({ "command": "make", "description": description }),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let input = feed(&format!("{asked}\nshown {reason}\n"));
+        present(dir.path(), input, &mut Vec::new()).unwrap();
+        let request = lines(dir.path()).pop().unwrap();
+        let text = |key: &str| request[key].as_str().unwrap().to_owned();
+        (text("title"), text("input_preview"))
+    };
+    assert_eq!(
+        shown("Run the tests", "[Rule] It (the check) says why."),
+        (
+            "Bash (auto mode flagged this call: [Rule] It [the check] says why.): Run the tests"
+                .into(),
+            "make".into()
+        )
+    );
+    let (title, _) = shown("Run the tests", &"é".repeat(300));
+    assert!(title.ends_with("é): Run the tests"));
+    assert_eq!(title.len(), 255);
 }

@@ -71,6 +71,16 @@ fn the_plugin_stops_only_the_named_turn_and_follows_each_dialog_from_either_side
         ]
     );
     assert_eq!(told(&seen["apart"]), [Vec::<&str>::new()]);
+    let judged = json!({ "decision": "deny", "reason": "[Rule]\n\u{85}It says why." });
+    assert_eq!(seen["judged"], judged);
+    assert_eq!(
+        told(&seen["flagged"]),
+        [
+            ["shown [Rule] It says why."],
+            ["shown no reason given"],
+            ["shown"],
+        ]
+    );
     assert_eq!(told(&seen["other"]["sent"]), [vec!["other"], vec!["shown"]]);
     assert_eq!(
         told(&seen["ended"]),

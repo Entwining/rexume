@@ -4,8 +4,9 @@
 //! directory.
 //!
 //! The plugin writes lines to its input: the `PermissionRequest` hook's input; `shown` once Claude
-//! Code draws the dialog, which it does for one request at a time; then how the request ended, as
-//! the `decision` and the `source` of Claude Code's `tool_decision` event, `cancel` when the owner
+//! Code draws the dialog, which it does for one request at a time, followed by a space and the
+//! reason when auto mode's safety check refused the call; then how the request ended, as the
+//! `decision` and the `source` of Claude Code's `tool_decision` event, `cancel` when the owner
 //! cancels the turn, `other` when another hook decided, or `over` when the turn ended without a
 //! decision. The owner's answer goes to its output as the hook's result. A session keeps the plugin
 //! it loaded while an upgrade replaces this program, so the lines keep their meaning. An input that
@@ -46,16 +47,17 @@ fn present(state_dir: &Path, input: File, out: &mut impl Write) -> Result<()> {
         return Ok(());
     };
     // A request that ends before its dialog is drawn was never there for the owner.
-    if line(&mut input)?.as_deref() != Some("shown") {
+    let shown = line(&mut input)?;
+    let Some(refusal) = shown.as_deref().and_then(|line| line.strip_prefix("shown")) else {
         return Ok(());
-    }
+    };
     let asked: Value = serde_json::from_str(&asked).context("failed to parse the hook input")?;
     let native_id = require_str(&asked, "/session_id")?;
     let id = new_id();
     let operation = Operation::answer_to(&Runtime::Claude.control_dir(state_dir, &native_id), &id);
     create_private_dir(operation.dir())?;
     queue.file(operation.dir(), CONTROL)?;
-    append(state_dir, &native_id, &request(&asked, &id))?;
+    append(state_dir, &native_id, &request(&asked, refusal.trim(), &id))?;
     let mut owners = None;
     // The queue tells nothing of a line the reader holds already.
     while input.buffer().is_empty() {
@@ -85,13 +87,21 @@ fn line(input: &mut impl BufRead) -> Result<Option<String>> {
     Ok(line.strip_suffix('\n').map(str::to_owned))
 }
 
-/// What the owner is shown; `src/store/schema.sql` gives the bounds.
-fn request(asked: &Value, id: &str) -> Value {
+/// What the owner is shown, with auto mode's `refusal` of the call unless that is empty;
+/// `src/store/schema.sql` gives the bounds.
+fn request(asked: &Value, refusal: &str, id: &str) -> Value {
     let text = |pointer| asked.pointer(pointer).and_then(Value::as_str);
     let tool = text("/tool_name").unwrap_or("a tool");
-    let title = match text("/tool_input/description") {
-        Some(description) => format!("{tool}: {description}"),
-        None => tool.to_owned(),
+    let description = text("/tool_input/description").map_or(String::new(), |d| format!(": {d}"));
+    let title = if refusal.is_empty() {
+        format!("{tool}{description}")
+    } else {
+        // A model wrote the reason: it cannot close the parentheses, and it is cut first.
+        let flagged =
+            |why: &str| format!("{tool} (auto mode flagged this call: {why}){description}");
+        let refusal = refusal.replace('(', "[").replace(')', "]");
+        let room = 256_usize.saturating_sub(flagged("").len());
+        flagged(&refusal[..refusal.floor_char_boundary(room)])
     };
     let input = match (tool, text("/tool_input/command")) {
         ("Bash", Some(command)) => command.to_owned(),
