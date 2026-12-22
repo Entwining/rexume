@@ -134,15 +134,10 @@ fn answer_request(
         Operation::new(runtime, store.dir(), &native_id, &control).with_context(not_waiting)?;
     let worker = request::worker(store.conn(), id)?;
     if operation.look()?.is_none() {
-        let worker = match reachable(worker.as_ref(), control.name()) {
-            Ok(worker) => worker,
-            Err(reason) => return Ok(unsupported(&reason)),
-        };
-        let shown = match shown_request(store.conn(), id)? {
-            None => runtime.input_request(&worker.target())?,
-            shown => shown,
-        };
-        let shown = shown
+        if let Err(reason) = reachable(worker.as_ref(), control.name()) {
+            return Ok(unsupported(&reason));
+        }
+        let shown = shown_request(store.conn(), id)?
             .filter(|shown| shown.id == request)
             .with_context(not_waiting)?;
         if shown.answerable == Some(false) {

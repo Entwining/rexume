@@ -140,6 +140,12 @@ impl Parser {
                 self.open = Some(span.start);
                 return;
             }
+            // Codex ends a failed turn with `task_complete` too.
+            Some("task_complete") if payload.get("error").is_some_and(Value::is_object) => {
+                Turn::Failed {
+                    text: text_at(payload, "/error/message"),
+                }
+            }
             Some("task_complete") => Turn::Completed {
                 reference: text_at(payload, "/turn_id"),
                 text: text_at(payload, "/last_agent_message"),
@@ -212,6 +218,7 @@ mod tests {
         let started = r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}"#;
         let reasoning = r#"{"type":"response_item","payload":{"type":"reasoning"}}"#;
         let complete = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"ok"}}"#;
+        let failed = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null,"error":{"message":"stream disconnected","codex_error_info":"other"}}}"#;
         let aborted = r#"{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t1","reason":"interrupted"}}"#;
         let turn = |lines: &[&str]| last_turn(Runtime::Codex, transcript(lines).path(), 0);
         let open = Turn::Open {
@@ -223,6 +230,12 @@ mod tests {
             Some(Turn::Completed {
                 reference: "t1".into(),
                 text: "ok".into()
+            })
+        );
+        assert_eq!(
+            turn(&[started, failed])?,
+            Some(Turn::Failed {
+                text: "stream disconnected".into()
             })
         );
         assert_eq!(turn(&[started, aborted])?, Some(Turn::Cancelled));

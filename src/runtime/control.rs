@@ -19,7 +19,6 @@ use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::InputRequest;
 use super::input_request::Source;
 use super::{Runtime, Target, claude, inbox};
 use crate::proc;
@@ -44,16 +43,6 @@ impl Control<'_> {
 impl Runtime {
     pub fn control_dir(self, state_dir: &Path, native_id: &str) -> PathBuf {
         inbox::dir(&state_dir.join(self.as_str()).join("control"), native_id)
-    }
-
-    /// The request the conversation waits on, asked of a runtime whose integration cannot record it.
-    /// None has to be asked yet.
-    pub fn input_request(self, _: &Target) -> Result<Option<InputRequest>> {
-        match self {
-            Self::Claude | Self::Codex | Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => {
-                Ok(None)
-            }
-        }
     }
 
     /// Called once the control's intent is published and while nothing has claimed it. An integration
@@ -169,12 +158,10 @@ impl Operation {
             Control::Cancel { turn } => (turn, None),
             Control::Answer { request, option } => (request, Some((*option).to_owned())),
         };
-        // A Codex request's reference is `TURN.REQUEST`; no turn's holds a dot.
-        let dots = matches!(control, Control::Answer { .. });
         let named = (1..=64).contains(&reference.len())
-            && reference.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-') || (dots && b == b'.')
-            });
+            && reference
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
         named.then(|| Self {
             dir: runtime.control_dir(state_dir, native_id),
             name: format!("{}-{reference}", control.name()),
