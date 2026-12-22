@@ -7,6 +7,9 @@ use anyhow::{Result, ensure};
 
 use super::*;
 
+/// For tests of anything but the time limit: a busy machine can take longer than `BUDGET`.
+pub(super) const TEST_BUDGET: Duration = Duration::from_secs(60);
+
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut command = Command::new("git");
     command::scrub(&mut command);
@@ -40,7 +43,7 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub(super) fn capture(worktree: &Path, store: &Path) -> Result<String> {
-    let mut capture = Capture::list(worktree, store, BUDGET)?;
+    let mut capture = Capture::list(worktree, store, TEST_BUDGET)?;
     let (tree, _) = capture.stage()?;
     capture.keep()?;
     Ok(tree)

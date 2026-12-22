@@ -100,7 +100,8 @@ fn a_cut_off_turn_rex_resumed_gets_one_continuation_whichever_comes_first() -> R
         );
         let mut got = String::new();
         let mut stream = listener.accept()?.0;
-        stream.set_nonblocking(true)?;
+        // macOS inherits the listener's nonblocking mode on accepted sockets.
+        stream.set_nonblocking(false)?;
         stream.read_to_string(&mut got)?;
         assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
         assert_eq!(got.lines().count(), 1, "{got}");

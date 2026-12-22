@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use super::{git, holds, random, repository, write};
+use super::{git, holds, repository, write};
 use crate::git::CONTENT_LIMIT;
 
 #[test]
@@ -126,7 +126,9 @@ fn a_sparse_index_gets_the_tree_git_stages() -> Result<()> {
 fn staged_versions_over_the_limit_are_not_copied() -> Result<()> {
     let (root, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let repo = repository(root.path())?;
-    random(&repo.join("big.bin"), CONTENT_LIMIT + (1 << 20))?;
+    // Git packs the zeros at their full size, and spends none of the capture's budget compressing.
+    git(&repo, &["config", "core.compression", "0"])?;
+    std::fs::File::create(repo.join("big.bin"))?.set_len(CONTENT_LIMIT + (1 << 20))?;
     git(&repo, &["add", "-A"])?;
     git(&repo, &["commit", "-qm", "big"])?;
     write(&repo.join("big.bin"), "small\n")?;
