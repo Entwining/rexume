@@ -48,8 +48,8 @@ const INBOX: Token = 6;
 const CONTROLS: Token = 7;
 const SIGNAL: Token = 100;
 
-/// How long the last host, and then its agent, may take to stop. Agents took up to two seconds once
-/// their input ended.
+/// How long the last host, its agent, or this host's agent may take to stop. Agents took up to two
+/// seconds once their input ended.
 const WAIT: Duration = Duration::from_secs(5);
 
 const SIGNALS: [Signal; 3] = [Signal::SIGHUP, Signal::SIGTERM, Signal::SIGINT];
@@ -147,7 +147,15 @@ fn host(mut session: Session, prompt: Option<String>) -> Result<u8> {
         Ok(Err(e)) => Stop::Failed(e),
         Err(_) => Stop::Panicked,
     };
-    host.end(stop)
+    let leaves_agent = matches!(stop, Stop::Signal(_) | Stop::AgentExited);
+    let ended = host.end(stop);
+    if leaves_agent {
+        return ended;
+    }
+    let stopped = host.agent.stop(host.terminal);
+    let status = ended?;
+    stopped?;
+    Ok(status)
 }
 
 impl<'a> Host<'a> {

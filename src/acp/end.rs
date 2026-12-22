@@ -8,8 +8,8 @@ use crate::runtime::acp::UNANSWERED;
 use crate::store::now_ms;
 
 impl Host<'_> {
-    /// Records how the host stopped. Dropping the host then ends the agent's input, at which agents
-    /// stop their work and exit; a signal to them could leave a tool running.
+    /// Records how the host stopped, before the agent's exit is waited for: that can take seconds, in
+    /// which the host may be killed.
     pub(super) fn end(&mut self, stop: Stop) -> Result<u8> {
         let (reason, status, result) = match stop {
             Stop::Signal(signal) => return self.end_by(signal),
@@ -45,7 +45,9 @@ impl Host<'_> {
         Ok(0)
     }
 
-    /// Leaves a running turn open: the server that stops with this signal restores the pane.
+    /// Leaves a running turn open: the server that stops with this signal restores the pane. Dropping
+    /// the host ends the agent's input, at which agents stop their work and exit; a signal to them
+    /// could leave a tool running.
     fn end_by(&mut self, signal: Signal) -> Result<u8> {
         self.session.record.append(&json!({
             "type": "exit", "reason": "signal", "signal": signal.as_str(),

@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use super::quit::WAITING;
 use super::{Host, WAIT, agent, script};
 use crate::common::{alive, wait_until};
 
@@ -175,7 +176,14 @@ fn an_agent_that_closes_a_pipe_and_goes_on_running_ends_its_turn_and_the_host() 
             ["wait", never]
         ])),
     );
+    host.wait_shown(WAITING);
+    let agent = host.agent_pid();
+    assert!(alive(agent));
+    host.signal("INT");
     assert_eq!(host.exit_code(), Some(1));
+    wait_until("the agent to be gone", WAIT, || {
+        (!alive(agent)).then_some(())
+    });
     let end = host.wait_end(1);
     assert_eq!(end["stop_reason"], "interrupted");
     assert_eq!(
@@ -195,6 +203,8 @@ fn an_agent_that_closes_a_pipe_and_goes_on_running_ends_its_turn_and_the_host() 
     );
     host.wait_end(1);
     host.send("2", "Never read.");
+    host.wait_shown(WAITING);
+    host.signal("INT");
     assert_eq!(host.exit_code(), Some(1));
     assert_eq!(host.wait_end(2)["stop_reason"], "interrupted");
 }
@@ -260,6 +270,8 @@ fn an_agent_that_stopped_reading_does_not_keep_the_host() {
     host.type_in("\x03");
     host.wait_shown("Ctrl-C on an empty line now closes the agent");
     host.type_in("\x03");
+    host.wait_shown(WAITING);
+    host.signal("INT");
     assert_eq!(host.exit_code(), Some(0));
     assert_eq!(host.wait_end(2)["stop_reason"], "interrupted");
 }

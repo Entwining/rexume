@@ -82,11 +82,7 @@ fn an_owner_who_answers_after_the_person_reads_who_did() {
     let worker = Worker::start(Orchestration::start(), &turn);
     let request = blocked(&worker);
     worker.wait_shown("Tab, then an option's key");
-    worker.world.server.call(
-        "block.method",
-        &json!({ "session_id": worker.world.session, "block_id": worker.block,
-                 "method": "write", "args": { "data": "\t1" } }),
-    );
+    worker.type_in("\t1");
     assert_eq!(worker.wait(), super::completed("Done.", None));
     let (code, late) = worker.exit(&["answer", &worker.id, &request, "no"]);
     assert_eq!(code, Some(5));

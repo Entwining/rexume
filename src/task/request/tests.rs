@@ -141,6 +141,34 @@ fn a_request_is_sent_once_its_worker_is_idle_in_its_pane_and_settled_by_its_reco
 }
 
 #[test]
+fn a_request_waits_while_the_host_of_an_acp_agent_that_ended_is_still_in_its_pane() -> Result<()> {
+    let runtime = Runtime::Acp;
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[])?;
+    let (mut store, _) = request_world(dir.path(), transcript.path(), runtime)?;
+    store
+        .conn()
+        .execute_batch("UPDATE block SET status = 'error' WHERE lineage = 'b'")?;
+    let lines = [
+        json!({"type": "end", "turn": 1, "stop_reason": "interrupted", "error": "it was closed"}),
+        json!({"type": "exit", "reason": "quit"}),
+    ];
+    append_to_record(runtime, store.dir(), "w", transcript.path(), &lines)?;
+    send_due(&mut store, &mut Interest::default())?;
+    let waits = "waiting for the worker's conversation to run in its pane";
+    assert_eq!(request(&store)?, ("pending".into(), Some(waits.into())));
+    // A host that reopened the conversation reports after that exit.
+    let length = std::fs::metadata(crate::runtime::acp::record(dir.path(), "w"))?.len();
+    store.conn().execute(
+        "UPDATE occupant SET start_position = ?1 WHERE block_lineage = 'b'",
+        params![i64::try_from(length)?],
+    )?;
+    send_due(&mut store, &mut Interest::default())?;
+    assert_eq!(request(&store)?.0, "sent");
+    Ok(())
+}
+
+#[test]
 fn a_request_the_agent_never_answered_ends_its_round_undelivered() -> Result<()> {
     let runtime = Runtime::Acp;
     let dir = tempfile::tempdir()?;

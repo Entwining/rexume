@@ -52,6 +52,13 @@ my %step = (
         reply(id => $id, result => {});
     },
     result => sub { reply(id => $id, result => $_[0]) },
+    # A child in the agent's process group, whose ID goes to the file.
+    child => sub {
+        my $pid = fork() // die $!;
+        exec('/bin/sleep', '60') unless $pid;
+        open(my $file, '>', $_[0]) or die $!;
+        print $file "$pid\n";
+    },
     run => sub { system('sh', '-c', $_[0]) },
     wait => sub {
         # A test that failed leaves no file, but its directory goes.

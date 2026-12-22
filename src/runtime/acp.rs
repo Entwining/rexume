@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::lines::last_record;
 use super::{Conversation, Sealed, Span, Turn, inbox, text_at};
+use crate::report::record_length;
 
 /// The stop reason of an `end` the host wrote because the agent never answered.
 pub const UNANSWERED: &str = "interrupted";
@@ -41,6 +43,15 @@ pub fn record(state_dir: &Path, native_id: &str) -> PathBuf {
 
 pub fn inbox(state_dir: &Path, native_id: &str) -> PathBuf {
     inbox::dir(&records(state_dir).join("inbox"), native_id)
+}
+
+/// Whether the host that reported when the record was `reported` long has recorded its exit. It can
+/// stay in its pane after that, to wait for its agent, and takes no more messages.
+pub fn has_ended(state_dir: &Path, native_id: &str, reported: i64) -> bool {
+    let record = record(state_dir, native_id);
+    let exits = last_record(&record, "\"type\"", |line| Some(line["type"] == "exit"));
+    let grew = |length| i64::try_from(length).is_ok_and(|length| length > reported);
+    matches!(exits, Ok(Some(true))) && record_length(&record).is_ok_and(grew)
 }
 
 /// A turn is the `prompt` line of a number and the `end` line of the same one. The prompt's tokens

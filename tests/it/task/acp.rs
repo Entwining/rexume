@@ -102,6 +102,14 @@ impl Worker {
         });
     }
 
+    fn type_in(&self, keys: &str) {
+        self.world.server.call(
+            "block.method",
+            &json!({ "session_id": self.world.session, "block_id": self.block,
+                     "method": "write", "args": { "data": keys } }),
+        );
+    }
+
     fn wait_status(&self, status: &str) {
         let read = format!(
             "SELECT status FROM block WHERE lineage = '{}' AND status NOT NULL",

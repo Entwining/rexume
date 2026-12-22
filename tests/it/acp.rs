@@ -16,6 +16,7 @@ use crate::common::{REXUME, Running, wait_until};
 
 pub mod control;
 mod host;
+pub mod quit;
 mod resume;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -182,6 +183,12 @@ impl Host {
 
     fn record(&self) -> Vec<Value> {
         self.record_path().map(|p| lines(&p)).unwrap_or_default()
+    }
+
+    fn agent_pid(&self) -> u32 {
+        let started = |line: &Value| line["type"] == "session";
+        let session = self.record().into_iter().rfind(started).unwrap();
+        u32::try_from(session["pid"].as_u64().unwrap()).unwrap()
     }
 
     fn wait_end(&self, turn: u64) -> Value {
