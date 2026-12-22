@@ -14,7 +14,9 @@ For a foreground `rex wait --for`, set Bash's timeout above that duration and wi
 
 ## Codex
 
-`codex --no-alt-screen -c 'tui.terminal_title=["activity","model-name","thread-name"]' '<task>'` starts an interactive session on the primary screen with the model and the name Codex generates for the thread from its task in its terminal title. `codex exec '<task>'` runs non-interactively, shows its progress in the pane, and with `-o <file>` also writes its final message to a file; outside a Git checkout it exits at once unless given `--skip-git-repo-check`, even in a directory its configuration trusts. Set effort with `-c 'model_reasoning_effort="<level>"'`.
+`codex --no-alt-screen -c 'tui.terminal_title=["activity","model-name","thread-name"]' '<task>'` starts an interactive session on the primary screen with the model and the name Codex generates for the thread from its task in its terminal title. `codex exec '<task>'` runs non-interactively, shows its progress in the pane, and with `-o <file>` also writes its final message to a file; outside a Git checkout it exits at once unless given `--skip-git-repo-check`, even in a directory its configuration trusts. Set effort with `-c 'model_reasoning_effort="<level>"'`. Keep a `-c` in the interactive command: a plain `codex` can join a shared server, where Rexume cannot follow it.
+
+Codex takes neither `rexume task answer` nor `rexume task cancel`. Answer its dialogs on the screen and interrupt a turn with `esc`. After an interrupt Codex holds queued messages, a `rexume task send` included, until it gets input in the composer.
 
 Use the profile selected by `default_permissions`; pass no `-s`/`--sandbox` unless the user names a sandbox mode. That flag substitutes legacy sandbox settings rather than narrowing the profile. Where the flag takes effect, read-only disables the profile's network access.
 
@@ -51,6 +53,16 @@ jq -n --rawfile t "$text_file" '{parts: [{paste: ($t | rtrimstr("\n"))}, {key: "
   rex block call -s "$session" -b "$block" input -
 ```
 
-Abort a running turn with `esc`; Ctrl+C clears the editor. Editor-only slash commands start no turn, so verify them on the screen.
+Where `rexume task cancel` cannot be used, abort a running turn with `esc`; Ctrl+C clears the editor. Editor-only slash commands start no turn, so verify them on the screen.
 
 An idle prompt can mean completed or never delivered: reconcile the submitted task with its actual answer or receipt, collect completed output, and resend only after proven non-delivery or when a repeat is harmless; otherwise report the ambiguity.
+
+## Other agents through `rexume acp`
+
+`rexume acp '<task>' -- <agent command>` runs an agent that speaks the Agent Client Protocol as an interactive conversation. The agent's own help names the command for that mode. With `task start`, each program has its own `--`:
+
+```sh
+rexume task start --key <unique-key> --title '<participant>' --interactive -- rexume acp '<task>' -- qwen --acp
+```
+
+Model, effort, and permission flags are the agent's own and go into its command. Rexume saves that command to reopen the conversation, so keep secrets out of it. An agent that is not signed in fails its first round; the user signs in with the agent's own program. Use `task send`, `task answer`, and `task cancel` as for other workers. In the pane, Tab and then an option's key answers a permission, and Ctrl-C on an empty line cancels the running turn or, with none running, closes the agent. The conversation reopens after a Rex restart only when the agent supports `session/load` or `session/resume`.

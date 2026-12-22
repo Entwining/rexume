@@ -1,6 +1,7 @@
 use std::io::Write as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use super::start;
 use crate::acp::control::permission;
 use crate::acp::{agent, lines, prompts, publish_intent, replies};
-use crate::common::{REXUME, Server, alive, query, rex_bin, wait_until};
+use crate::common::{REXUME, Server, query, rex_bin, wait_until};
 use crate::restore::{end, restart};
 use crate::task::{Orchestration, WAIT};
 
@@ -89,6 +90,37 @@ impl Pane {
         })
     }
 
+    /// Checks that of `agents` only the last runs. One that exited is a zombie for as long as its
+    /// host, which does not reap it, takes to exit.
+    fn assert_last_runs(&self, agents: &[u32], restarts: i64) {
+        let output = Command::new("ps")
+            .args(["-axww", "-o", "pid=,ppid=,stat=,args="])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "ps: {}", output.status);
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let find = |pid: &str| {
+            let mut lines = listing.lines();
+            lines.find(|line| line.split_whitespace().next() == Some(pid))
+        };
+        let (mut running, mut shown) = (Vec::new(), String::new());
+        for pid in agents {
+            let agent = find(&pid.to_string()).unwrap_or("gone");
+            let fields: Vec<&str> = agent.split_whitespace().collect();
+            if fields.get(2).is_some_and(|stat| !stat.starts_with('Z')) {
+                running.push(*pid);
+            }
+            let parent = fields.get(1).and_then(|pid| find(pid)).unwrap_or("gone");
+            shown += &format!("\nagent {pid}: {agent}\n  parent: {parent}");
+        }
+        let (log, block) = (self.log.display(), &self.block);
+        assert_eq!(
+            running,
+            agents[agents.len() - 1..],
+            "{log} in {block} after restart {restarts}, as pid, ppid, stat, args:{shown}"
+        );
+    }
+
     fn control(&self, state: &Path, file: &str) -> PathBuf {
         let name = self.record.file_stem().unwrap();
         state.join("acp/control").join(name).join(file)
@@ -141,7 +173,6 @@ fn a_cut_turn_goes_on_once_after_each_end_of_the_server(crash: bool) {
             ["answer", "end_turn"]
         ] }),
     );
-    let first = worker.wait_agents(1)[0];
     worker.wait_status(&world.state, "working");
     restart(&mut world.server, &world.state, &bin, 1, crash);
     let read = worker.wait_prompts(2);
@@ -151,7 +182,7 @@ fn a_cut_turn_goes_on_once_after_each_end_of_the_server(crash: bool) {
         read[1]
     );
     let agents = worker.wait_agents(2);
-    assert!(!alive(first) && alive(agents[1]));
+    worker.assert_last_runs(&agents, 1);
     worker.wait_status(&world.state, "working");
     assert_eq!(worker.round(&world.state).0, "running");
 
@@ -169,7 +200,7 @@ fn a_cut_turn_goes_on_once_after_each_end_of_the_server(crash: bool) {
     assert_eq!(worker.wait_prompts(3).len(), 3);
     let agents = worker.wait_agents(3);
     assert_eq!(agents.len(), 3);
-    assert_eq!(agents.iter().filter(|pid| alive(**pid)).count(), 1);
+    worker.assert_last_runs(&agents, 2);
     assert_eq!(worker.stop_reasons(), ["end_turn"]);
 }
 
@@ -256,7 +287,7 @@ fn no_other_turn_goes_on(crash: bool) {
         for pane in panes {
             let agents = pane.wait_agents(count);
             assert_eq!(agents.len(), count);
-            assert_eq!(agents.iter().filter(|pid| alive(**pid)).count(), 1);
+            pane.assert_last_runs(&agents, restarts);
             assert_eq!(prompts(&pane.log), ["Go."], "{}", pane.block);
         }
     }

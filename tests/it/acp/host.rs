@@ -117,8 +117,9 @@ fn an_agent_that_exits_fails_its_turn_and_ends_the_host() {
         "{end}"
     );
     assert_eq!(last(&host)["reason"], "agent_exited");
-    host.wait_shown("out of memory");
-    assert!(host.shown().contains("Half an ans"));
+    // The prompt on the screen has both texts too, but not at a line's start.
+    host.wait_shown("\u{1b}[Jout of memory");
+    host.wait_shown("\u{1b}[JHalf an ans");
     assert!(host.reads_lines());
 }
 
@@ -158,7 +159,7 @@ fn a_start_that_fails_is_recorded_with_its_reason() {
         );
         let error = record[0]["error"].as_str().unwrap();
         assert!(error.contains(reason), "{error}");
-        host.wait_shown(reason);
+        host.wait_shown(&error.replace('\u{1b}', ""));
         assert!(!host.shown().contains("\u{1b}[2J"));
         assert!(host.reads_lines());
     }

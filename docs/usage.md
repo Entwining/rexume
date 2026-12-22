@@ -104,7 +104,7 @@ rexume task ack ID --round N
 
 Once you have handled every round and are done with the worker, `rexume task release ID` also acknowledges its rounds. The daemon can then close a disposable worker's pane, but only if nothing has happened in it since the result. After a restart, it closes a released worker's restored pane once the shell's line editor is active at an empty prompt. Otherwise it keeps the pane.
 
-To wait in the orchestrator's own turn, run `rexume task wait ID`. Its JSON identifies the round it waited on and includes the result when its state is `completed`. Exit status 0 also covers a round that ended without a result. Exit status 3 means the worker was blocked, even if you already received a notice. Check the pane before answering. To keep waiting after handling that dialog, run `rexume task wait ID --seen EPISODE` with the returned `blocked_episode_id`. A blocked notice needs no acknowledgement.
+To wait in the orchestrator's own turn, run `rexume task wait ID`. Its JSON identifies the round it waited on and includes the result when its state is `completed`. Exit status 0 also covers a round that ended without a result. Exit status 3 means the worker was blocked, even if you already received a notice. Read [the request](#answer-or-cancel-a-worker) with `task show`, or check the pane if it shows none, before answering. To keep waiting after handling it, run `rexume task wait ID --seen EPISODE` with the returned `blocked_episode_id`. A blocked notice needs no acknowledgement.
 
 With two reviews in flight, `rexume task wait ID1 ID2 --any` lets you read the first finished review while the other continues. Use `--all` when you need both. Check each returned state and read the indicated round with `task show ID --round N`. After a timeout, check `round_created_at` and `worker_status` before looking at the pane.
 
@@ -115,6 +115,24 @@ Codex can ask a question while it keeps working. To check for these questions wh
 Rexume [sends no notice for time passing](design.md#limits). A worker that stays `working` in a command that never returns leaves its round `running`, like one doing long work, and the orchestrator hears nothing while that lasts. An orchestrator that must not wait indefinitely runs `rexume task wait ID --timeout SECONDS` and reads the worker's pane when [the timeout passes first](cli.md#task).
 
 Until the task is released, Rexume keeps watching the worker after its result is acknowledged. A dialog it stops on later gets the same notice. A turn it finishes on its own gets a notice that the turn is unread, which `rexume task next ID` takes. Such a dialog or turn may come from you working in the worker's pane, so the notice asks the orchestrator to read the pane first.
+
+### Answer or cancel a worker
+
+When a worker waits for a permission, `rexume task show ID` prints the request and its options in `worker_blocked.input_request`. The orchestrator can answer it, or stop the running turn, without typing into the pane:
+
+```sh
+rexume task answer ID REQUEST OPTION
+rexume task cancel ID
+```
+
+| Worker | Answer | Cancel |
+| --- | --- | --- |
+| Claude Code | [Allow once or deny](#claude-code-permission-requests) | Yes |
+| omp, OpenCode, `rexume acp` | Any option offered | Yes |
+| Pi | No | Yes |
+| Codex | [No](design.md#limits) | [No](design.md#limits) |
+
+Where the table says no, or Claude Code is [too old for it](setup.md), use the pane. You can answer there in any case, and the first answer is used. The commands print [how far they got](cli.md#controls). A cancelled turn ends its round as `cancelled`, and a request it had taken in is not sent again.
 
 ### More work for the same worker
 
@@ -216,7 +234,7 @@ A pane reopens the OpenCode session it showed last, also after the TUI went back
 
 ### Agents under `rexume acp`
 
-A permission such an agent asks for shows in its pane. Press Tab, then the key next to an option. A worker's owner is told that the worker is blocked and can answer with `rexume task answer`; the first answer is used. Ctrl-C on an empty line cancels the turn, and pressed again closes the agent. The [command reference](cli.md#acp) lists the keys.
+A permission such an agent asks for shows in its pane. Press Tab, then the key next to an option. A worker's orchestrator [can answer too](#answer-or-cancel-a-worker). Ctrl-C on an empty line cancels the turn, and pressed again closes the agent. The [command reference](cli.md#acp) lists the keys.
 
 These conversations reopen after a restart when the agent supports the protocol's `session/load` or `session/resume`. Otherwise their panes keep the shell. The agent starts with the command line it had, so options you changed while it ran may be lost.
 

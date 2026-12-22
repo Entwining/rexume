@@ -130,6 +130,8 @@ The new daemon replaces the Pi and omp extensions and the OpenCode plugin `insta
 
 The daemon rewrites skill stubs `install` wrote but never creates one. It also rewrites the Claude Code plugin's files but never creates their directory. An installation from before the plugin gets it only when you run `rexume install` again. A running Claude Code session picks up a new plugin when it starts again or on `/reload-plugins`.
 
+A running Pi, omp, or OpenCode keeps the extension or plugin it loaded until it starts again or, in Pi, until you run `/reload`. `rexume task answer` and `rexume task cancel` can print `unsupported` for a worker until then. For Claude Code, only starting the session again changes that.
+
 An installation from before omp or OpenCode support gets the omp extension or the OpenCode plugin only when you run `rexume install` again.
 
 ## Uninstall
