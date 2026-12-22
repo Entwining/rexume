@@ -1,11 +1,13 @@
 // Runs the plugin on a stand-in for Claude Code and prints what each case did.
 const hooks = {};
-(await import(process.argv[1])).register((event, ...rest) => (hooks[event] = rest.at(-1)));
+const load = async (file) =>
+  (await import(file)).register((event, ...rest) => (hooks[event] = rest.at(-1)));
+await load(process.argv[1]);
 
-let env, state, prompt, running, starting, children, aborted, reported, opened;
+let canceller, env, state, prompt, running, starting, children, aborted, reported, opened;
 const $ = {
   env: { get: async (name) => env[name] },
-  session: { info: async () => ({ promptId: prompt, state }) },
+  session: { id: async () => "s", info: async () => ({ promptId: prompt, state }) },
   turn: {
     abort: async ({ turnId }) => {
       if (turnId !== running) throw new Error("not the running turn");
@@ -17,13 +19,17 @@ const $ = {
     open: async ({ argv }) => {
       await opened;
       const child = { argv, sent: [], pieces: [], wake: () => {} };
-      return { token: children.push(child) - 1 };
+      children.push(child);
+      return { token: child };
     },
-    send: async ({ token, text }) => void children[token].sent.push(text),
-    read: async ({ token }) => {
-      const child = children[token];
+    send: async ({ token, text }) => void token.sent.push(text),
+    read: async ({ token: child }) => {
       while (child.pieces.length === 0) await new Promise((wake) => (child.wake = wake));
       return child.pieces.shift();
+    },
+    close: async ({ token }) => {
+      token.isClosed = true;
+      push(token, exit);
     },
     run: async (argv, { stdin }) => {
       // The abort of a turn ends the calls its own hooks still make.
@@ -33,12 +39,17 @@ const $ = {
   },
 };
 const fire = (event, e, next = async () => ({})) => hooks[event]($, e, next);
+const exit = { exit: { code: 0 } };
 const settled = () => new Promise((resolve) => setTimeout(resolve));
 const push = (child, ...pieces) => {
   child.pieces.push(...pieces);
   child.wake();
 };
-const line = (text) => fire("session.receive", { origin: { kind: "peer" }, text });
+// What `rexume claude-cancel` writes; `canceller` is the one the session's start opened.
+const cancel = async (promptId) => {
+  push(canceller, { stream: "stdout", text: `${promptId}\n` });
+  await settled();
+};
 // Claude Code names the session's prompt and is busy from here on, while the prompt's hooks run.
 const submit = (promptId) => ([prompt, state] = [promptId, { status: "busy" }]);
 const start = async (turnId, promptId, text = "") => {
@@ -85,23 +96,27 @@ await fire("classic.SessionStart", { session_id: "s", source: "startup" }, async
   out.controls = e.controls;
   return {};
 });
+await fire("session.start", { isInteractive: true });
+await settled();
+[canceller] = children.splice(0);
+out.canceller = canceller.argv;
 
 // The turn the record still shows open is one the last process left, and nothing continues it.
 idle();
-out.consumed = await line("[rexume cancel p0]");
+await cancel("p0");
 out.reported = reported[0];
 out.left = cancels();
 
 // The server's end cut `p1` off, and the prompt that continues it has yet to come.
 state = { status: "busy" };
-await line("[rexume cancel p1]");
+await cancel("p1");
 out.continuing = cancels();
 await start("t2", "p2", "[rexume i/b] The Rex terminal server stopped");
 await complete();
 out.continued = cancels();
 
 submit("p3");
-await line("[rexume cancel p3]");
+await cancel("p3");
 out.submitted = cancels();
 await start("t3", "p3");
 out.started = cancels();
@@ -110,27 +125,27 @@ out.completed = cancels();
 
 // Escape stops `p4` while its hooks run, after the cancel came and before.
 submit("p4");
-await line("[rexume cancel p4]");
+await cancel("p4");
 idle();
 await start("t5", "p5");
 await complete();
 submit("p6");
 idle();
-await line("[rexume cancel p6]");
+await cancel("p6");
 await start("t7", "p7");
 out.escaped = cancels();
 
-await line("[rexume cancel p6]");
-await line("[rexume cancel p7]");
+await cancel("p6");
+await cancel("p7");
 out.running = cancels();
 await complete();
 await start("t8", "p8");
 running = "t9";
-await line("[rexume cancel p8]");
+await cancel("p8");
 out.refused = cancels();
 await complete();
 // A background agent keeps Claude Code busy.
-await line("[rexume cancel p8]");
+await cancel("p8");
 out.interrupted = cancels();
 
 const enter = (isInteractive) => fire("session.start", { isInteractive });
@@ -154,7 +169,6 @@ out.skipped.outside = await skipped();
 
 const allow = { decision: { behavior: "allow" } };
 const answer = { stream: "stdout", text: `${JSON.stringify(allow)}\n` };
-const exit = { exit: { code: 0 } };
 
 // Dialogs of one turn: the first is drawn once its hook runs, each later one before it settles.
 reset();
@@ -240,7 +254,7 @@ await complete();
 reset();
 await start("t10", "p10");
 const late = await ask("a");
-await line("[rexume cancel p10]");
+await cancel("p10");
 push(children[0], answer, exit);
 await settled();
 let decideOther;
@@ -250,8 +264,40 @@ await draw("Bash", { command: "b" }, "u2");
 push(children[1], answer);
 await settled();
 decideOther({ decision: { behavior: "deny" } });
-await line("[rexume cancel p10]");
+await cancel("p10");
 out.used = [late.result, used.result];
 await complete();
 out.ended = sent();
+
+// One process per conversation: a compaction keeps it, `/clear` replaces it, and a plugin Claude Code
+// reloaded, which hears no `SessionStart`, has its own.
+const begin = async (session_id, source) => {
+  reset();
+  await fire("classic.SessionStart", { session_id, source }, async () => {
+    await settled();
+    out.early = children.length;
+    return {};
+  });
+  await settled();
+  return [children.map((child) => child.argv.at(-1)), canceller.isClosed === true];
+};
+out.compacted = await begin("s", "compact");
+out.cleared = await begin("s2", "clear");
+reset();
+await load(`${process.argv[1]}?reloaded`);
+await enter(true);
+await settled();
+out.reloaded = children.map((child) => child.argv.at(-1));
+await load(`${process.argv[1]}?print`);
+reset();
+await fire("classic.SessionStart", { session_id: "s", source: "startup" });
+await enter(false);
+await settled();
+out.printed = children.length;
+await load(`${process.argv[1]}?outside`);
+reset();
+env = {};
+await enter(true);
+await settled();
+out.outside = children.length;
 console.log(JSON.stringify(out));

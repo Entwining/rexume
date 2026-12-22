@@ -6,7 +6,7 @@ Rexume needs Rex's own session restore, and `rexume report` and Rexume's skill p
 
 OpenCode conversations need OpenCode 2.3 or later.
 
-The Claude Code plugin needs Claude Code 2.1.326 or later. An older one does not load it: Rexume's messages then arrive [as they do without the plugin](usage.md#claude-code-messages), under Claude Code's own rules for messages, and `rexume task cancel` does not work.
+The Claude Code plugin needs Claude Code 2.1.326 or later. An older one does not load it: Rexume's messages then arrive [as they do without the plugin](usage.md#claude-code-messages), under Claude Code's own rules for messages. `rexume task cancel` and `rexume task answer` need a newer one than 2.1.331; 2.1.345 works.
 
 ## Install the program
 

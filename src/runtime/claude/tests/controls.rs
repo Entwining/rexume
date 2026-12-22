@@ -17,10 +17,15 @@ fn the_plugin_stops_only_the_named_turn_and_follows_each_dialog_from_either_side
     let seen: Value = serde_json::from_slice(&out.stdout)?;
 
     assert_eq!(seen["controls"], json!(["cancel", "answer"]));
-    assert_eq!(
-        seen["consumed"],
-        json!({ "consumed": "a cancel Rexume sent" })
-    );
+    // Its own hook has to close what was asked for in the last process first.
+    assert_eq!(seen["early"], 0);
+    assert_eq!(seen["canceller"], json!(["rexume", "claude-cancel", "s"]));
+    assert_eq!(seen["compacted"], json!([[], false]));
+    assert_eq!(seen["cleared"], json!([["s2"], true]));
+    assert_eq!(seen["reloaded"], json!(["s"]));
+    // `claude -p` would exit later for it.
+    assert_eq!(seen["printed"], 0);
+    assert_eq!(seen["outside"], 0);
     let input = json!({ "hook_event_name": "Interrupt", "session_id": "s", "prompt_id": "p0" });
     assert_eq!(
         seen["reported"],

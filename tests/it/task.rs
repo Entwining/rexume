@@ -11,6 +11,7 @@ use crate::common::{REXUME, Server, claude, db, query, rex_bin, wait_until};
 mod abandon;
 mod acp;
 mod blocked;
+mod cancel;
 mod detached;
 mod orchestration;
 mod question;
@@ -136,6 +137,17 @@ fn a_worker_answers_each_round_tells_its_owner_once_and_closes_after_release() {
         assert!(
             stderr.starts_with("rexume: ") && stderr.contains(id.as_str()),
             "{stderr}"
+        );
+    }
+    for args in [
+        &["cancel", id.as_str()][..],
+        &["answer", id.as_str(), "r1", "allow"],
+    ] {
+        let refused = format!("rexume: task {id} belongs to another conversation\n");
+        assert_eq!(
+            failure(&run_task(server, state, worker, args)),
+            (Some(1), refused),
+            "{args:?}"
         );
     }
 

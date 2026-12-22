@@ -6,7 +6,6 @@ import type { EngineInterface, Register } from "claude-code";
 // submitted again as the user's own prompt, it is read as written. Its leading token is what
 // Rexume's `UserPromptSubmit` hook records as the receipt.
 const TOKEN = /^\[rexume [^\s\]]+\]/;
-const CANCEL = /^\[rexume cancel ([\w-]+)\]$/;
 // The prompt a restore starts Claude Code with, which carries on the turn the server's end cut off.
 const CONTINUATION = /^\[rexume [^\s\]]+\/[^\s\]]+\]/;
 
@@ -56,6 +55,11 @@ let isUnchecked = false;
 let hearsDecisions = false;
 let hasDialogs = false;
 let inRex = false;
+// Whether the session is interactive, once `session.start` said so: before or after `SessionStart`.
+let sayInteractive = (_: boolean) => {};
+const isInteractive = new Promise<boolean>((resolve) => (sayInteractive = resolve));
+// Takes up the cancels asked for in one conversation.
+let canceller: { session: string; close: () => void } | undefined;
 
 const describe = (tool: string, input: unknown) => `${tool} ${JSON.stringify(input)}`;
 
@@ -78,9 +82,7 @@ async function reportEnd(
 
 async function cancel($: EngineInterface, prompt: string) {
   cancelled = prompt;
-  // A hook that fails here would leave the line to the model.
-  const info = async () => (await $.session.info()).state?.status;
-  const status = await info().catch(() => undefined);
+  const status = (await $.session.info()).state?.status;
   const last = turn;
   const isLast = (await last?.prompt) === prompt;
   // A turn that started meanwhile took the cancel.
@@ -98,21 +100,52 @@ async function cancel($: EngineInterface, prompt: string) {
   }
 }
 
+// Claude Code can watch files for a hook, but forgets them at every `cd`, so a process watches the
+// conversation's control directory.
+async function takeCancels($: EngineInterface, session: string) {
+  const isInRex = (await $.env.get("REX_BLOCK")) !== undefined;
+  // A held process would keep `claude -p` from exiting at once.
+  if (!isInRex || !(await isInteractive) || canceller?.session === session) return;
+  canceller?.close();
+  // Claude Code 2.1.331 has no `open`, which throws here before there is a promise.
+  const start = async () => $.process.open({ argv: ["rexume", "claude-cancel", session] });
+  const child = start();
+  const close = () => void child.then(({ token }) => $.process.close({ token })).catch(() => {});
+  canceller = { session, close };
+  const { token } = await child;
+  for (let out = ""; ; ) {
+    const piece = await $.process.read({ token });
+    if ("exit" in piece) return;
+    if (piece.stream !== "stdout" || !("text" in piece)) continue;
+    const lines = (out + piece.text).split("\n");
+    out = lines.pop() ?? "";
+    for (const prompt of lines) await cancel($, prompt).catch(() => {});
+  }
+}
+
 export const register: Register = (on) => {
   // Without a dialog, as under `claude -p`, Claude Code would wait for its hooks and nothing else.
   on("session.start", async ($, e, next) => {
     hasDialogs = e.isInteractive;
+    sayInteractive(e.isInteractive);
     inRex = (await $.env.get("REX_BLOCK")) !== undefined;
-    return next(e);
+    const result = await next(e);
+    // `SessionStart` has begun by now, unless Claude Code reloaded the plugin and raises none.
+    const id = await $.session.id();
+    if (session === undefined) takeCancels($, (session = id)).catch(() => {});
+    return result;
   });
 
-  on("classic.SessionStart", ($, e, next) => {
+  on("classic.SessionStart", async ($, e, next) => {
     if (e.agent_id === undefined) {
       session = e.session_id;
       if (e.source === "startup" || e.source === "resume")
         turn ??= { id: "", prompt: Promise.resolve(undefined), runs: false };
     }
-    return next({ ...e, controls: ["cancel", "answer"] } as typeof e);
+    const result = await next({ ...e, controls: ["cancel", "answer"] } as typeof e);
+    // Rexume's own hook has closed what was asked for in a process that is gone.
+    if (e.agent_id === undefined) takeCancels($, e.session_id).catch(() => {});
+    return result;
   });
 
   on("turn.start", async ($, e, next) => {
@@ -161,11 +194,6 @@ export const register: Register = (on) => {
       e.origin.kind === "peer" &&
       !("teammate" in e.origin) &&
       e.origin.plugin === undefined;
-    const prompt = isLine ? CANCEL.exec(e.text)?.[1] : undefined;
-    if (prompt !== undefined) {
-      await cancel($, prompt);
-      return { consumed: "a cancel Rexume sent" };
-    }
     if (!isLine || !TOKEN.test(e.text)) return next(e);
     // `drop` means the prompt did not enter, as after the user stopped a turn and typed nothing
     // since; a submit that throws fails this hook, which Claude Code skips.

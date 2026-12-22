@@ -164,7 +164,7 @@ Rex saves its sessions about a second after a change. A pane opened or closed wi
 
 ### Claude Code messages
 
-The Claude Code plugin submits every message on a conversation's messaging socket that starts with a Rexume token as your own prompt. It does not check that Rexume wrote it. Another session's model can forge such a message and bypass the approval your inbound-message rules would require. A session that can run commands could reach the conversation through `rexume task send` anyway. A forged message can also cancel the running turn. It cannot answer a permission request.
+The Claude Code plugin submits every message on a conversation's messaging socket that starts with a Rexume token as your own prompt. It does not check that Rexume wrote it. Another session's model can forge such a message and bypass the approval your inbound-message rules would require. A session that can run commands could reach the conversation through `rexume task send` anyway. A forged message can neither cancel a turn nor answer a permission request.
 
 Without that submission, Claude Code applies [its inbound-message rules](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages) to Rexume's notices and requests. They carry no permission class. The rules apply when the plugin is disabled, [Claude Code is too old for it](setup.md), or the session started before it was installed. They also apply while Claude Code refuses plugins' prompts after you stop a turn, until you type again.
 
@@ -181,6 +181,8 @@ In a Rex pane, the plugin keeps one small `rexume` process running while a permi
 A subagent's request, a question, and a plan's approval are answered only in the pane.
 
 ### Claude Code turns
+
+In a Rex pane, the plugin keeps one small `rexume` process running while an interactive conversation is open, so that its orchestrator can cancel a turn.
 
 Rexume does not learn that you interrupted a turn. Claude Code runs Rexume's hook for a prompt before another `UserPromptSubmit` hook of yours can reject it. Rexume cannot tell these cases apart.
 

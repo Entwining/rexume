@@ -28,7 +28,7 @@ fn answer(state_dir: &Path, id: &str, option: &str) -> Operation {
 /// What an owner who answers `option` from now on is told.
 fn told(state_dir: &Path, id: &str, option: &str) -> Value {
     let operation = answer(state_dir, id, option);
-    operation.intend().unwrap();
+    operation.intend(None).unwrap();
     json!(operation.look().unwrap().unwrap().state)
 }
 
@@ -57,7 +57,7 @@ fn answered(option: &str, ended: &str) -> (tempfile::TempDir, String, Value) {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    answer(dir.path(), &id, option).intend().unwrap();
+    answer(dir.path(), &id, option).intend(None).unwrap();
     let mut result = String::new();
     BufReader::new(&mut given).read_line(&mut result).unwrap();
     writeln!(plugin, "{ended}").unwrap();

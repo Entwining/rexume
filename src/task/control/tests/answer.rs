@@ -59,17 +59,12 @@ fn an_answer_goes_only_to_the_request_and_the_options_its_owner_was_shown() -> R
         let store = world(dir.path(), transcript.path(), &controls)?;
         show_request(&store, answerable)?;
         let requested = expected == Ok(State::Pending);
-        let sends = Cell::new(0);
-        let state = answer_request(&store, "t", given, NOW, |_, _, _, _, _| {
-            sends.set(sends.get() + 1);
-            Ok(())
-        });
+        let state = answer_request(&store, "t", given, NOW);
         match (state, expected) {
             (Ok(state), Ok(expected)) => assert_eq!(state, expected),
             (Err(e), Err(expected)) => assert!(e.to_string().contains(expected), "{e}"),
             (state, expected) => panic!("{state:?} instead of {expected:?}"),
         }
-        assert_eq!(sends.get() == 1, requested);
         let intent = Runtime::Claude
             .control_dir(dir.path(), "worker")
             .join("answer-r1.intent");
@@ -84,15 +79,15 @@ fn an_owner_whose_answer_lost_reads_who_answered_and_with_what() -> Result<()> {
     let transcript = record(&[PROMPT])?;
     let store = world(dir.path(), transcript.path(), &json!(["answer"]))?;
     show_request(&store, None)?;
-    let sends = Cell::new(0);
-    let pane_wins =
-        |runtime: Runtime, target: &Target, dir: &Path, control: &Control, _: Instant| {
-            sends.set(sends.get() + 1);
-            let operation = Operation::new(runtime, dir, target.native_id, control).unwrap();
-            let claimed = operation.claim(Winner::Pane { option: "x" })?.unwrap();
-            claimed.done(Outcome::Selected, None)
-        };
-    let answered = |option| answer_request(&store, "t", ("r1", option), LONG, pane_wins);
+    let answered = |option| answer_request(&store, "t", ("r1", option), NOW);
+    assert_eq!(answered("y")?, State::Pending);
+    let request = Control::Answer {
+        request: "r1",
+        option: "y",
+    };
+    let operation = Operation::new(Runtime::Claude, dir.path(), "worker", &request).unwrap();
+    let claimed = operation.claim(Winner::Pane { option: "x" })?.unwrap();
+    claimed.done(Outcome::Selected, None)?;
     let lost = json!({
         "state": "closed", "reason": "answered_by", "by": "pane", "answered_option": "x",
     });
@@ -107,7 +102,6 @@ fn an_owner_whose_answer_lost_reads_who_answered_and_with_what() -> Result<()> {
         other.contains("already answered with the option y"),
         "{other}"
     );
-    assert_eq!(sends.get(), 1);
     Ok(())
 }
 
@@ -126,7 +120,7 @@ fn concurrent_answers_leave_one_intent_and_the_other_option_fails() -> Result<()
                     scope.spawn(move || {
                         let store = Store::open(dir).unwrap();
                         ready.wait();
-                        answer_request(&store, "t", ("r1", option), NOW, |_, _, _, _, _| Ok(()))
+                        answer_request(&store, "t", ("r1", option), NOW)
                     })
                 })
                 .map(|thread| thread.join().unwrap().is_err())
@@ -166,7 +160,7 @@ fn a_claim_for_another_option_is_not_the_owners_answer_whatever_the_intent_holds
                 std::fs::write(files.join(format!("answer-r1.{file}")), content)?;
             }
         }
-        let state = answer_request(&store, "t", ("r1", "x"), NOW, nothing_sent);
+        let state = answer_request(&store, "t", ("r1", "x"), NOW);
         match (state, outcome) {
             (Ok(state), Ok(expected)) => {
                 assert_eq!(
