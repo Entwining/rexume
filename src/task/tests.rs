@@ -261,6 +261,7 @@ fn a_closed_worker_pane_ends_its_unbound_round_and_every_task_on_it() -> Result<
     store.conn().execute_batch(
         "UPDATE task SET worker_runtime = NULL, worker_native_id = NULL,
            pane_note = 'put off while the pane was in use';
+         DELETE FROM occupant WHERE block_lineage = 'b';
          INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage, keep_pane,
            pane_state, pane_note, created_at)
          VALUES ('k', 'earlier', 'claude', 'owner', 'b', 0, 'kept', 'in use', 0);

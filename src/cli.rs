@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 use crate::runtime::Runtime;
-use crate::{daemon, export, gate, install, report, rex, skill, status, store};
+use crate::{acp, daemon, export, gate, install, report, rex, skill, status, store};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None, after_help = EXAMPLES)]
@@ -117,6 +117,22 @@ enum Command {
     /// Reads the state database without changing it. The first line is a header and the last an
     /// `end` record with the count of entity lines, so a reader can tell a cut-off export.
     Export(StateDir),
+    /// Run an agent that speaks the Agent Client Protocol in this pane
+    ///
+    /// Shows the conversation as a transcript, and sends each line typed below it. The agent
+    /// exchanges messages on its standard input and output, as `codex-acp` and `qwen --acp` do;
+    /// a command for a terminal does not work here. Exits 0 when closed with Ctrl-C or Ctrl-D, and
+    /// 1 when the agent exits.
+    Acp {
+        /// The first prompt
+        #[arg(value_name = "PROMPT")]
+        prompt: Option<String>,
+        /// The agent's command
+        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<String>,
+        #[command(flatten)]
+        state: StateDir,
+    },
     /// Record the conversation starting in this pane, or a Claude Code turn; the hooks run this
     ///
     /// Reads the hook's JSON on stdin. Outside a Rex pane it does nothing. A failure is printed on
@@ -164,6 +180,13 @@ enum Command {
         /// The socket of the process registering the worker
         socket: PathBuf,
     },
+    /// Become the agent that `rexume acp` runs, in a session of its own
+    #[command(hide = true)]
+    AcpAgent {
+        /// The agent's command
+        #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<String>,
+    },
     /// Carry the daemon's connection for the script `rex do` runs
     #[command(hide = true)]
     Relay {
@@ -209,6 +232,17 @@ pub fn main() -> ExitCode {
             Ok(dir) => return ExitCode::from(gate::run(&dir, &id)),
             Err(e) => Err(e),
         },
+        Command::Acp {
+            prompt,
+            command,
+            state,
+        } => match state
+            .resolve()
+            .and_then(|dir| acp::run(&dir, prompt, &command))
+        {
+            Ok(status) => return ExitCode::from(status),
+            Err(e) => Err(e),
+        },
         Command::Skill {
             command: SkillCommand::Show { topic },
         } => skill::text(topic).and_then(|text| {
@@ -233,6 +267,7 @@ pub fn main() -> ExitCode {
 fn run(command: Command) -> Result<Option<(Value, u8)>> {
     match command {
         Command::Worker { socket } => crate::task::worker(&socket).map(|()| None),
+        Command::AcpAgent { command } => acp::exec(&command).map(|()| None),
         Command::Install(server) => {
             server.warn_ignored();
             let dirs = install::Dirs::from_env(&home()?);
@@ -280,9 +315,10 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
             socket,
             legacy_token: Some(_),
         } => rex::relay::hand_over(&socket).map(|()| None),
-        Command::Report { .. } | Command::Gate { .. } | Command::Skill { .. } => {
-            unreachable!("handled in main")
-        }
+        Command::Acp { .. }
+        | Command::Report { .. }
+        | Command::Gate { .. }
+        | Command::Skill { .. } => unreachable!("handled in main"),
     }
 }
 

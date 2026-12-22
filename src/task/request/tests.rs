@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context as _;
+use serde_json::json;
 
 use super::*;
 use crate::runtime::pi;
@@ -133,9 +134,34 @@ fn request_lifecycle(runtime: Runtime) -> Result<()> {
 
 #[test]
 fn a_request_is_sent_once_its_worker_is_idle_in_its_pane_and_settled_by_its_record() -> Result<()> {
-    for runtime in [Runtime::Pi, Runtime::Omp, Runtime::OpenCode] {
+    for runtime in [Runtime::Pi, Runtime::Omp, Runtime::OpenCode, Runtime::Acp] {
         request_lifecycle(runtime)?;
     }
+    Ok(())
+}
+
+#[test]
+fn a_request_the_agent_never_answered_ends_its_round_undelivered() -> Result<()> {
+    let runtime = Runtime::Acp;
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[])?;
+    let (mut store, id) = request_world(dir.path(), transcript.path(), runtime)?;
+    store
+        .conn()
+        .execute_batch("UPDATE request SET state = 'accepted'")?;
+    let lines = [
+        receipt_line(runtime, &runtime::token(&id)),
+        json!({"type": "end", "turn": 7, "stop_reason": "interrupted", "error": "it exited"}),
+    ];
+    append_to_record(runtime, store.dir(), "w", transcript.path(), &lines)?;
+    Follow::default().pass(&mut store, None)?;
+    assert_eq!(request(&store)?.0, "accepted");
+    let round: (String, Option<String>) = store.conn().query_row(
+        "SELECT state, note FROM task_round WHERE round = 2",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(round, ("failed".into(), Some("it exited".into())));
     Ok(())
 }
 

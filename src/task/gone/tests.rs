@@ -2,6 +2,8 @@ use anyhow::Result;
 use rusqlite::params;
 
 use super::{block_gone, end_left_to_server};
+use crate::runtime::Runtime;
+use crate::task::follow::Follow;
 use crate::task::tests::{PROMPT, record, round, task_world};
 
 #[test]
@@ -82,6 +84,7 @@ fn a_closed_worker_pane_ends_only_the_rounds_no_record_finishes() -> Result<()> 
         ("codex", false, true),
         ("omp", false, false),
         ("opencode", false, false),
+        ("acp", false, false),
         ("claude", false, false),
     ] {
         let dir = tempfile::tempdir()?;
@@ -104,6 +107,70 @@ fn a_closed_worker_pane_ends_only_the_rounds_no_record_finishes() -> Result<()> 
         tx.commit()?;
         let expected = if ended { "worker_closed" } else { "running" };
         assert_eq!(round(&store)?.0, expected, "{runtime} run: {run}");
+    }
+    Ok(())
+}
+
+/// A worker whose agent is not installed reports, records that, and exits at once.
+#[test]
+fn a_worker_that_failed_to_start_and_closed_its_pane_ends_the_round_with_its_reason() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[])?;
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    store.conn().execute_batch(
+        "UPDATE task SET worker_runtime = NULL, worker_native_id = NULL;
+         INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+           VALUES ('acp', 'host', 0, 60);
+         UPDATE occupant SET runtime = 'acp', native_id = 'host', reported_at = 60
+           WHERE block_lineage = 'b';",
+    )?;
+    let path = Runtime::Acp.record(dir.path(), "host", None).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let end = r#"{"type":"end","stop_reason":"interrupted","error":"failed to start `qwen`"}"#;
+    std::fs::write(path, format!("{end}\n"))?;
+    let tx = store.write()?;
+    block_gone(&tx, "b")?;
+    tx.commit()?;
+    Follow::default().pass(&mut store, None)?;
+    assert_eq!(
+        round(&store)?,
+        ("failed".into(), None, Some("failed to start `qwen`".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_worker_that_reported_and_closed_its_pane_without_a_record_ends_worker_closed() -> Result<()> {
+    for runtime in ["claude", "codex", "pi", "omp", "opencode", "acp"] {
+        for transcript in [None, Some("/gone/session.jsonl")] {
+            let dir = tempfile::tempdir()?;
+            let unused = record(&[])?;
+            let mut store = task_world(dir.path(), unused.path(), None)?;
+            store.conn().execute(
+                "INSERT INTO conversation (runtime, native_id, transcript, resumable, reported_at)
+                 VALUES (?1, 'new', ?2, 1, 60)",
+                params![runtime, transcript],
+            )?;
+            store.conn().execute(
+                "UPDATE occupant SET runtime = ?1, native_id = 'new', reported_at = 60
+                 WHERE block_lineage = 'b'",
+                params![runtime],
+            )?;
+            store
+                .conn()
+                .execute_batch("UPDATE task SET worker_runtime = NULL, worker_native_id = NULL")?;
+            let tx = store.write()?;
+            block_gone(&tx, "b")?;
+            tx.commit()?;
+            Follow::default().pass(&mut store, None)?;
+            let closed = Some("the worker's pane closed before it finished".to_owned());
+            assert_eq!(
+                round(&store)?,
+                ("worker_closed".into(), None, closed),
+                "{runtime}, {transcript:?}"
+            );
+        }
     }
     Ok(())
 }

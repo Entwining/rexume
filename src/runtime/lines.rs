@@ -136,12 +136,15 @@ pub struct Sealed {
     pub turn: Turn,
     pub span: Span,
     pub took: Vec<String>,
+    /// False when the record's writer ended the turn without word from the agent, which may never
+    /// have read what the turn took.
+    pub answered: bool,
 }
 
 impl Sealed {
     /// A cancelled turn may be a prompt another hook rejected, which took nothing in.
     pub fn received(&self, token: &str) -> bool {
-        self.turn != Turn::Cancelled && self.took.iter().any(|t| t == token)
+        self.answered && self.turn != Turn::Cancelled && self.took.iter().any(|t| t == token)
     }
 }
 

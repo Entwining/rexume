@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::{Map, Value};
 
-use super::{Conversation, Runtime, claude, codex, omp, opencode, pi};
+use super::{Conversation, Runtime, acp, claude, codex, omp, opencode, pi};
 use crate::proc;
 
 const TASK_META: &str = "REXUME_TASK_META";
@@ -16,13 +16,14 @@ impl Runtime {
             Self::Pi => pi::resume_argv(conversation),
             Self::Omp => omp::resume_argv(conversation),
             Self::OpenCode => opencode::resume_argv(conversation),
+            Self::Acp => acp::resume_argv(conversation),
         }
     }
 
     pub fn resume_env(self, conversation: &Conversation) -> Vec<(String, String)> {
         let mut env = match self {
             Self::Claude => claude::resume_env(conversation),
-            Self::Codex | Self::Pi | Self::Omp | Self::OpenCode => Vec::new(),
+            Self::Codex | Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => Vec::new(),
         };
         let meta = conversation.setting("task_meta").unwrap_or_default();
         env.push((TASK_META.to_owned(), meta.to_owned()));
@@ -45,7 +46,7 @@ impl Runtime {
     fn launch_patch(self, launch: &proc::Launch, pid: u32) -> Map<String, Value> {
         let mut settings = match self {
             Self::Claude => claude::launch::patch(launch, pid),
-            Self::Codex | Self::Pi | Self::Omp | Self::OpenCode => Map::new(),
+            Self::Codex | Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => Map::new(),
         };
         let meta = launch.var(TASK_META).filter(|meta| !meta.is_empty());
         settings.insert(
@@ -58,20 +59,20 @@ impl Runtime {
     pub fn launch_error(self, conversation: &Conversation) -> Option<&str> {
         match self {
             Self::Claude => conversation.setting("launch_error"),
-            Self::Codex | Self::Pi | Self::Omp | Self::OpenCode => None,
+            Self::Codex | Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => None,
         }
     }
 
     /// Claude Code, Codex, and omp refuse to resume a conversation whose file does not exist yet,
     /// which Claude Code and Codex write only with its first prompt; Pi opens a missing session
-    /// file as a new session, and OpenCode's sessions have no file.
+    /// file as a new session, and OpenCode's and ACP agents' sessions have no file Rexume knows.
     pub fn can_reopen(self, conversation: &Conversation) -> bool {
         match self {
             Self::Claude | Self::Codex | Self::Omp => conversation
                 .transcript
                 .as_deref()
                 .is_none_or(|transcript| Path::new(transcript).exists()),
-            Self::Pi | Self::OpenCode => true,
+            Self::Pi | Self::OpenCode | Self::Acp => true,
         }
     }
 
@@ -87,7 +88,7 @@ impl Runtime {
                 Ok(())
             }
             // omp restores them from the session file it reopens.
-            Self::Omp | Self::OpenCode => Ok(()),
+            Self::Omp | Self::OpenCode | Self::Acp => Ok(()),
         }
     }
 }

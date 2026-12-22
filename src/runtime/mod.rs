@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod claude;
 mod codex;
 mod continuation;
@@ -7,6 +8,7 @@ mod input_request;
 mod lines;
 pub mod omp;
 pub mod opencode;
+mod parser;
 pub mod pi;
 mod receipt;
 mod reopen;
@@ -28,6 +30,7 @@ pub use continuation::{continuation_prompt, continuation_vetoed};
 pub use input_request::{InputRequest, InputResponse, Resolution};
 pub use lines::{Lines, Taken, Tracker, last_opened, last_turn};
 use lines::{Sealed, Span};
+use parser::Parser;
 pub use receipt::Receipt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -43,6 +46,9 @@ pub enum Runtime {
     /// OpenCode
     #[value(name = "opencode")]
     OpenCode,
+    /// An agent `rexume acp` runs, which reports it itself
+    #[value(hide = true)]
+    Acp,
 }
 
 impl Runtime {
@@ -53,6 +59,7 @@ impl Runtime {
             Self::Pi => "pi",
             Self::Omp => "omp",
             Self::OpenCode => "opencode",
+            Self::Acp => "acp",
         }
     }
 
@@ -66,6 +73,7 @@ impl Runtime {
             Self::Claude => Some(claude::record(state_dir, native_id)),
             Self::Omp => Some(omp::record(state_dir, native_id)),
             Self::OpenCode => Some(opencode::record(state_dir, native_id)),
+            Self::Acp => Some(acp::record(state_dir, native_id)),
             Self::Codex | Self::Pi => transcript.map(PathBuf::from),
         }
     }
@@ -76,6 +84,7 @@ impl Runtime {
             Self::Pi => Some(pi::records(state_dir)),
             Self::Omp => Some(omp::records(state_dir)),
             Self::OpenCode => Some(opencode::records(state_dir)),
+            Self::Acp => Some(acp::records(state_dir)),
             Self::Codex => None,
         }
     }
@@ -98,6 +107,7 @@ impl Runtime {
             Self::Pi => Some(pi::inbox(state_dir, native_id)),
             Self::Omp => Some(omp::inbox(state_dir, native_id)),
             Self::OpenCode => Some(opencode::inbox(state_dir, native_id)),
+            Self::Acp => Some(acp::inbox(state_dir, native_id)),
             Self::Claude | Self::Codex => None,
         }
     }
@@ -110,14 +120,16 @@ impl Runtime {
             Self::Pi => inbox::send(&pi::inbox(state_dir, target.native_id), id, text),
             Self::Omp => inbox::send(&omp::inbox(state_dir, target.native_id), id, text),
             Self::OpenCode => inbox::send(&opencode::inbox(state_dir, target.native_id), id, text),
+            Self::Acp => inbox::send(&acp::inbox(state_dir, target.native_id), id, text),
         }
     }
 
-    /// Claude Code's hooks see input before another hook can reject it, so its record shows input
-    /// received only with the turn that took it in (`Sealed::received`).
+    /// Claude Code's hooks see input before another hook can reject it, and nothing an ACP agent
+    /// sends names the prompt it took in, so their records show input received only with the turn
+    /// that took it in (`Sealed::received`).
     fn received(self, record: &Value) -> bool {
         match self {
-            Self::Claude => false,
+            Self::Claude | Self::Acp => false,
             Self::Codex => codex::received(record),
             Self::Pi => pi::received(record),
             Self::Omp => omp::received(record),
@@ -143,7 +155,7 @@ impl Runtime {
                 .transcript
                 .as_deref()
                 .map_or(Ok(None), |t| omp::killed_at(Path::new(t))),
-            Self::Claude | Self::Codex => Ok(None),
+            Self::Claude | Self::Codex | Self::Acp => Ok(None),
         }
     }
 
@@ -171,17 +183,7 @@ impl Runtime {
                 Some("codex reports a conversation it resumed only once its next turn starts")
             }
             Self::Omp => Some("omp goes on with a cut-off turn itself when a terminal resumes it"),
-            Self::Claude | Self::Pi | Self::OpenCode => None,
-        }
-    }
-
-    fn parser(self) -> Parser {
-        match self {
-            Self::Claude => Parser::Claude(claude::Parser::default()),
-            Self::Codex => Parser::Codex(codex::Parser::default()),
-            Self::Pi => Parser::Pi(pi::Parser::default()),
-            Self::Omp => Parser::Omp(omp::Parser::default()),
-            Self::OpenCode => Parser::OpenCode(opencode::Parser::default()),
+            Self::Claude | Self::Pi | Self::OpenCode | Self::Acp => None,
         }
     }
 }
@@ -196,6 +198,7 @@ impl FromStr for Runtime {
             "pi" => Self::Pi,
             "omp" => Self::Omp,
             "opencode" => Self::OpenCode,
+            "acp" => Self::Acp,
             _ => bail!("unknown runtime {name}"),
         })
     }
@@ -291,36 +294,6 @@ impl Turn {
             Self::Completed { .. } => "the record shows the turn finished",
             Self::Cancelled => "the record shows the turn was cancelled",
             Self::Failed { .. } => "the record shows the turn failed",
-        }
-    }
-}
-
-enum Parser {
-    Claude(claude::Parser),
-    Codex(codex::Parser),
-    Pi(pi::Parser),
-    Omp(omp::Parser),
-    OpenCode(opencode::Parser),
-}
-
-impl Parser {
-    fn feed(&mut self, record: &Value, span: Span, sealed: &mut Vec<Sealed>) {
-        match self {
-            Self::Claude(p) => p.feed(record, span, sealed),
-            Self::Codex(p) => p.feed(record, span, sealed),
-            Self::Pi(p) => p.feed(record, span, sealed),
-            Self::Omp(p) => p.feed(record, span, sealed),
-            Self::OpenCode(p) => p.feed(record, span, sealed),
-        }
-    }
-
-    fn turn(&self) -> Turn {
-        match self {
-            Self::Claude(p) => p.turn(),
-            Self::Codex(p) => p.turn(),
-            Self::Pi(p) => p.turn(),
-            Self::Omp(p) => p.turn(),
-            Self::OpenCode(p) => p.turn(),
         }
     }
 }

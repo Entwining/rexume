@@ -123,6 +123,7 @@ impl Parser {
                 turn: turn.clone(),
                 span: Span { start, end },
                 took: Vec::new(),
+                answered: true,
             });
         }
         self.turn = Some(turn);

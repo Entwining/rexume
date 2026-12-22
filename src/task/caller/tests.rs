@@ -36,3 +36,22 @@ fn an_opencode_command_belongs_to_the_recorded_session_that_runs_it() -> anyhow:
     assert!(recorded_session(store.conn(), "ses_subagent".into()).is_err());
     Ok(())
 }
+
+#[test]
+fn a_command_in_an_acp_conversations_pane_belongs_to_it() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+           VALUES ('acp', 'host', 0, 0), ('claude', 'tui', 1, 0), ('opencode', 'ses_a', 1, 0);
+         INSERT INTO occupant (block_lineage, runtime, native_id, pid, reported_at)
+           VALUES ('a', 'acp', 'host', 1, 0), ('c', 'claude', 'tui', 2, 0);",
+    )?;
+    let caller = |lineage: &str, session: &str| conversation(conn, lineage, Some(session.into()));
+    let host = Some((Runtime::Acp, "host".to_owned()));
+    assert_eq!(caller("a", "ses_unrecorded")?, host);
+    let session = Some((Runtime::OpenCode, "ses_a".to_owned()));
+    assert_eq!(caller("c", "ses_a")?, session);
+    Ok(())
+}

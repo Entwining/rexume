@@ -120,6 +120,7 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
             settings: Map::new(),
             record_length: input.get("record_length").and_then(Value::as_u64),
         },
+        Runtime::Acp => bail!("`rexume acp` reports the conversation it runs itself"),
     })
 }
 
@@ -141,17 +142,41 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
         let native_id = require_str(&input, "/session_id")?;
         return claude::append(state_dir, &native_id, &event);
     }
-    let mut report = parse(runtime, &input)?;
+    let report = parse(runtime, &input)?;
     let turns = runtime.record(state_dir, &report.native_id, report.transcript.as_deref());
     let start_position = match (report.record_length, turns) {
         (Some(length), _) => length,
         (None, Some(path)) => record_length(&path)?,
         (None, None) => 0,
     };
+    let socket = std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET");
+    let transport = transport(&input, socket.as_deref());
+    let program = proc::program_above(std::process::id());
+    bind(
+        state_dir,
+        &block,
+        runtime,
+        report,
+        program,
+        start_position,
+        transport,
+    )
+}
+
+/// Records `program`'s conversation as the pane's, when `program` is the pane's foreground program.
+pub fn bind(
+    state_dir: &Path,
+    block: &str,
+    runtime: Runtime,
+    mut report: Report,
+    program: Option<u32>,
+    start_position: u64,
+    transport: Map<String, Value>,
+) -> Result<()> {
     let rex = Cli::from_env()?;
-    let process = rex.block_method(&block, "process")?;
-    let Some((foreground, program)) = proc::program_above(std::process::id())
-        .and_then(|program| Some((foreground_of(&process, program)?, program)))
+    let process = rex.block_method(block, "process")?;
+    let Some((foreground, program)) =
+        program.and_then(|program| Some((foreground_of(&process, program)?, program)))
     else {
         bail!(
             "this {runtime} process is not the pane's foreground program, so nothing was recorded"
@@ -159,11 +184,9 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     };
     report.settings.extend(runtime.launch_settings(program));
     let instance = require_str(&rex.call("server.status", &json!({}))?, "/instance_id")?;
-    let socket = std::env::var_os("CLAUDE_CODE_MESSAGING_SOCKET");
-    let transport = transport(&input, socket.as_deref());
     let mut store = Store::open(state_dir)?;
     let tx = store.write()?;
-    let lineage = ensure_lineage(&tx, &instance, &block)?;
+    let lineage = ensure_lineage(&tx, &instance, block)?;
     record(
         &tx,
         &lineage,

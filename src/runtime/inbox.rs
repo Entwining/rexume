@@ -1,8 +1,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
-use serde_json::json;
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
 
 use super::{Runtime, Sent};
 
@@ -32,4 +32,57 @@ pub fn send(inbox: &Path, id: &str, text: &str) -> Result<Sent> {
 
 pub fn accepted(inbox: &Path, id: &str) -> bool {
     inbox.join(format!("{id}.accepted")).exists()
+}
+
+/// Takes the oldest message out, by its ID, a UUIDv7. Renaming the file first keeps a message from
+/// reaching the agent twice.
+pub fn take(inbox: &Path) -> Result<Option<String>> {
+    let mut oldest: Option<PathBuf> = None;
+    for entry in
+        std::fs::read_dir(inbox).with_context(|| format!("failed to read `{}`", inbox.display()))?
+    {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json")
+            && oldest.as_ref().is_none_or(|oldest| path < *oldest)
+        {
+            oldest = Some(path);
+        }
+    }
+    let Some(pending) = oldest else {
+        return Ok(None);
+    };
+    let accepted = pending.with_extension("accepted");
+    let read = || -> Result<String> {
+        std::fs::rename(&pending, &accepted)?;
+        let message: Value = serde_json::from_slice(&std::fs::read(&accepted)?)?;
+        let text = message.get("text").and_then(Value::as_str);
+        Ok(text.context("it has no text")?.to_owned())
+    };
+    read()
+        .map(Some)
+        .with_context(|| format!("failed to take the message `{}`", pending.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_taken_once_each_from_the_oldest() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for id in ["2", "3", "1"] {
+            send(dir.path(), id, &format!("message {id}"))?;
+        }
+        std::fs::write(dir.path().join(".partial"), "")?;
+        for id in ["1", "2", "3"] {
+            assert_eq!(take(dir.path())?, Some(format!("message {id}")));
+            assert!(accepted(dir.path(), id));
+        }
+        assert_eq!(take(dir.path())?, None);
+        // One that cannot be read is out of the way of the next.
+        std::fs::write(dir.path().join("4.json"), "{}")?;
+        assert!(take(dir.path()).is_err());
+        assert_eq!(take(dir.path())?, None);
+        Ok(())
+    }
 }

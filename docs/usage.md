@@ -81,6 +81,18 @@ rexume task start --key parser-1 --title 'review the parser' --interactive -- cl
 
 Use `--tab Review` to watch the worker, or omit it to keep the worker out of the tab list. For a pane you just started yourself, use `rexume task add --worker "$WORKER_BLOCK" --title 'review the parser'`. Either command's `id` is the `ID` the following commands take. For a manually started worker, [the first turn can finish before registration](cli.md#task).
 
+### Other agents
+
+`rexume acp` runs an agent Rexume has no integration for, if it speaks the [Agent Client Protocol](https://agentclientprotocol.com). Use it in a pane of your own or as a worker's command:
+
+```sh
+rexume task start --key parser-2 --title 'review the parser' --interactive -- rexume acp 'Review the parser' -- qwen --acp
+```
+
+The pane shows a plain transcript. You can [type prompts below it](cli.md#acp). Results, follow-ups, and notices work as they do for the other agents. Sign in with the agent's own program first.
+
+Rexume saves the agent's command line. Pass a secret through the environment or a wrapper script, not as an argument.
+
 ### Read, acknowledge, and release
 
 When a finished notice arrives, use the round number it names. A later round may already be open.
@@ -189,3 +201,9 @@ OpenCode's background service runs a session's turns whether or not a pane shows
 A task belongs to the OpenCode session that registered it, even when the TUI shows another session or its home screen by then. Its notices wait until a pane shows that session again. Task commands from a session Rexume has not recorded, such as a subagent's, are refused.
 
 A pane reopens the OpenCode session it showed last, also after the TUI went back to its home screen, as `/clear` and `/new` do.
+
+### Agents under `rexume acp`
+
+Rexume refuses every permission such an agent asks for. Configure the agent to allow what its work needs.
+
+These conversations do not reopen after a restart. Their panes keep the shell.

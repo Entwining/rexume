@@ -128,6 +128,7 @@ impl Parser {
                 turn,
                 span: Span { start, end },
                 took: Vec::new(),
+                answered: true,
             });
         }
         self.resumed = false;

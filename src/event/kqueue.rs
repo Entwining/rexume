@@ -50,6 +50,18 @@ impl Queue {
         )?)
     }
 
+    /// Fires once, when `fd` takes more or its reader is gone.
+    pub fn writable(&self, fd: BorrowedFd<'_>, token: Token) -> Result<()> {
+        let fd = usize::try_from(fd.as_raw_fd())?;
+        Ok(self.change(
+            fd,
+            EventFilter::EVFILT_WRITE,
+            EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
+            FilterFlag::empty(),
+            token,
+        )?)
+    }
+
     /// The kqueue records the signal even while the caller blocks it.
     pub fn signal(&self, signal: Signal, token: Token) -> Result<()> {
         let ident = usize::try_from(signal as i32)?;
