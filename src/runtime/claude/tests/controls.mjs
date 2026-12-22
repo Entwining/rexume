@@ -48,17 +48,18 @@ const start = async (turnId, promptId, text = "") => {
   starting = undefined;
 };
 const idle = () => (state = { status: "idle" });
-const complete = async () => {
+const complete = async (reason = "answer") => {
   running = undefined;
-  await fire("turn.complete", {});
+  await fire("turn.complete", { reason });
 };
-const decide = (id, decision, source) =>
+const decide = (id, decision, source, more = {}) =>
   fire("telemetry.log", {
     event: "tool_decision",
-    attributes: { tool_use_id: id, decision, source },
+    attributes: { tool_use_id: id, decision, source, ...more },
   });
 const draw = (tool, input, id) =>
   fire("ui.render", { component: "Ask", props: { tool, input, tool_use_id: id } });
+const judge = (id, verdict) => fire("tool.judge", { tool_use_id: id }, async () => verdict);
 const ask = async (command, more = {}, next = undefined) => {
   const e = { tool_name: "Bash", tool_input: { command }, ...more };
   const request = { result: "waits" };
@@ -192,6 +193,39 @@ await draw("Bash", { command: "a" }, "u1");
 await ask("a");
 out.apart = sent();
 await complete();
+
+// Auto mode refuses the first two calls, and Claude Code asks about each call all the same.
+reset();
+out.judged = await judge("u1", { decision: "deny", reason: "[Rule]\n\u0085It says why." });
+await judge("u2", { decision: "deny" });
+await judge("u3", { decision: "ask", reason: "no check" });
+await ask("u1");
+for (const id of ["u1", "u2", "u3"]) await draw("Bash", { command: id }, id);
+await ask("u2");
+await ask("u3");
+out.flagged = sent();
+await complete();
+
+// Auto mode's check gives no verdict, and only one of the turns ends with that.
+reset();
+const uncheck = (more = {}) =>
+  decide("u1", "reject", "config", { classifier_verdict: "unavailable", ...more });
+const ends = async (id, reason, then = () => {}) => {
+  await start(id, id);
+  await uncheck();
+  await then();
+  await complete(reason);
+};
+await ends("answered", "answer", async () => {
+  await fire("classic.Stop", {});
+  await uncheck({ agent_id: "a" });
+});
+await ends("refused", "answer", () => decide("u2", "reject", "user_reject"));
+await ends("interrupted", "aborted");
+await ends("unchecked", "answer", () => decide("u2", "accept", "config", { agent_id: "a" }));
+await start("next", "next");
+await complete();
+out.unchecked = reported;
 
 // Another hook decides before the dialog is drawn, and not for the same call the next time.
 reset();

@@ -166,7 +166,7 @@ Rex saves its sessions about a second after a change. A pane opened or closed wi
 
 The Claude Code plugin submits every message on a conversation's messaging socket that starts with a Rexume token as your own prompt. It does not check that Rexume wrote it. Another session's model can forge such a message and bypass the approval your inbound-message rules would require. A session that can run commands could reach the conversation through `rexume task send` anyway. A forged message can also cancel the running turn. It cannot answer a permission request.
 
-Without that submission, Claude Code applies [its inbound-message rules](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages) to Rexume's notices and requests. They carry no permission class. The rules apply when the plugin is disabled or the session started before it was installed. They also apply while Claude Code refuses plugins' prompts after you stop a turn, until you type again.
+Without that submission, Claude Code applies [its inbound-message rules](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages) to Rexume's notices and requests. They carry no permission class. The rules apply when the plugin is disabled, [Claude Code is too old for it](setup.md), or the session started before it was installed. They also apply while Claude Code refuses plugins' prompts after you stop a turn, until you type again.
 
 With `crossSessionInbound` unset, a session that prompts for permissions receives the messages. One that bypasses permission prompts holds each for your approval. It drops the message when you deny it or leave approval unanswered for [`dialogExpiry`](https://code.claude.com/docs/en/settings-reference#dialogexpiry), five minutes by default. `hold` holds messages until an `accept` applies. `refuse` drops them before the plugin sees them.
 
@@ -176,7 +176,7 @@ Setting `crossSessionInbound` to `accept` receives messages without approval. It
 
 ### Claude Code permission requests
 
-In a Rex pane, the plugin keeps one small `rexume` process running while a permission dialog is open, so that the conversation's orchestrator can read the request and answer it. The dialog stays usable. The first answer counts, and the process then ends. The orchestrator can allow the request once or deny it.
+In a Rex pane, the plugin keeps one small `rexume` process running while a permission dialog is open, so that the conversation's orchestrator can read the request and answer it. The dialog stays usable. The first answer counts, and the process then ends. The orchestrator can allow the request once or deny it. When auto mode's safety check flagged the call, as when Claude Code asks after several flagged calls in a row, the request's title says so and gives the check's reason.
 
 A subagent's request, a question, and a plan's approval are answered only in the pane.
 
@@ -185,6 +185,8 @@ A subagent's request, a question, and a plan's approval are answered only in the
 Rexume does not learn that you interrupted a turn. Claude Code runs Rexume's hook for a prompt before another `UserPromptSubmit` hook of yours can reject it. Rexume cannot tell these cases apart.
 
 A worker whose turn you interrupt, or whose request your hook rejects, keeps its round open until it takes other input or the orchestrator runs `rexume task cancel`. The round then ends as `cancelled`. `rexume task abandon` stops waiting for it.
+
+When auto mode's safety check keeps giving no verdict, Claude Code stops the turn. The round then ends as `failed`, or as `cancelled` when the next prompt was recorded first.
 
 A `Stop` hook of yours that makes Claude Code go on after it finished responding leaves the conversation `working` with an answer in its record. A restore after the server stops then continues the conversation. This also happens if the server stops between a finished answer and Claude Code's `done` status.
 

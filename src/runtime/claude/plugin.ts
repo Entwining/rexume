@@ -16,7 +16,7 @@ const CHOICES = new Set(["AskUserQuestion", "ExitPlanMode"]);
 type Request = {
   /** Claude Code has the owner's answer, and alone can tell whether it is the one used. */
   answered: boolean;
-  show: () => void;
+  show: (id: string) => void;
   end: (how: string) => void;
 };
 
@@ -47,6 +47,12 @@ let turn: Turn | undefined;
 // The turn the owner cancelled before it started.
 let cancelled: string | undefined;
 let calls: Call[] = [];
+// Why auto mode's safety check refused a call of the turn, by the call's ID. Claude Code asks the
+// user about a refused call after several in a row, and neither `Ask` nor `PermissionRequest` says
+// why.
+const refusals = new Map<string, string>();
+// Auto mode's check gave the main loop's last call no verdict, and no `Stop` hook has run since.
+let isUnchecked = false;
 let hearsDecisions = false;
 let hasDialogs = false;
 let inRex = false;
@@ -61,14 +67,18 @@ async function abort($: EngineInterface, turnId: string) {
   );
 }
 
-async function reportEnd($: EngineInterface, prompt: string | undefined) {
-  const ended = { hook_event_name: "Interrupt", session_id: session, prompt_id: prompt };
+async function reportEnd(
+  $: EngineInterface,
+  prompt: string | undefined,
+  end: object = { hook_event_name: "Interrupt" },
+) {
+  const ended = { ...end, session_id: session, prompt_id: prompt };
   await $.process.run(["rexume", "report", "claude"], { stdin: JSON.stringify(ended) });
 }
 
 async function cancel($: EngineInterface, prompt: string) {
   cancelled = prompt;
-  // Claude Code 2.1.316 has no `info`, and its turns no name to cancel them by.
+  // A hook that fails here would leave the line to the model.
   const info = async () => (await $.session.info()).state?.status;
   const status = await info().catch(() => undefined);
   const last = turn;
@@ -126,7 +136,18 @@ export const register: Register = (on) => {
       if (ended !== undefined) ended.runs = false;
       for (const { request } of calls) request?.end("over");
       calls = [];
+      refusals.clear();
+      // After several such refusals Claude Code stops the turn and runs neither `Stop`, which
+      // otherwise ends before this, nor `StopFailure`. A turn the user stops in a dialog is an
+      // `answer` too.
+      const isGivenUp = isUnchecked && e.reason === "answer";
+      isUnchecked = false;
       if (ended?.isStopped) await reportEnd($, await ended.prompt);
+      else if (isGivenUp)
+        await reportEnd($, await ended?.prompt, {
+          hook_event_name: "GiveUp",
+          last_assistant_message: "Claude Code stopped: auto mode's safety check gave no verdict",
+        });
     }
     return next(e);
   });
@@ -157,10 +178,25 @@ export const register: Register = (on) => {
   on("telemetry.log", { to: "collector" }, ($, e, next) => {
     hearsDecisions = true;
     if (e.event === "tool_decision") {
-      const { tool_use_id: id, decision, source } = e.attributes;
+      const { tool_use_id: id, agent_id: agent, decision, source } = e.attributes;
+      if (agent === undefined) isUnchecked = e.attributes.classifier_verdict === "unavailable";
       calls.find((call) => call.id === id)?.request?.end(`${decision} ${source}`);
     }
     return next(e);
+  });
+
+  on("classic.Stop", ($, e, next) => {
+    isUnchecked = false;
+    return next(e);
+  });
+
+  on("tool.judge", async ($, e, next) => {
+    const verdict = await next(e);
+    if (verdict.decision === "deny") {
+      const reason = verdict.reason || "no reason given";
+      refusals.set(e.tool_use_id, reason.replace(/[\s\p{Cc}]+/gu, " "));
+    }
+    return verdict;
   });
 
   // Drawn for one request at a time, sometimes in the moment its hook starts, and again on a resize.
@@ -171,7 +207,7 @@ export const register: Register = (on) => {
       let call = calls.find((call) => call.id === undefined && call.text === text);
       if (call === undefined) calls.push((call = { text }));
       call.id = id;
-      call.request?.show();
+      call.request?.show(id);
     }
     return next(e);
   });
@@ -205,8 +241,9 @@ export const register: Register = (on) => {
     let isOver = false;
     const request: Request = {
       answered: false,
-      show: () => {
-        if (!isOver) tell("shown");
+      show: (id) => {
+        const refusal = refusals.get(id);
+        if (!isOver) tell(refusal === undefined ? "shown" : `shown ${refusal}`);
       },
       end: (how) => {
         if (!isOver) tell(how);
@@ -215,7 +252,7 @@ export const register: Register = (on) => {
     };
     tell(JSON.stringify(e));
     call.request = request;
-    if (call.id !== undefined) request.show();
+    if (call.id !== undefined) request.show(call.id);
     const answer = new Promise<Awaited<typeof others> | undefined>((resolve) => {
       const read = async () => {
         const { token } = await child;

@@ -152,6 +152,11 @@ pub fn turn_event(input: &Value) -> Option<Value> {
             "text": text("last_assistant_message").or_else(|| text("error")).unwrap_or(""),
         }),
         "Interrupt" => json!({ "event": "interrupt", "prompt_id": prompt_id }),
+        "GiveUp" => json!({
+            "event": "give_up",
+            "prompt_id": prompt_id,
+            "text": text("last_assistant_message").unwrap_or(""),
+        }),
         _ => return None,
     })
 }
@@ -197,11 +202,11 @@ pub fn started(state_dir: &Path, input: &Value) -> Result<()> {
 
 /// Input Claude Code takes while a turn runs, typed or from another session, carries that turn's
 /// prompt ID. A Stop hook that makes Claude Code go on after it finished responding records another
-/// `stop` once it finishes again. The plugin records the end of a turn it aborted for a cancel. A
-/// prompt the user interrupted and one another `UserPromptSubmit` hook rejected both record no end,
-/// so a prompt nothing ended when the next one starts is cancelled. A turn the server's end cut off
-/// records no end either; the continuation prompt a restore sends carries it on under the new
-/// prompt's ID.
+/// `stop` once it finishes again. The plugin records the end of a turn it aborted for a cancel and
+/// of one Claude Code gave up; the next prompt's line can come before that end. A prompt the user
+/// interrupted and one another `UserPromptSubmit` hook rejected both record no end, so a prompt
+/// nothing ended when the next one starts is cancelled. A turn the server's end cut off records no
+/// end either; the continuation prompt a restore sends carries it on under the new prompt's ID.
 #[derive(Default)]
 pub struct Parser {
     turn: Option<Turn>,
@@ -246,6 +251,9 @@ impl Parser {
                 text: text_at(record, "/answer"),
             },
             Some("failure") => Turn::Failed {
+                text: text_at(record, "/text"),
+            },
+            Some("give_up") if self.runs(&text_at(record, "/prompt_id")) => Turn::Failed {
                 text: text_at(record, "/text"),
             },
             Some("interrupt") if self.runs(&text_at(record, "/prompt_id")) => Turn::Cancelled,
