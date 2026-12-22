@@ -4,7 +4,7 @@
 
 **Give your coding agent a team in [Rex](https://www.superlogical.com/rex).**
 
-Work with Claude Code, Codex, Pi, omp, and OpenCode from one conversation. Your agent can delegate work in parallel, collect the results, and follow up without you passing messages between terminals.
+Work with Claude Code, Codex, Pi, omp, OpenCode, and [other agents that speak the Agent Client Protocol](docs/usage.md#other-agents) from one conversation. Your agent can delegate work in parallel, collect the results, and follow up without you passing messages between terminals.
 
 If the Rex server restarts, Rexume reopens your conversations and keeps tracking their tasks.
 
@@ -46,6 +46,8 @@ On Linux, [install the static build](docs/setup.md#linux) or [build from source]
 Say you’re upgrading a library. Codex finds where you call its API while Pi reads the release notes. Your agent can send Pi’s list of breaking changes to [the same Codex session](docs/usage.md#more-work-for-the-same-worker) and ask, “Which of these affect us?”
 
 Rexume routes each reply to the agent that asked. The other agents [run in their own Rex panes](docs/usage.md#hand-work-to-a-worker), out of sight by default. Ask your agent to show you a pane whenever you want to watch or take over.
+
+For most workers, your agent can also [answer a permission request or cancel a turn](docs/usage.md#answer-or-cancel-a-worker).
 
 ## Rexume and Program Resume
 

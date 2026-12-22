@@ -16,7 +16,7 @@ Read-only helpers may share a checkout; serialize writers unless the user asks f
 
 ## Resolve the runtime, model, effort, and cache
 
-A model name is not an executable. Use the runtime the user names; otherwise prefer the model vendor's installed agent when it offers the model, then another installed runtime whose usable-model listing includes it. For Pi, inspect `pi --list-models <search>`. If no route works, report those checked and ask; one missing model-named CLI does not exhaust the routes.
+A model name is not an executable. Use the runtime the user names; otherwise prefer the model vendor's installed agent when it offers the model, then another installed runtime whose usable-model listing includes it. For Pi, inspect `pi --list-models <search>`. If no route works, report those checked and ask; one missing model-named CLI does not exhaust the routes. Rexume integrates Claude Code, Codex, Pi, omp, and OpenCode; start another agent that speaks the Agent Client Protocol with `rexume acp`, as `runtimes` shows, because an interactive task cannot follow it otherwise.
 
 Pass a model ID the user gives exactly as given, even when the runtime has no usable-model listing to find it in. For a name that is not an ID, use the single ID that configuration or the usable listing pairs with it, or a native alias, and if it remains unresolved or ambiguous after those checks, ask one question rather than guessing.
 
@@ -28,13 +28,25 @@ A later prompt reuses the conversation's prompt cache only within the provider's
 
 Capture an interactive agent's screen before its first prompt: a dialog may already be showing. A dialog in someone else's agent belongs to the user. A question the model of an agent you started raises is a dialog you answer too, and a Codex question card, described in `runtimes`, shows no options until opened. Identify the intended and selected options and navigate without submitting until the whole option list is visible; never confirm unseen options.
 
-Answer only within the task's authorization, with no uncleared stop under the host's authority rules and no answer only the user holds. Without shared rules, require an undoable action visible only to the user, or specific user direction clearing the otherwise-stopped effect. Judge the action enabled, not the keypress; do not spend a helper's permission boundary. Resolve a model choice from the requested or configured ID; ask only for an undelegated material choice.
+When `worker_blocked` in `rexume task show <id>` holds an `input_request`, judge it by its `title` and `input_preview`, capturing the pane too when the preview is missing or `truncated`, and answer with `rexume task answer <id> <request-id> <option-id>` instead of keys. A dialog without one is answered on the screen.
+
+Answer only within the task's authorization, with no uncleared stop under the host's authority rules and no answer only the user holds. Without shared rules, require an undoable action visible only to the user, or specific user direction clearing the otherwise-stopped effect. Judge the action enabled, not the keypress; do not spend a helper's permission boundary. Any offered option may be chosen under this rule, but one that lasts beyond this request, such as an option of kind `allow_always`, or that the user would not expect needs the user's authorization. A call that Claude Code's auto mode flagged, as the request's title or the pane says, is not yours to allow unless the user already authorized that action: ask the user, or deny it and redirect the worker. Resolve a model choice from the requested or configured ID; ask only for an undelegated material choice.
 
 A folder trust prompt for the agent's checkout falls under that rule, since accepting it changes what may run without approval: it enables that checkout's project configuration, such as settings, hooks, permission rules, and extensions. Where the runtime raises a separate hook review, its trust option lets every listed hook, including hooks from user configuration, run outside the sandbox: continue without trusting them and report them. Do not start the agent from another directory or strip its configuration to avoid either prompt: the agent can keep its access to the checkout yet lose the checkout's instructions and configuration.
 
 Decline optional onboarding or configuration offers, such as `Teach auto mode about your environment?`, with their visible defer option, not a settings-writing option or an assumed Escape binding. Move to the chosen option with `rex send-key`, confirm it, and capture again after each key, because another dialog may follow.
 
-Settle a worker's implementation question yourself from the task, the code, and what the user already said. When only the user can decide, ask in your own conversation, saying what each option leads to, and carry the decision back the way the question came: into the open dialog, or with `rexume task send` when the worker ended its turn to ask, since a request sent while a dialog blocks the round waits behind it. If the user must act in the worker itself, as for a sign-in, show its running pane as the guide's "Launch" describes and name its tab and the exact dialog. Let unblocked participants continue.
+Settle a worker's implementation question yourself from the task, the code, and what the user already said. When only the user can decide, ask in your own conversation, saying what each option leads to, and carry the decision back the way the question came: into the open request or dialog, or with `rexume task send` when the worker ended its turn to ask, since a request sent while a dialog blocks the round waits behind it. If the user must act in the worker itself, as for a sign-in, show its running pane as the guide's "Launch" describes and name its tab and the exact dialog. Let unblocked participants continue.
+
+## Read what an answer or a cancel did
+
+`rexume task answer` and `rexume task cancel` print a `state`:
+
+- `confirmed`: it took effect. A command a cancelled turn had started can still be running.
+- `pending` or `claimed`: not known yet. Repeat the command, a cancel with `--turn <turn>` from its output, which reads the state and sends nothing twice. A Claude Code worker's cancel that is still `pending` then has nothing to take it up: if the screen shows that turn running, interrupt it with `esc`, and end the round with `rexume task abandon <id>` if it stays open.
+- `closed`: the request or turn was over, answered by someone else, or, with `queued_prompt`, not safe to cancel because a queued message would be lost. Read `task show` again and leave the pane alone.
+- `unsupported`: nothing was sent. Act in the pane under the rules above, unless `reason` leaves the request to the user.
+- `unknown`: it may have taken effect. Never answer or cancel again, in the pane either, before the screen and `task show` show that it did not.
 
 ## Deliver a prompt
 
