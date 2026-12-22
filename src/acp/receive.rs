@@ -8,19 +8,7 @@ impl Host<'_> {
     pub(super) fn receive(&mut self, message: &Value) -> Result<()> {
         let params = message.get("params").unwrap_or(&Value::Null);
         match (message["method"].as_str(), message.get("id")) {
-            (Some("session/request_permission"), Some(id)) => {
-                self.terminal.end_stream();
-                let title = params["toolCall"]["title"]
-                    .as_str()
-                    .unwrap_or("a tool call");
-                self.terminal.row(
-                    Style::Dim,
-                    &format!("Refused, as Rexume cannot ask: {title}"),
-                );
-                let refusal = protocol::refusal(params);
-                self.agent
-                    .send(&protocol::response(id, &refusal), &self.queue)
-            }
+            (Some("session/request_permission"), Some(id)) => self.ask(id, params),
             (Some(method), Some(id)) => {
                 let error = format!("Rexume does not support {method}");
                 let failure = protocol::failure(id, protocol::METHOD_NOT_FOUND, &error);
@@ -32,6 +20,7 @@ impl Host<'_> {
                 }
                 Ok(())
             }
+            (Some("$/cancel_request"), None) => self.withdraw(&params["requestId"]),
             (Some(protocol::NOT_STARTED), None) => {
                 let error = params["error"].as_str().unwrap_or("");
                 bail!("failed to start `{}`: {error}", self.session.argv[0])
@@ -61,6 +50,7 @@ impl Host<'_> {
             }
             Some(kind @ ("tool_call" | "tool_call_update" | "plan")) => {
                 turn.answer.tool();
+                turn.asked.tool(kind, update);
                 self.terminal.end_stream();
                 if kind == "tool_call" {
                     let title = update["title"].as_str().unwrap_or("");
@@ -106,11 +96,11 @@ impl Host<'_> {
                 match error {
                     Some(error) => {
                         let error = protocol::error_text(error);
-                        self.finish(&turn, "error", Some(&error))?;
+                        self.finish(*turn, "error", Some(&error))?;
                     }
                     None => {
                         let reason = response["result"]["stopReason"].as_str().unwrap_or("");
-                        self.finish(&turn, reason, None)?;
+                        self.finish(*turn, reason, None)?;
                     }
                 }
                 self.take_prompt()

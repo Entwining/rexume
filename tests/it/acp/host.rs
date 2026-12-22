@@ -1,8 +1,6 @@
-use std::process::Command;
-
 use serde_json::{Value, json};
 
-use super::{Host, WAIT, agent, lines, script};
+use super::{Host, WAIT, agent, script};
 use crate::common::{alive, wait_until};
 
 fn last(host: &Host) -> Value {
@@ -91,29 +89,16 @@ fn messages_that_come_during_a_turn_wait_for_its_end_and_go_one_at_a_time() {
 }
 
 #[test]
-fn a_permission_request_is_refused_and_a_method_rexume_lacks_fails() {
-    let options = json!([
-        { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
-        { "optionId": "no", "name": "Reject", "kind": "reject_once" }
-    ]);
+fn a_method_rexume_lacks_fails() {
     let host = Host::start(Some(&script(&json!([
-        ["ask", "session/request_permission",
-         { "sessionId": "s1", "toolCall": { "toolCallId": "t1", "title": "rm -r build" }, "options": options }],
         ["ask", "fs/read_text_file", { "sessionId": "s1", "path": "/etc/hosts" }],
         ["print", "not JSON"],
-        ["say", "Refused."]
+        ["say", "Went on."]
     ]))));
-    assert_eq!(host.wait_end(1)["answer"], "Refused.");
-    host.wait_shown("Refused, as Rexume cannot ask: rm -r build");
-    let replies: Vec<Value> = lines(&host.log)
-        .into_iter()
-        .filter(|message| message["id"] == "ask")
-        .collect();
-    assert_eq!(
-        replies[0]["result"],
-        json!({ "outcome": { "outcome": "selected", "optionId": "no" } })
-    );
-    assert_eq!(replies[1]["error"]["code"], -32601);
+    assert_eq!(host.wait_end(1)["answer"], "Went on.");
+    let replies = host.replies("ask");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["error"]["code"], -32601);
 }
 
 #[test]
@@ -273,6 +258,8 @@ fn an_agent_that_stopped_reading_does_not_keep_the_host() {
         (last(&host)["turn"] == 2).then_some(())
     });
     host.type_in("\x03");
+    host.wait_shown("Ctrl-C on an empty line now closes the agent");
+    host.type_in("\x03");
     assert_eq!(host.exit_code(), Some(0));
     assert_eq!(host.wait_end(2)["stop_reason"], "interrupted");
 }
@@ -285,9 +272,7 @@ fn a_signal_leaves_the_turn_open_and_ends_the_agents_input() {
         host.send("1", &script(&json!([["wait", go]])));
         host.wait_prompts(1);
         let agent = u32::try_from(host.record()[0]["pid"].as_u64().unwrap()).unwrap();
-        let pid = host.process.0.id().to_string();
-        let sent = Command::new("kill").args(["-s", signal, &pid]).status();
-        assert!(sent.unwrap().success());
+        host.signal(signal);
         let number = if signal == "HUP" { 1 } else { 15 };
         assert_eq!(host.exit_code(), Some(128 + number));
         let mut record = host.record();

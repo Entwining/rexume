@@ -1,6 +1,8 @@
 //! The side of an operation's files that resolves a request or stops a turn: the integration, or
 //! the owner's command where that sends the control itself.
 
+use std::path::Path;
+
 use anyhow::{Context, Result};
 
 use super::{Claim, Done, Intent, Operation, Outcome, Source};
@@ -17,11 +19,50 @@ pub enum Winner<'a> {
 }
 
 /// Held by the one process whose claim has the operation, which alone may write how it ended.
-pub struct Claimed<'a>(&'a Operation);
+pub struct Claimed {
+    operation: Operation,
+    pub source: Source,
+    pub option: Option<String>,
+}
 
+/// The operations in the control directory `dir` that were asked for and that nothing has taken up.
+pub fn unclaimed(dir: &Path) -> Result<Vec<Operation>> {
+    let mut asked = Vec::new();
+    let entries =
+        std::fs::read_dir(dir).with_context(|| format!("failed to read `{}`", dir.display()))?;
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "intent")
+            && !path.with_extension("claim").exists()
+            && let Some(name) = path.file_stem().and_then(|name| name.to_str())
+        {
+            asked.push(Operation::named(dir, name.to_owned()));
+        }
+    }
+    Ok(asked)
+}
+
+/// As the integration names them, whose own references can all name a file. It learns an answer's
+/// option from the claim.
 impl Operation {
+    pub fn answer_to(dir: &Path, request: &str) -> Self {
+        Self::named(dir, format!("answer-{request}"))
+    }
+
+    pub fn cancel_of(dir: &Path, turn: &str) -> Self {
+        Self::named(dir, format!("cancel-{turn}"))
+    }
+
+    fn named(dir: &Path, name: String) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            name,
+            option: None,
+        }
+    }
+
     /// `None` when another claim was first: the caller then sends nothing and writes nothing.
-    pub fn claim(&self, winner: Winner) -> Result<Option<Claimed<'_>>> {
+    pub fn claim(&self, winner: Winner) -> Result<Option<Claimed>> {
         let (source, option) = match winner {
             Winner::Owner => (Source::Owner, self.intended()?.option),
             Winner::Pane { option } => (Source::Pane, Some(option.to_owned())),
@@ -30,11 +71,15 @@ impl Operation {
         };
         let claim = Claim {
             source,
-            option,
+            option: option.clone(),
             pid: i64::from(std::process::id()),
             at: now_ms(),
         };
-        Ok(self.publish("claim", &claim)?.then_some(Claimed(self)))
+        Ok(self.publish("claim", &claim)?.then(|| Claimed {
+            operation: self.clone(),
+            source,
+            option,
+        }))
     }
 
     fn intended(&self) -> Result<Intent> {
@@ -43,13 +88,23 @@ impl Operation {
     }
 }
 
-impl Claimed<'_> {
+impl Claimed {
+    /// Ends an operation whose request is not presented, or whose turn does not run, any more.
+    pub fn over(self) -> Result<()> {
+        let reason = if self.operation.name.starts_with("cancel-") {
+            "not_running"
+        } else {
+            "not_pending"
+        };
+        self.done(Outcome::Closed, Some(reason))
+    }
+
     pub fn done(self, outcome: Outcome, reason: Option<&str>) -> Result<()> {
         let done = Done {
             outcome,
             reason: reason.map(str::to_owned),
         };
-        self.0.publish("done", &done)?;
+        self.operation.publish("done", &done)?;
         Ok(())
     }
 }

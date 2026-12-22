@@ -27,7 +27,9 @@ use serde_json::{Map, Value};
 pub use codex::asked;
 use continuation::is_continuation;
 pub use continuation::{continuation_prompt, continuation_vetoed};
-pub use input_request::{InputRequest, InputResponse, Resolution};
+pub use input_request::{
+    InputRequest, InputResponse, Interaction, Outcome, RequestOption, Resolution, Source,
+};
 pub use lines::{Lines, Taken, Tracker, last_opened, last_turn};
 use lines::{Sealed, Span};
 use parser::Parser;

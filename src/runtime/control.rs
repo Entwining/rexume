@@ -1,18 +1,13 @@
 //! A conversation's control directory, through which a task's owner answers a request its worker
 //! waits on or cancels its worker's turn. An operation, one request's answer or one turn's cancel,
-//! has at most three files, each published whole by one writer and never changed after: the owner's
-//! command writes `intent`, whoever is about to resolve the request or stop the turn writes `claim`,
-//! and that same writer writes `done` once it knows the effect. The files outlive every process that
-//! wrote them, so an operation that has a claim is never sent again, and one whose claimant is gone
-//! stays unknown.
+//! has at most three files, each published whole by one writer and never changed after: whoever
+//! asks for it writes `intent`, the owner's command or, for a cancel in the pane, the integration;
+//! whoever is about to resolve the request or stop the turn writes `claim`, and that same writer
+//! writes `done` once it knows the effect. The files outlive every process that wrote them, so an
+//! operation that has a claim is never sent again, and one whose claimant is gone stays unknown.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no integration declares a control yet")
-)]
 mod claim;
-#[cfg(test)]
-pub(crate) use claim::Winner;
+pub use claim::{Claimed, Winner, unclaimed};
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -144,6 +139,7 @@ pub struct Look {
     pub settled: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Operation {
     dir: PathBuf,
     name: String,

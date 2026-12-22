@@ -51,21 +51,16 @@ pub fn prompt(session: &str, text: &str) -> Value {
     json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] })
 }
 
-/// Refuses one permission request. Only an option that refuses this one call is chosen: one that
-/// refuses such calls from now on would outlast the request. The other answer version 1 has is that
-/// the turn was cancelled, after which an agent may stop the turn.
-pub fn refusal(params: &Value) -> Value {
-    let option = params
-        .get("options")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|option| option["kind"] == "reject_once")
-        .and_then(|option| option.get("optionId"));
-    match option {
-        Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
-        None => json!({ "outcome": { "outcome": "cancelled" } }),
-    }
+pub fn cancel(session: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } })
+}
+
+/// Answers a permission request with one of its options, or without one as cancelled.
+pub fn permission(option: Option<&str>) -> Value {
+    json!({ "outcome": match option {
+        Some(id) => json!({ "outcome": "selected", "optionId": id }),
+        None => json!({ "outcome": "cancelled" }),
+    } })
 }
 
 /// `data` often holds the only useful part of an error whose message is "Internal error".
@@ -75,30 +70,5 @@ pub fn error_text(error: &Value) -> String {
         None | Some(Value::Null) => message.to_owned(),
         Some(Value::String(data)) => format!("{message}: {data}"),
         Some(data) => format!("{message}: {data}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_permission_request_is_refused_once_or_cancelled_and_never_allowed() {
-        let option = |id: &str, kind: &str| json!({ "optionId": id, "name": id, "kind": kind });
-        let refused = |options: &[Value]| refusal(&json!({ "options": options }))["outcome"].take();
-        assert_eq!(
-            refused(&[
-                option("a", "allow_once"),
-                option("b", "reject_always"),
-                option("c", "reject_once"),
-            ]),
-            json!({ "outcome": "selected", "optionId": "c" })
-        );
-        for options in [
-            &[option("a", "allow_once"), option("b", "reject_always")][..],
-            &[],
-        ] {
-            assert_eq!(refused(options), json!({ "outcome": "cancelled" }));
-        }
     }
 }

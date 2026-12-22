@@ -114,6 +114,11 @@ impl Agent {
         Ok(())
     }
 
+    /// Whether every message went into the agent's input.
+    pub fn told(&self) -> bool {
+        self.stdin.is_some() && self.outgoing.is_empty()
+    }
+
     /// Ends the agent's input, at which an agent stops its turn and exits.
     pub fn stop_sending(&mut self) {
         self.stdin = None;

@@ -61,17 +61,7 @@ fn a_closed_pane_and_a_stopped_server_leave_neither_host_nor_agent() {
     for stops_server in [false, true] {
         let mut worker = Worker::start(Orchestration::start(), "Hello.");
         assert_eq!(worker.wait(), completed("Hello.", None));
-        let state = &worker.world.state;
-        let pid = format!(
-            "SELECT pid FROM occupant WHERE block_lineage = '{}'",
-            worker.block
-        );
-        let host = u32::try_from(query::<i64>(state, &pid).unwrap()).unwrap();
-        let native_id = "SELECT worker_native_id FROM task WHERE title = 'scripted'";
-        let native_id = query::<String>(state, native_id).unwrap();
-        let record = std::fs::read_to_string(state.join(format!("acp/{native_id}.jsonl"))).unwrap();
-        let session: Value = serde_json::from_str(record.lines().next().unwrap()).unwrap();
-        let agent = u32::try_from(session["pid"].as_u64().unwrap()).unwrap();
+        let (host, agent) = worker.processes();
         assert!(alive(host) && alive(agent));
         if stops_server {
             worker.world.server.stop();

@@ -73,6 +73,25 @@ fn text_of_the_agents_cannot_act_on_the_terminal() -> Result<()> {
 }
 
 #[test]
+fn every_row_of_a_quote_is_marked() -> Result<()> {
+    let (mut program, terminal) = pty()?;
+    let mut host = Terminal::open(terminal.try_clone()?, terminal)?;
+    shown(&mut program)?;
+    host.quote("make\n\n\tx\x1b[2J 34567890123  1  Allow\n\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}");
+    let rows = [
+        "| make",
+        "| ",
+        "|     x[2J 345678901",
+        "| 23  1  Allow",
+        "| \u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}",
+        "| \u{4e2d}",
+    ];
+    let quoted = format!("{CLEAR_LINE}{}\n{PROMPT}", rows.join("\n"));
+    assert_eq!(shown(&mut program)?, quoted);
+    Ok(())
+}
+
+#[test]
 fn the_agents_words_come_in_whole_lines_above_the_typed_one() -> Result<()> {
     let (mut program, terminal) = pty()?;
     let mut host = Terminal::open(terminal.try_clone()?, terminal)?;
