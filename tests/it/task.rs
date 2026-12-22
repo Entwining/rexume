@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::common::{REXUME, Server, claude, db, query, rex_bin, wait_until};
 
 mod abandon;
+mod acp;
 mod blocked;
 mod detached;
 mod orchestration;

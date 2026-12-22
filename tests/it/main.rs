@@ -4,6 +4,7 @@
     reason = "a scenario harness panics where a step fails; the panic is the report"
 )]
 
+mod acp;
 #[cfg(target_os = "macos")]
 mod bench;
 mod cli;

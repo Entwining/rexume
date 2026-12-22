@@ -1,0 +1,203 @@
+use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rustix::fs::{Mode, OFlags};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, tcgetattr};
+use serde_json::{Value, json};
+
+use crate::common::{REXUME, Running, wait_until};
+
+mod host;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+pub fn agent(log: &Path) -> [String; 3] {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/acp/agent.pl");
+    ["/usr/bin/perl", script, log.to_str().unwrap()].map(str::to_owned)
+}
+
+/// A prompt the scripted agent acts on.
+pub fn script(steps: &Value) -> String {
+    json!({ "do": steps }).to_string()
+}
+
+fn lines(path: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The texts of the prompts the agent has read.
+pub fn prompts(log: &Path) -> Vec<String> {
+    lines(log)
+        .iter()
+        .filter(|message| message["method"] == "session/prompt")
+        .map(|message| {
+            message["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Runs its arguments with standard input as the controlling terminal, as a pane's program has it.
+/// macOS revokes that terminal at the program's exit, so a test cannot read its settings then.
+const IN_TERMINAL: &str = "POSIX::setsid(); ioctl(STDIN, shift, 0) or die $!; exec @ARGV";
+const TIOCSCTTY: &str = if cfg!(target_os = "macos") {
+    "536900705"
+} else {
+    "21518"
+};
+
+/// `rexume acp` on a terminal of its own, outside Rex.
+struct Host {
+    process: Running,
+    person: File,
+    terminal: OwnedFd,
+    shown: Arc<Mutex<Vec<u8>>>,
+    state: PathBuf,
+    log: PathBuf,
+    dir: tempfile::TempDir,
+}
+
+impl Host {
+    fn start(prompt: Option<&str>) -> Self {
+        Self::run(prompt, |log| agent(log).into())
+    }
+
+    fn start_with_controlling_terminal() -> Self {
+        let mut program = Command::new("/usr/bin/perl");
+        program.args(["-MPOSIX", "-e", IN_TERMINAL, TIOCSCTTY, REXUME]);
+        Self::spawn(program, None, |log| agent(log).into())
+    }
+
+    /// Starts the host with the command that `agent` gives for the agent's log.
+    fn run(prompt: Option<&str>, agent: impl Fn(&Path) -> Vec<String>) -> Self {
+        Self::spawn(Command::new(REXUME), prompt, agent)
+    }
+
+    fn spawn(
+        mut program: Command,
+        prompt: Option<&str>,
+        agent: impl Fn(&Path) -> Vec<String>,
+    ) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, log) = (dir.path().join("state"), dir.path().join("log"));
+        let person = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&person).unwrap();
+        unlockpt(&person).unwrap();
+        let name = ptsname(&person, Vec::new()).unwrap();
+        let terminal =
+            rustix::fs::open(&name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+        let process = program
+            .args(["acp", "--state-dir"])
+            .arg(&state)
+            .args(prompt)
+            .arg("--")
+            .args(agent(&log))
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(terminal.try_clone().unwrap())
+            .stdout(terminal.try_clone().unwrap())
+            .stderr(terminal.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let person = File::from(person);
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (mut screen, all) = (person.try_clone().unwrap(), Arc::clone(&shown));
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(n @ 1..) = screen.read(&mut bytes) {
+                all.lock().unwrap().extend_from_slice(&bytes[..n]);
+            }
+        });
+        Self {
+            process: Running(process),
+            person,
+            terminal,
+            shown,
+            state,
+            log,
+            dir,
+        }
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn type_in(&mut self, keys: &str) {
+        self.person.write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn shown(&self) -> String {
+        String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
+    }
+
+    fn wait_shown(&self, text: &str) {
+        wait_until(text, WAIT, || self.shown().contains(text).then_some(()));
+    }
+
+    fn wait_prompts(&self, count: usize) -> Vec<String> {
+        wait_until("the agent to read its prompts", WAIT, || {
+            Some(prompts(&self.log)).filter(|prompts| prompts.len() >= count)
+        })
+    }
+
+    fn record_path(&self) -> Option<PathBuf> {
+        std::fs::read_dir(self.state.join("acp"))
+            .ok()?
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|e| e == "jsonl"))
+    }
+
+    fn record(&self) -> Vec<Value> {
+        self.record_path().map(|p| lines(&p)).unwrap_or_default()
+    }
+
+    fn wait_end(&self, turn: u64) -> Value {
+        wait_until("the end of a turn", WAIT, || {
+            self.record()
+                .into_iter()
+                .find(|line| line["type"] == "end" && line["turn"] == turn)
+        })
+    }
+
+    /// What `rexume task send` leaves in the conversation's inbox.
+    fn send(&self, id: &str, text: &str) -> PathBuf {
+        let record = wait_until("the record", WAIT, || self.record_path());
+        let inbox = self
+            .state
+            .join("acp/inbox")
+            .join(record.file_stem().unwrap());
+        wait_until("the inbox", WAIT, || inbox.exists().then_some(()));
+        let new = inbox.join(format!(".{id}"));
+        std::fs::write(&new, json!({ "text": text }).to_string()).unwrap();
+        std::fs::rename(new, inbox.join(format!("{id}.json"))).unwrap();
+        inbox.join(format!("{id}.accepted"))
+    }
+
+    fn exit_code(&mut self) -> Option<i32> {
+        wait_until("the host to exit", WAIT, || {
+            self.process.0.try_wait().unwrap()
+        })
+        .code()
+    }
+
+    fn reads_lines(&self) -> bool {
+        tcgetattr(&self.terminal)
+            .unwrap()
+            .local_modes
+            .contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG)
+    }
+}

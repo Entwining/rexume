@@ -1,3 +1,4 @@
+mod acp;
 pub mod cli;
 mod daemon;
 mod event;

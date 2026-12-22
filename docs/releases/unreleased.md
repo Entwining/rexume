@@ -3,3 +3,5 @@ A blocked episode now shows one thing. When the worker's integration records per
 `export` prints the worker's conversation with each task, as `conversation`. It holds what Rexume saved to reopen the conversation, such as its model and launch flags.
 
 The first command to open the database upgrades it to schema 16. Older binaries cannot open it afterwards. Upgrade the daemon and CLI together.
+
+`rexume acp [PROMPT] -- COMMAND` runs an agent that speaks the Agent Client Protocol, such as `qwen --acp`, in a pane. It works as a task's worker and as an owner of tasks.

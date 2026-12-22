@@ -29,6 +29,7 @@ pub(crate) fn receipt_line(runtime: Runtime, token: &str) -> Value {
                               "content": format!("{token} go"), "display": true}),
         Runtime::Omp => json!({"event": "received", "token": token}),
         Runtime::OpenCode => json!({"id": "msg_n1", "type": "user", "received": token}),
+        Runtime::Acp => json!({"type": "prompt", "turn": 7, "tokens": [token]}),
         _ => unimplemented!("{runtime} takes no notice through an inbox"),
     }
 }
@@ -46,6 +47,9 @@ pub(crate) fn answer_lines(runtime: Runtime, id: &str, text: &str) -> Vec<Value>
             json!({"id": id, "type": "assistant", "finish": "stop", "text": text}),
             json!({"id": format!("{id}-idle"), "type": "idle", "outcome": "succeeded"}),
         ],
+        Runtime::Acp => {
+            vec![json!({"type": "end", "turn": 7, "stop_reason": "end_turn", "answer": text})]
+        }
         _ => unimplemented!("{runtime} takes no notice through an inbox"),
     }
 }
@@ -61,6 +65,7 @@ pub(crate) fn append_to_record(
         Runtime::Pi => transcript.to_owned(),
         Runtime::Omp => omp::record(state_dir, native_id),
         Runtime::OpenCode => opencode::record(state_dir, native_id),
+        Runtime::Acp => acp::record(state_dir, native_id),
         _ => unimplemented!("{runtime} takes no notice through an inbox"),
     };
     std::fs::create_dir_all(path.parent().context("no directory")?)?;

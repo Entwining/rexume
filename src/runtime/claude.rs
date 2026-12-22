@@ -145,7 +145,7 @@ pub fn turn_event(input: &Value) -> Option<Value> {
     })
 }
 
-fn leading_token(prompt: &str) -> Option<&str> {
+pub fn leading_token(prompt: &str) -> Option<&str> {
     let id = prompt.strip_prefix("[rexume ")?;
     let end = id
         .find(']')
@@ -245,6 +245,7 @@ impl Parser {
                     end,
                 },
                 took: open.took,
+                answered: true,
             });
         }
     }

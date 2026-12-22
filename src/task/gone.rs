@@ -68,7 +68,22 @@ pub fn end_left_to_server(tx: &Transaction, instance: &str, block: &str) -> Resu
     )
 }
 
+/// Binds a task whose worker reported and closed its pane before the daemon's next pass, since its
+/// record may say how the round ended.
+fn bind_reported(tx: &Transaction, lineage: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE task SET worker_runtime = o.runtime, worker_native_id = o.native_id,
+           position = o.start_position
+         FROM occupant o
+         WHERE o.block_lineage = ?1 AND task.worker_lineage = ?1 AND task.worker_runtime IS NULL
+           AND o.reported_at >= task.created_at",
+        params![lineage],
+    )?;
+    Ok(())
+}
+
 fn on_worker_closed(tx: &Transaction, lineage: &str) -> Result<()> {
+    bind_reported(tx, lineage)?;
     end_blocked_episodes(tx, lineage, EndReason::PaneClosed)?;
     finish_each(
         tx,

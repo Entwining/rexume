@@ -51,6 +51,7 @@ fn input_a_running_turn_takes_in_belongs_to_it() -> Result<()> {
                 end: offset(&lines)
             },
             took: vec!["[rexume d1]".into()],
+            answered: true,
         }]
     );
     assert!(found[0].received("[rexume d1]"));
@@ -72,6 +73,7 @@ fn a_prompt_without_an_end_is_cancelled_when_another_starts() -> Result<()> {
                     end: offset(&[rejected])
                 },
                 took: vec!["[rexume r1]".into()],
+                answered: true,
             },
             Sealed {
                 turn: completed("s2", "Again."),
@@ -80,6 +82,7 @@ fn a_prompt_without_an_end_is_cancelled_when_another_starts() -> Result<()> {
                     end: offset(&[rejected, next, ANSWER_2])
                 },
                 took: vec!["[rexume r2]".into()],
+                answered: true,
             }
         ]
     );
@@ -102,6 +105,7 @@ fn each_stop_ends_a_turn() -> Result<()> {
                     end: offset(&[PROMPT, ANSWER])
                 },
                 took: Vec::new(),
+                answered: true,
             },
             Sealed {
                 turn: completed("s2", "More."),
@@ -110,6 +114,7 @@ fn each_stop_ends_a_turn() -> Result<()> {
                     end: offset(&[PROMPT, ANSWER, again])
                 },
                 took: Vec::new(),
+                answered: true,
             }
         ]
     );

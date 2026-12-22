@@ -103,6 +103,16 @@ impl Queue {
             .add(fd, EpollEvent::new(EpollFlags::EPOLLIN, token))?)
     }
 
+    /// Fires once, when `fd` takes more or its reader is gone. `fd` is watched for nothing else.
+    pub fn writable(&self, fd: BorrowedFd<'_>, token: Token) -> Result<()> {
+        let mut event = EpollEvent::new(EpollFlags::EPOLLOUT | EpollFlags::EPOLLONESHOT, token);
+        match self.epoll.add(fd, event) {
+            // Having fired leaves it registered.
+            Err(Errno::EEXIST) => Ok(self.epoll.modify(fd, &mut event)?),
+            added => Ok(added?),
+        }
+    }
+
     /// A signalfd receives only signals the caller blocks.
     pub fn signal(&mut self, signal: Signal, token: Token) -> Result<()> {
         self.signal_tokens.insert(signal, token);

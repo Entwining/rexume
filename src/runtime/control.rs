@@ -54,7 +54,9 @@ impl Runtime {
     /// None has to be asked yet.
     pub fn input_request(self, _: &Target) -> Result<Option<InputRequest>> {
         match self {
-            Self::Claude | Self::Codex | Self::Pi | Self::Omp | Self::OpenCode => Ok(None),
+            Self::Claude | Self::Codex | Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => {
+                Ok(None)
+            }
         }
     }
 
@@ -63,7 +65,9 @@ impl Runtime {
     /// is sent from here. An error means nothing was sent.
     pub fn control(self, _: &Target, _: &Path, _: &Control) -> Result<()> {
         match self {
-            Self::Claude | Self::Codex | Self::Pi | Self::Omp | Self::OpenCode => Ok(()),
+            Self::Claude | Self::Codex | Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => {
+                Ok(())
+            }
         }
     }
 }

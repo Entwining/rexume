@@ -106,6 +106,29 @@ fn a_directory_watch_ignores_writes_to_its_files() -> Result<()> {
 }
 
 #[test]
+fn a_full_pipe_fires_once_each_time_it_takes_more() -> Result<()> {
+    use std::io::Read as _;
+    use std::os::fd::AsFd as _;
+
+    let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair()?;
+    writer.set_nonblocking(true)?;
+    let queue = &mut Queue::new()?;
+    for _ in 0..2 {
+        while writer.write(&[0; 4096]).is_ok() {}
+        queue.writable(writer.as_fd(), 1)?;
+        assert!(queue.wait(Some(Duration::from_millis(100)))?.is_empty());
+        reader.set_nonblocking(true)?;
+        while reader.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {}
+        assert!(queue.wait(WAIT)?.iter().any(|f| f.token == 1));
+        assert!(queue.wait(Some(Duration::from_millis(100)))?.is_empty());
+    }
+    drop(reader);
+    queue.writable(writer.as_fd(), 1)?;
+    assert!(queue.wait(WAIT)?.iter().any(|f| f.token == 1));
+    Ok(())
+}
+
+#[test]
 fn wait_returns_nothing_only_once_its_timeout_passes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut queue = Queue::new()?;

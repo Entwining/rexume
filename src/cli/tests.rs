@@ -109,3 +109,26 @@ fn an_empty_worker_is_a_usage_error() {
         clap::error::ErrorKind::InvalidValue
     );
 }
+
+#[test]
+fn an_acp_agent_is_a_workers_command_with_its_own_separator() {
+    let start = "rexume task start --key k --title t --interactive -- \
+                 rexume acp 'Review the diff' -- qwen --acp";
+    let Command::Task {
+        command: task::Command::Start { command, .. },
+        ..
+    } = Args::try_parse_from(shlex::split(start).unwrap())
+        .unwrap()
+        .command
+    else {
+        panic!("{start}");
+    };
+    let Command::Acp {
+        prompt, command, ..
+    } = Args::try_parse_from(command).unwrap().command
+    else {
+        panic!("{start}");
+    };
+    assert_eq!(prompt.as_deref(), Some("Review the diff"));
+    assert_eq!(command, ["qwen", "--acp"]);
+}

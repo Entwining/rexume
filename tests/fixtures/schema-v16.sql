@@ -96,9 +96,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS live_lineage ON live (instance_id, lineage);
 -- a resumed session's start omits is kept and one the report sets to null is removed.
 -- `transcript` is the runtime's own file of the conversation, from which the runtime reopens it,
 -- and which a later report without one leaves in place. Codex's and Pi's turns are read from that
--- file; Claude Code's, omp's, and OpenCode's from a record in the state directory, written by
--- Claude Code's turn hooks, the omp extension, or the OpenCode plugin and named by `runtime` and
--- `native_id` (Runtime::record). OpenCode's sessions have no file.
+-- file; the others' from a record in the state directory, written by Claude Code's turn hooks, the
+-- omp extension, the OpenCode plugin, or `rexume acp` and named by `runtime` and `native_id`
+-- (Runtime::record). OpenCode's and ACP agents' sessions have no file Rexume knows. An `acp`
+-- conversation's `native_id` is Rexume's own; the agent's session ID is in `settings`.
 -- `resumable` is 0 for a conversation its runtime cannot reopen, such as a run its runtime keeps
 -- no record of or a Pi or omp session without a session file.
 -- `reported_at` is when the conversation was last reported.
@@ -339,9 +340,9 @@ CREATE INDEX IF NOT EXISTS task_worker_conversation ON task (worker_runtime, wor
 -- a program ran there is unknown.
 -- `acked_at`: when the owner acknowledged the result. `result_ref` is the record ID of an
 -- interactive worker's answer (for Claude Code and omp, the ID of the `stop` or `end` line that
--- ends its turn in their record; for OpenCode, its message ID), or a non-interactive run's result
--- file; `note` says why a round ended without a result. `result` is last: the one large column, so
--- reads of the others never cross its overflow pages.
+-- ends its turn in their record; for OpenCode, its message ID; for `acp`, the turn's number), or a
+-- non-interactive run's result file; `note` says why a round ended without a result. `result` is
+-- last: the one large column, so reads of the others never cross its overflow pages.
 CREATE TABLE IF NOT EXISTS task_round (
   task_id              TEXT    NOT NULL REFERENCES task (id) ON DELETE CASCADE,
   round                INTEGER NOT NULL,

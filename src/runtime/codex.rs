@@ -163,6 +163,7 @@ impl Parser {
                 end: span.end,
             },
             took: Vec::new(),
+            answered: true,
         });
     }
 

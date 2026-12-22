@@ -32,17 +32,8 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
     let conn = store.conn();
     let unrecorded = || format!("no conversation recorded for pane {block}");
     let lineage = lineage_of(conn, &instance, &block)?.with_context(unrecorded)?;
-    let (runtime, native_id) = match std::env::var("OPENCODE_SESSION_ID") {
-        Ok(session) => (Runtime::OpenCode, recorded_session(conn, session)?),
-        Err(_) => conn
-            .query_row(
-                "SELECT runtime, native_id FROM occupant WHERE block_lineage = ?1",
-                params![lineage],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-            .with_context(unrecorded)?,
-    };
+    let opencode = std::env::var("OPENCODE_SESSION_ID").ok();
+    let (runtime, native_id) = conversation(conn, &lineage, opencode)?.with_context(unrecorded)?;
     Ok(Caller {
         rex,
         instance,
@@ -53,6 +44,28 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
         runtime,
         native_id,
     })
+}
+
+/// The conversation that `rexume acp` runs is the caller whichever agent runs the command: that
+/// agent's own session was never reported.
+fn conversation(
+    conn: &Connection,
+    lineage: &str,
+    opencode: Option<String>,
+) -> Result<Option<(Runtime, String)>> {
+    let occupant: Option<(Runtime, String)> = conn
+        .query_row(
+            "SELECT runtime, native_id FROM occupant WHERE block_lineage = ?1",
+            params![lineage],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match opencode {
+        Some(session) if !matches!(occupant, Some((Runtime::Acp, _))) => {
+            Ok(Some((Runtime::OpenCode, recorded_session(conn, session)?)))
+        }
+        _ => Ok(occupant),
+    }
 }
 
 impl Caller {

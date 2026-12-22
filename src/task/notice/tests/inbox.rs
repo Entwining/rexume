@@ -6,7 +6,7 @@ use crate::runtime::tests::{answer_lines, append_to_record, receipt_line};
 
 #[test]
 fn inbox_notices_are_accepted_once_and_delivered_only_from_the_owners_record() -> Result<()> {
-    for runtime in [Runtime::Pi, Runtime::Omp, Runtime::OpenCode] {
+    for runtime in [Runtime::Pi, Runtime::Omp, Runtime::OpenCode, Runtime::Acp] {
         let dir = tempfile::tempdir()?;
         let transcript = tempfile::NamedTempFile::new()?;
         let (mut store, _listener) = notice_world(dir.path(), transcript.path(), "pending")?;
@@ -55,6 +55,11 @@ fn inbox_notices_are_accepted_once_and_delivered_only_from_the_owners_record() -
             "mentioning a token is no receipt"
         );
         append(&[receipt])?;
+        if runtime == Runtime::Acp {
+            settle(&mut store, &mut receipts, &mut interest)?;
+            assert_eq!(notice(&store)?.0, "accepted", "a turn's end is the receipt");
+            append(&answer_lines(runtime, "a2", "Noted."))?;
+        }
         settle(&mut store, &mut receipts, &mut interest)?;
         assert_eq!(notice(&store)?.0, "delivered");
     }
