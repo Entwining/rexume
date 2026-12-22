@@ -298,6 +298,7 @@ fn open_upgrades_versions_3_and_4_and_keeps_rounds_notices_and_requests() -> Res
     Ok(())
 }
 
+mod episodes;
 mod history;
 mod restores;
 mod server;

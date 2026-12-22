@@ -3,7 +3,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::store::now_ms;
+use crate::store::{SCHEMA_VERSION, now_ms};
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -98,6 +98,52 @@ fn sweep_archives_a_task_once_all_its_rounds_are_old() -> Result<()> {
     assert!(strings(&store, "SELECT id FROM blocked_episode").is_empty());
     assert!(strings(&store, "SELECT task_id FROM snapshot").is_empty());
     assert_eq!(strings(&store, "SELECT entity_id FROM archive"), ["old"]);
+    Ok(())
+}
+
+#[test]
+fn a_task_s_document_holds_its_worker_s_conversation_when_it_has_one() -> Result<()> {
+    let (_dir, mut store) = store();
+    tasks(&store)?;
+    store.conn().execute_batch(
+        "INSERT INTO conversation (runtime, native_id, settings, resumable, reported_at)
+           VALUES ('omp', 'worker', '{\"model\":\"m\"}', 1, 0);
+         INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage, keep_pane,
+           worker_runtime, worker_native_id, created_at, released_at)
+           VALUES ('bound', 'x', 'claude', 'owner', 'b5', 0, 'omp', 'worker', 0, 0);
+         INSERT INTO task_round (task_id, round, state, finished_at, created_at)
+           VALUES ('bound', 1, 'cancelled', 0, 0);",
+    )?;
+    let gone = "DELETE FROM conversation WHERE native_id = 'worker'";
+    assert!(
+        store.conn().execute(gone, []).is_err(),
+        "gone before its task"
+    );
+    sweep(&mut store, "i2", now_ms())?;
+    assert_eq!(
+        archived(&store, "task", "old")?.2["conversation"],
+        json!([])
+    );
+    assert_eq!(
+        archived(&store, "task", "bound")?.2["conversation"],
+        json!([{ "runtime": "omp", "native_id": "worker", "transcript": null,
+            "settings": "{\"model\":\"m\"}", "resumable": 1, "reported_at": 0 }])
+    );
+    assert_eq!(
+        strings(&store, "SELECT native_id FROM conversation"),
+        ["owner"]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_archived_row_records_the_version_of_the_database_it_was_read_from() -> Result<()> {
+    let (_dir, mut store) = store();
+    tasks(&store)?;
+    let newer = SCHEMA_VERSION + 1;
+    store.conn().pragma_update(None, "user_version", newer)?;
+    sweep(&mut store, "i2", now_ms())?;
+    assert_eq!(archived(&store, "task", "old")?.0, newer);
     Ok(())
 }
 

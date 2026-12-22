@@ -14,6 +14,7 @@ mod detached;
 mod orchestration;
 mod question;
 mod queue;
+mod release;
 mod run;
 mod snapshot;
 mod start;

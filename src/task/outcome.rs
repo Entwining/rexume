@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use super::evidence::{Evidence, Reading, RunProcess, Take};
 use super::notice::{self, Kind};
 use super::queue::{self, Queued};
-use super::{OPEN, request};
+use super::{OPEN, blocked, request};
 use crate::runtime::Turn;
 use crate::store::now_ms;
 
@@ -20,6 +20,11 @@ pub(super) static ROUND: LazyLock<String> = LazyLock::new(|| {
 
 pub(super) fn evaluate(tx: &Transaction, id: &str, round: i64, evidence: Evidence) -> Result<()> {
     type Row = (Option<i64>, Option<String>, bool, Option<String>);
+    // A task command may have ended the round since the read, and nothing reads these again once
+    // the task's position is past them.
+    if let Evidence::Turn(Ok(reading)) = &evidence {
+        blocked::respond(tx, id, &reading.resolutions)?;
+    }
     let row: Option<Row> = tx
         .prepare_cached(&ROUND)?
         .query_row(params![id, round], |row| {

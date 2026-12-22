@@ -1,3 +1,5 @@
+mod responses;
+
 use std::io::Write as _;
 use std::path::Path;
 

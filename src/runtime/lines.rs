@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::Value;
 
+use super::input_request::{InputRequest, InputRequests, Resolution};
 use super::{Parser, Runtime, Turn, mentions, token};
 
 pub struct Lines {
@@ -170,6 +171,7 @@ pub struct Tracker {
     sealed: Vec<(Span, bool)>,
     chosen: Option<Sealed>,
     replaced: bool,
+    asked: InputRequests,
 }
 
 impl Tracker {
@@ -192,6 +194,7 @@ impl Tracker {
             sealed: Vec::new(),
             chosen: None,
             replaced: false,
+            asked: InputRequests::default(),
         }
     }
 
@@ -221,6 +224,7 @@ impl Tracker {
                 self.receipt = Some(span.start);
             }
             self.parser.feed(&record, span, &mut sealed);
+            self.asked.feed(&record, !sealed.is_empty());
             for turn in sealed.drain(..) {
                 let took = self.request.as_ref().is_some_and(|t| turn.took.contains(t));
                 if let Some(token) = &self.request
@@ -260,6 +264,23 @@ impl Tracker {
 
     pub fn replaced(&self) -> bool {
         self.replaced
+    }
+
+    /// The request the worker waits on, by the record.
+    pub fn pending_request(&self) -> Option<&InputRequest> {
+        self.asked.pending.as_ref()
+    }
+
+    /// How requests ended, for the caller to save before it moves the task's position or ends the
+    /// episode that showed one: neither this record nor another tracker of it gives them again
+    /// after that.
+    pub fn resolutions(&self) -> &[Resolution] {
+        &self.asked.resolutions
+    }
+
+    /// The transaction that wrote `resolutions` committed.
+    pub fn resolutions_saved(&mut self) {
+        self.asked.resolutions.clear();
     }
 
     pub fn unread(&self) -> usize {

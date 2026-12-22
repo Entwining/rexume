@@ -1,6 +1,7 @@
 pub mod claude;
 mod codex;
 pub mod inbox;
+mod input_request;
 mod lines;
 pub mod omp;
 pub mod opencode;
@@ -20,6 +21,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use serde_json::{Map, Value};
 
 pub use codex::asked;
+pub use input_request::{InputRequest, InputResponse, Resolution};
 pub use lines::{Lines, Taken, Tracker, last_turn};
 use lines::{Sealed, Span};
 pub use receipt::Receipt;

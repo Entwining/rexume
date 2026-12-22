@@ -119,8 +119,10 @@ CREATE TABLE IF NOT EXISTS conversation (
 -- the pane's current binding, not its history. A report may come before the daemon has seen the
 -- pane, so there is no reference to `block`; store::forget_block deletes the occupant with the
 -- block, and the sweep an earlier instance's occupant whose pane it forgot. `transport` is a
--- JSON object owned by the runtime's module: how a notice reaches this process (Claude Code's
--- messaging socket, known only from its report; nothing for Codex, Pi, omp, and OpenCode). `pid`
+-- JSON object owned by the runtime's module: how a message or a control reaches this process. It
+-- holds Claude Code's messaging socket, known only from its report, and `controls`, an array of the
+-- controls the process handles, 'cancel' and 'answer', which each report replaces with the rest of
+-- the object; without it the process handles none. `pid`
 -- and `pid_name` are the process and the name Rex reported for it, which tell whether a pane's
 -- later status came from the same process; a process the gate recorded has no name until it
 -- reports, and matches any name. `agent_pid` is the agent's own process when Rex reported another
@@ -368,33 +370,57 @@ CREATE TABLE IF NOT EXISTS task_round (
 CREATE UNIQUE INDEX IF NOT EXISTS task_round_open ON task_round (task_id) WHERE state IN ('running', 'blocked');
 CREATE UNIQUE INDEX IF NOT EXISTS task_round_turn ON task_round (task_id, turn_start);
 
--- One blocked episode of an interactive task's worker, from `task add` until the task is released:
--- the task's own conversation reported `blocked`, a dialog or a question waiting for an answer, from
--- the worker's pane on the observed server instance without a break for a grace, whether or not a
--- round is open. The row is inserted in the transaction that makes the open round, if any,
--- 'blocked' and writes the episode's notice, whose `round` says which round was open. `kind`,
--- `message`, and `status_at` are the pane's `status_kind`, `status_message`, and `status_at` at that
--- moment and stay as they are when a later status, still `blocked`, says otherwise. `started_at` is
--- that transaction's time, which is also the notice's `created_at`; `status_at` is when Rex says the
--- worker began to wait. A round finishing does not end the episode. It ends once, in the
--- transaction that ends it: 'status_changed' when the pane's status was replaced by one that is not
--- `blocked` or was removed; 'server_gone' when the pane was first recorded on a later server
--- instance or a pass found its record on an earlier one; 'occupant_changed' when a pass found the
--- status no longer reported by the task's conversation in the pane; 'task_released' when the owner
--- released the task; 'pane_closed' when the worker's pane closed, which also removes its status.
--- 'round_finished', the round's end, is in episodes ended before version 12. A later block is
--- another row.
+-- One thing an interactive task's worker waited on, as its owner was shown it, from `task add`
+-- until the task is released, whether or not a round is open; before version 16, everything it
+-- waited on while its status stayed `blocked`. An episode begins while the task's own conversation
+-- reports `blocked` from the worker's pane on the observed server instance: at once when the
+-- worker's record shows a request pending, and otherwise once that status has lasted a grace,
+-- which starts again when an earlier episode ends. The row is inserted in the transaction that
+-- makes the open round, if any, 'blocked' and writes the episode's notice, whose `round` says
+-- which round was open. `kind`, `message`, and `status_at` are the pane's `status_kind`,
+-- `status_message`, and `status_at` at that moment and stay as they are when a later status, still
+-- `blocked`, says otherwise. `started_at` is that transaction's time, which is also the notice's
+-- `created_at`; `status_at` is when Rex says the worker began to wait. A round finishing does not
+-- end the episode. It ends once, in the transaction that ends it: 'status_changed' when the pane's
+-- status was replaced by one that is not `blocked` or was removed; 'input_request_changed' when
+-- the status stayed `blocked` and the pending request became another, none, or the first;
+-- 'server_gone' when the pane was first recorded on a later server instance or a pass found its
+-- record on an earlier one; 'occupant_changed' when a pass found the status no longer reported by
+-- the task's conversation in the pane; 'task_released' when the owner released the task;
+-- 'pane_closed' when the worker's pane closed, which also removes its status. 'round_finished',
+-- the round's end, is in episodes ended before version 12. A later block is another row.
+-- `input_request` is the request the worker's integration recorded, written with the row and never
+-- again; NULL when only the status told of the block, and before version 16. Its keys: `type`,
+-- what is asked, so far only 'permission'; `id`, which the integration mints for this one
+-- occurrence, since agents reuse their own; `title`; `kind`, the tool's category; `input_preview`,
+-- what the tool would do, as text, with `truncated` true when it was cut; `answerable`, false when
+-- the integration shows the request but cannot answer it; and `options`, each with the `id` that
+-- stands for the agent's own decision, a `name`, and a `kind`. The integration leaves out what it
+-- does not know and bounds the rest: 256 bytes for the title, 4096 for the preview, 16 options,
+-- and 128 bytes for each of their IDs and names. An ID is never cut: options that do not fit are
+-- left out, with `answerable` false.
+-- `input_response` is how that request ended, as the integration recorded it, written once and
+-- also into an episode that has ended: `outcome`, 'selected' or 'cancelled'; `option`, the chosen
+-- option's `id`; and `by`, who settled it: the task's 'owner', someone in the 'pane', a 'cancel'
+-- of the turn, or the 'agent', which withdrew it. NULL until then, when the integration recorded no
+-- outcome, and when, with no round open, the pane closed or the task was released before the
+-- daemon read the outcome and the daemon stopped before its next pass. Kept here because the
+-- worker's record is deleted with its conversation.
 CREATE TABLE IF NOT EXISTS blocked_episode (
-  id         TEXT    PRIMARY KEY,
-  task_id    TEXT    NOT NULL REFERENCES task (id) ON DELETE CASCADE,
-  kind       TEXT,
-  message    TEXT,
-  status_at  INTEGER,
-  started_at INTEGER NOT NULL,
-  ended_at   INTEGER,
-  end_reason TEXT    CHECK (end_reason IN ('status_changed', 'round_finished', 'server_gone',
-                                           'occupant_changed', 'task_released', 'pane_closed')),
-  CHECK ((ended_at IS NULL) = (end_reason IS NULL))
+  id             TEXT    PRIMARY KEY,
+  task_id        TEXT    NOT NULL REFERENCES task (id) ON DELETE CASCADE,
+  kind           TEXT,
+  message        TEXT,
+  status_at      INTEGER,
+  started_at     INTEGER NOT NULL,
+  ended_at       INTEGER,
+  end_reason     TEXT    CHECK (end_reason IN ('status_changed', 'round_finished', 'server_gone',
+                                               'occupant_changed', 'task_released', 'pane_closed',
+                                               'input_request_changed')),
+  input_request  TEXT    CHECK (input_request IS NULL OR json_type(input_request) = 'object'),
+  input_response TEXT    CHECK (input_response IS NULL OR json_type(input_response) = 'object'),
+  CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
+  CHECK (input_response IS NULL OR input_request IS NOT NULL)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS blocked_episode_task ON blocked_episode (task_id);
 -- A task has at most one episode that has not ended.
@@ -564,9 +590,11 @@ CREATE TABLE IF NOT EXISTS store (
 -- relies on. `entity_id` is the entity's `id`, an epoch's as decimal text. `version` is the
 -- `user_version` whose tables `data` describes; an upgrade leaves `data` as it is. `data` is an
 -- object keyed by table name: the entity's own row and, for a task, its `task_round`,
--- `blocked_episode`, `request`, `notice`, and `snapshot` rows as arrays in primary-key order. A row
--- is an object of every column by name, each value as the column holds it. `data` is last: the one
--- large column, so reads of the others never cross its overflow pages.
+-- `blocked_episode`, `request`, `notice`, and `snapshot` rows as arrays in primary-key order and,
+-- from version 16 on, its worker's `conversation` as last reported before the archival, an array of
+-- one row, or of none when the task was never bound to one. A row is an object of every column by
+-- name, each value as the column holds it. `data` is last: the one large column, so reads of the
+-- others never cross its overflow pages.
 CREATE TABLE IF NOT EXISTS archive (
   entity_type TEXT    NOT NULL CHECK (entity_type IN ('epoch', 'restore', 'task')),
   entity_id   TEXT    NOT NULL,
@@ -589,4 +617,4 @@ CREATE TABLE IF NOT EXISTS task_start (
 
 -- 'rexu' in ASCII, which Store::open checks before it uses a database.
 PRAGMA application_id = 0x72657875;
-PRAGMA user_version = 15;
+PRAGMA user_version = 16;

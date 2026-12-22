@@ -29,10 +29,11 @@ pub(super) fn from(tx: &Transaction, version: i64) -> Result<()> {
     if version < 7 {
         to_v7(tx, version)?;
     }
-    // From version 10 on, rebuilding `task_round` would cascade into the episodes version 10 and
-    // 11 record. Version 11 changed `occupant`, version 12 `notice` and `blocked_episode`,
-    // dropping the episode's `round`, which its notice also records, versions 13 and 14
-    // `occupant`, and version 14 the states and columns of `restore`.
+    // From version 10 on, rebuilding `task_round` would cascade into the recorded episodes.
+    // Version 11 changed `occupant`, version 12 `notice` and `blocked_episode`, dropping the
+    // episode's `round`, which its notice also records, versions 13 and 14 `occupant`, version 14
+    // the states and columns of `restore`, and version 16 `blocked_episode`, which `notice`
+    // references.
     let changed: &[&str] = match version {
         ..10 => &[
             "restore",
@@ -44,9 +45,8 @@ pub(super) fn from(tx: &Transaction, version: i64) -> Result<()> {
             "block",
             "occupant",
         ],
-        10 | 11 => &["restore", "notice", "blocked_episode", "occupant"],
-        14 => &[],
-        _ => &["restore", "occupant"],
+        10..14 => &["restore", "notice", "blocked_episode", "occupant"],
+        _ => &["notice", "blocked_episode"],
     };
     rebuild(tx, changed)?;
     for (task, round, started_at) in blocked {

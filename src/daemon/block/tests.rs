@@ -99,10 +99,13 @@ fn second_episode(store: &mut Store, follow: &mut Follow, first: Notice) -> Resu
     follow.pass(store, None)?;
     assert_eq!(observed(store)?, ("running".into(), vec![first.clone()]));
     assert!(follow.deadline().is_some());
-    store.conn().execute(
-        "UPDATE block SET status_at = ?1",
-        params![now_ms() - 60_000],
-    )?;
+    let past = now_ms() - 60_000;
+    store
+        .conn()
+        .execute("UPDATE blocked_episode SET ended_at = ?1", params![past])?;
+    store
+        .conn()
+        .execute("UPDATE block SET status_at = ?1", params![past])?;
     follow.pass(store, None)?;
     assert_eq!(
         observed(store)?,

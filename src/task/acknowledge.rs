@@ -7,8 +7,9 @@ use serde_json::Value;
 use super::blocked::{self, EndReason};
 use super::queue::Queued;
 use super::{
-    caller, finished, latest_finished, notice, outcome, owned, round_state, shown, snapshot, unread,
+    caller, finished, latest_finished, notice, outcome, owned, round_state, shown, snapshot, turns,
 };
+use crate::runtime::{Resolution, Tracker};
 use crate::store::{Store, now_ms};
 
 pub fn abandon(state_dir: &Path, id: &str, round: Option<i64>) -> Result<Value> {
@@ -56,20 +57,22 @@ pub fn release(state_dir: &Path, id: &str) -> Result<Value> {
     let mut store = Store::open(state_dir)?;
     let caller = caller(&store)?;
     owned(store.conn(), id, &caller)?;
-    let unread = unread(store.conn(), store.dir(), id)?;
+    let turns = turns(store.conn(), store.dir(), id)?;
     let tx = store.write()?;
     let round = latest_finished(&tx, id)?;
-    if let Some(count @ 1..) = unread {
+    if let Some(count @ 1..) = turns.as_ref().map(Tracker::unread) {
         bail!("task {id} has unread turns ({count}); take them with `task next` first");
     }
-    release_task(&tx, id)?;
+    release_task(&tx, id, turns.as_ref().map_or(&[], Tracker::resolutions))?;
     tx.commit()?;
     snapshot::after(&mut store, id)?;
     shown(store.conn(), store.dir(), &caller.instance, id, Some(round))
 }
 
-pub(super) fn release_task(tx: &Transaction, id: &str) -> Result<()> {
+/// `resolutions`: how requests ended by the worker's record, which nothing reads after the release.
+pub(super) fn release_task(tx: &Transaction, id: &str, resolutions: &[Resolution]) -> Result<()> {
     let now = now_ms();
+    blocked::respond(tx, id, resolutions)?;
     tx.execute(
         "UPDATE task SET released_at = COALESCE(released_at, ?1) WHERE id = ?2",
         params![now, id],

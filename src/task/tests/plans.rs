@@ -19,7 +19,7 @@ fn every_pass_statement_uses_an_index() -> Result<()> {
         "notice_unread_pending",
         "blocked_episode_open",
     );
-    let statements: [(&str, &str, &[&str]); 34] = [
+    let statements: [(&str, &str, &[&str]); 37] = [
         ("OPEN_ROUNDS", &OPEN_ROUNDS, &[open]),
         ("outcome::ROUND", &outcome::ROUND, &[]),
         ("evidence::PANE", &evidence::PANE, &[]),
@@ -29,6 +29,9 @@ fn every_pass_statement_uses_an_index() -> Result<()> {
         ("blocked::RESUME", &blocked::RESUME, &[open]),
         ("blocked::END", &blocked::END, &[episode]),
         ("blocked::ON_PANE", &blocked::ON_PANE, &[episode]),
+        ("blocked::LAST_ENDED", blocked::LAST_ENDED, &[]),
+        ("blocked::UNANSWERED", blocked::UNANSWERED, &[]),
+        ("blocked::RESPOND", blocked::RESPOND, &[]),
         ("cleanup::CLAIM", &cleanup::CLAIM, &[open]),
         ("cleanup::DUE", &cleanup::DUE, &[open]),
         ("notice::send::PENDING", &notice::send::PENDING, &[open]),

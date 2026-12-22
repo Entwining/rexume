@@ -6,7 +6,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Transaction, params};
 use serde_json::{Map, Value};
 
-use super::{RETENTION, SCHEMA_VERSION, Store};
+use super::{RETENTION, Store};
 
 const DOCUMENT_LIMIT: usize = 64 << 20;
 
@@ -61,6 +61,13 @@ pub fn document(conn: &Connection, entity_type: EntityType, id: &str) -> Result<
             let sql = format!("SELECT * FROM {child} WHERE task_id = ?1 ORDER BY {key}");
             document.insert(child.to_owned(), Value::Array(rows(conn, &sql, id)?));
         }
+        let worker = "SELECT c.* FROM conversation c JOIN task t
+             ON c.runtime = t.worker_runtime AND c.native_id = t.worker_native_id
+             WHERE t.id = ?1";
+        document.insert(
+            "conversation".to_owned(),
+            Value::Array(rows(conn, worker, id)?),
+        );
     }
     Ok(Value::Object(document))
 }
@@ -162,10 +169,12 @@ fn archive(
     if data.len() > DOCUMENT_LIMIT {
         return Ok(Some(data.len()));
     }
+    // A daemon still running after a newer version upgraded the database archives rows of that
+    // version.
     tx.execute(
         "INSERT INTO archive (entity_type, entity_id, version, archived_at, data)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![table, id, SCHEMA_VERSION, now, data],
+         SELECT ?1, ?2, user_version, ?3, ?4 FROM pragma_user_version",
+        params![table, id, now, data],
     )?;
     tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), params![id])?;
     Ok(None)

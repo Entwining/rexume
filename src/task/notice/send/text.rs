@@ -48,8 +48,8 @@ pub(super) fn finished(due: &Due, unread: Option<usize>) -> Result<String> {
     })
 }
 
-/// Names what the worker waits on only by its kind: the program's own message is the worker's
-/// text, which would reach the owner as part of a prompt.
+/// Names what the worker waits on only by its kind and the request's ID: the program's own message
+/// and what the request says are the worker's text, which would reach the owner as part of a prompt.
 pub(super) fn blocked(due: &Due, unread: Option<usize>) -> String {
     let Due {
         notice,
@@ -59,6 +59,7 @@ pub(super) fn blocked(due: &Due, unread: Option<usize>) -> String {
         worker,
         request,
         waited_on,
+        input_request,
         ..
     } = due;
     let token = runtime::token(notice);
@@ -72,12 +73,18 @@ pub(super) fn blocked(due: &Due, unread: Option<usize>) -> String {
         .as_ref()
         .map_or(String::new(), |block| format!(" in pane {block}"));
     let unread = unread_turns(task, unread);
+    let asked = |field: &str| {
+        input_request.as_ref().map_or(String::new(), |id| {
+            format!(" Its `{field}.input_request` is request `{id}`.")
+        })
+    };
     let Some(round) = open_round else {
         return format!(
             "{token} Worker task \"{title}\" is blocked on {waited_on}{pane} with no round \
              open. The user may have answered it since or be working in that pane, so read the \
              pane before answering; `rexume task show {task}` shows it under `worker_blocked`.\
-             {unread}"
+             {asked}{unread}",
+            asked = asked("worker_blocked")
         );
     };
     let request = if request.as_deref() == Some("pending") {
@@ -88,7 +95,8 @@ pub(super) fn blocked(due: &Due, unread: Option<usize>) -> String {
     format!(
         "{token} Worker task \"{title}\" is blocked on {waited_on}{pane} during round \
          {round}; it may have been answered since. Read the pane before answering; \
-         `rexume task show {task} --round {round}` shows the round.{request}{unread}"
+         `rexume task show {task} --round {round}` shows the round.{asked}{request}{unread}",
+        asked = asked("blocked")
     )
 }
 
@@ -149,6 +157,7 @@ mod tests {
             open_round: round,
             waited_on: waited_on.map(Into::into),
             interactive: true,
+            input_request: None,
         }
     }
 
@@ -178,5 +187,19 @@ mod tests {
             assert!(text.contains(part), "{part}: {text}");
         }
         assert!(!text.contains("round 1"), "{text}");
+    }
+
+    #[test]
+    fn a_blocked_notice_between_rounds_names_the_request_under_worker_blocked() {
+        let mut due = due(None, Some("permission"));
+        due.input_request = Some("a".into());
+        let text = blocked(&due, None);
+        assert!(
+            text.contains(
+                "`rexume task show t` shows it under `worker_blocked`. Its \
+                 `worker_blocked.input_request` is request `a`."
+            ),
+            "{text}"
+        );
     }
 }

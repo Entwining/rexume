@@ -1,3 +1,5 @@
+mod requests;
+
 use std::io::Write as _;
 
 use rusqlite::OptionalExtension as _;
@@ -18,6 +20,15 @@ fn report(store: &Store, status: &str, at: i64) -> Result<()> {
 
 fn long_ago() -> i64 {
     now_ms() - GRACE_MS - 1
+}
+
+/// As if the task's episodes ended before the grace.
+fn age_ends(store: &Store) -> Result<()> {
+    store.conn().execute(
+        "UPDATE blocked_episode SET ended_at = ?1 WHERE ended_at IS NOT NULL",
+        params![long_ago()],
+    )?;
+    Ok(())
 }
 
 fn notices(store: &Store) -> Result<Vec<(String, String, Option<String>)>> {
@@ -130,6 +141,10 @@ fn an_episode_that_ends_drops_only_an_unsent_notice_and_the_next_tells_again() -
     assert!(stamped(&store)?);
 
     report(&store, "blocked", long_ago())?;
+    follow.pass(&mut store, None)?;
+    assert_eq!(notices(&store)?, [ended()], "began within the grace");
+    assert!(follow.deadline().is_some());
+    age_ends(&store)?;
     follow.pass(&mut store, None)?;
     assert_eq!(notices(&store)?, [ended(), pending("blocked")]);
     let another = "INSERT INTO blocked_episode (id, task_id, started_at) VALUES ('x', 't', 0)";
