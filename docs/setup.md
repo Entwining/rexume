@@ -4,6 +4,8 @@ Rexume runs on the machine that runs the Rex server. On macOS, it needs macOS 15
 
 Rexume needs Rex's own session restore, and `rexume report` and Rexume's skill pass a pane's block ID where Rex takes a session, so Rexume needs the Rex server 0.1.0-preview.23 or later on macOS and Linux. An earlier server refuses the block ID, and the hooks then record no conversation to reopen, so upgrade Rex before Rexume, and its CLI with it. On macOS, the server is the one the Rex app runs, and the app's own version does not show the server's: `rex server status` shows the running server's version, and `rex version` the CLI's. The first restart after upgrading from a Rex server without session restore brings nothing back, because that server saved nothing.
 
+Antigravity CLI 1.6.2 is the earliest version tested with the [standalone `agy` TUI](usage.md#antigravity-cli). Start it once before installing the hooks. Keep `agy` on the `PATH` you use for install so the daemon can deliver messages.
+
 OpenCode conversations need OpenCode 2.3 or later.
 
 The Claude Code plugin needs Claude Code 2.1.326 or later. An older one does not load it: Rexume's messages then arrive [as they do without the plugin](usage.md#claude-code-messages), under Claude Code's own rules for messages. `rexume task cancel` and `rexume task answer` need a newer one than 2.1.331; 2.1.345 works.
@@ -66,12 +68,13 @@ rexume install
 | Codex `SessionStart` hook | `~/.codex/hooks.json` |
 | Pi extension | `~/.pi/agent/extensions/rexume.ts` |
 | omp extension | `~/.omp/agent/extensions/rexume.ts` |
+| Antigravity CLI plugin with hooks and the `rexume:rexume` skill | `~/.gemini/config/plugins/rexume/` |
 | OpenCode plugin | `~/.config/opencode/plugins/rexume/tui.ts` |
 | Rexume skill stub, which has the agent read the guide `rexume skill show` prints | `~/.claude/skills/rexume/SKILL.md` for Claude Code, `~/.agents/skills/rexume/SKILL.md` for Codex, Pi, and OpenCode |
 | On macOS, LaunchAgent `io.github.entwining.rexume`, which runs `rexume daemon` | `~/Library/LaunchAgents/io.github.entwining.rexume.plist` |
 | On Linux, systemd user service `rexume.service`, which runs `rexume daemon` | `$XDG_CONFIG_HOME/systemd/user/rexume.service`, or `~/.config/systemd/user/rexume.service` when the variable is unset or not absolute |
 
-A runtime whose directory does not exist is skipped. The JSON says so. Pi needs `~/.pi/agent`, omp needs `~/.omp/agent`, and OpenCode needs `~/.config/opencode`; install creates none of them.
+A runtime whose directory does not exist is skipped. The JSON says so. Antigravity CLI needs `~/.gemini/antigravity-cli`, Pi needs `~/.pi/agent`, omp needs `~/.omp/agent`, and OpenCode needs `~/.config/opencode`; install creates none of them.
 
 The skill goes to `~/.claude/skills` when `~/.claude` exists. It goes to `~/.agents/skills` when `~/.codex`, `~/.pi/agent`, or `~/.config/opencode` exists. A `rexume` skill you wrote yourself there stays as it is.
 
@@ -92,7 +95,7 @@ An empty variable leaves the default. A value must be an absolute path; for `PI_
 
 omp's default profile also loads extensions from the directory `PI_CODING_AGENT_DIR` names. While that variable is set and omp is installed (`~/.omp` exists or `omp` is on your `PATH`), install writes no Pi extension, since omp would load it and report its sessions as Pi's; the JSON says so. `uninstall` still removes an extension an earlier install wrote there. An omp profile's agent directory gets no extension, and neither does an omp directory that `PI_CODING_AGENT_DIR` or `PI_CONFIG_DIR` moves: omp sessions there report nothing and take no notices.
 
-If you install Claude Code, Codex, Pi, omp, or OpenCode later, run `rexume install` again once it is set up. Running it again leaves one copy of each entry and keeps your other hooks and settings. Install [recognizes its entries by their commands, names, and markers](cli.md#how-install-recognizes-its-entries).
+If you install Claude Code, Codex, Pi, omp, OpenCode, or Antigravity CLI later, run `rexume install` again once it is set up. Running it again leaves one copy of each entry and keeps your other hooks and settings. Install [recognizes its entries by their commands, names, and markers](cli.md#how-install-recognizes-its-entries).
 
 Codex runs a new hook only after you approve it. Open `/hooks` in Codex and trust the `rexume report codex` entry.
 
@@ -130,9 +133,9 @@ The new daemon replaces the Pi and omp extensions and the OpenCode plugin `insta
 
 The daemon rewrites skill stubs `install` wrote but never creates one. It also rewrites the Claude Code plugin's files but never creates their directory. An installation from before the plugin gets it only when you run `rexume install` again. A running Claude Code session picks up a new plugin when it starts again or on `/reload-plugins`.
 
-A running Pi, omp, or OpenCode keeps the extension or plugin it loaded until it starts again or, in Pi, until you run `/reload`. `rexume task answer` and `rexume task cancel` can print `unsupported` for a worker until then. For Claude Code, only starting the session again changes that.
+A running Pi, omp, OpenCode, or Antigravity CLI keeps the extension or plugin it loaded until it starts again or, in Pi, until you run `/reload`. `rexume task answer` and `rexume task cancel` can print `unsupported` for a worker until then. For Claude Code, only starting the session again changes that.
 
-An installation from before omp or OpenCode support gets the omp extension or the OpenCode plugin only when you run `rexume install` again.
+Run `rexume install` again to add support for runtimes introduced since your last install, including the `agy` plugin.
 
 ## Uninstall
 
@@ -140,6 +143,6 @@ An installation from before omp or OpenCode support gets the omp extension or th
 rexume uninstall
 ```
 
-This removes Rexume's hooks and any hook group left empty. It removes the Claude Code plugin through the `claude` on your `PATH`. It removes the Pi and omp extensions, the OpenCode plugin, and skill stubs if `install` wrote them. It also removes the LaunchAgent or systemd service, which stops the daemon.
+This removes Rexume's hooks and any hook group left empty. It removes the Claude Code plugin through the `claude` on your `PATH`. It removes the Pi and omp extensions, the OpenCode and Antigravity CLI plugins, and skill stubs if `install` wrote them. It also removes the LaunchAgent or systemd service, which stops the daemon.
 
 It keeps `~/.local/state/rexume`. That directory holds recorded panes, conversations, and task results. Delete it to remove them too. Then remove the program with `brew uninstall rexume`, or delete `~/.local/bin/rexume`.

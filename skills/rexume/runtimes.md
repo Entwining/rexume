@@ -57,6 +57,10 @@ Where `rexume task cancel` cannot be used, abort a running turn with `esc`; Ctrl
 
 An idle prompt can mean completed or never delivered: reconcile the submitted task with its actual answer or receipt, collect completed output, and resend only after proven non-delivery or when a repeat is harmless; otherwise report the ambiguity.
 
+## Antigravity CLI
+
+Start an interactive worker with `agy -i '<task>'`. Rexume tracks only the standalone TUI and skips launches with `--settings`. After a manual resume, fork or switch, agy reports the conversation only on its next turn. A `task send` or notice reaches agy as a system message and the pane may show only its reply. Answer permissions and cancel in the pane. When the owner needs either control, launch `rexume acp '<task>' -- agy acp` instead. A denied permission there can give a completed round with an empty result.
+
 ## Other agents through `rexume acp`
 
 `rexume acp '<task>' -- <agent command>` runs an agent that speaks the Agent Client Protocol as an interactive conversation. The agent's own help names the command for that mode. With `task start`, each program has its own `--`:

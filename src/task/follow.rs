@@ -158,17 +158,19 @@ impl Follow {
                                 .into_mut()
                         }
                     };
-                    Evidence::Turn(match tracker.update() {
-                        Ok(()) => {
-                            interest.files.insert(path);
-                            kept.insert(key);
-                            Ok(Reading::of(tracker))
-                        }
-                        Err(e) => Err(format!(
-                            "the worker's record `{}` could not be read: {e:#}",
-                            path.display()
-                        )),
-                    })
+                    Evidence::Turn(
+                        match evidence::update(store.conn(), &round.task, runtime, tracker) {
+                            Ok(()) => {
+                                interest.files.insert(path);
+                                kept.insert(key);
+                                Ok(Reading::of(tracker))
+                            }
+                            Err(e) => Err(format!(
+                                "the worker's record `{}` could not be read: {e:#}",
+                                path.display()
+                            )),
+                        },
+                    )
                 }
             };
             evidence.push((round.task, round.round, shown));

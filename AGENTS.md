@@ -1,6 +1,6 @@
 # Rexume
 
-Rexume reopens, in the panes Rex restores after its server stops, the Claude Code, Codex, Pi, omp, or OpenCode conversation each pane ran, runs and reopens any other agent that speaks the Agent Client Protocol in a pane (`rexume acp`), and carries task results from worker panes back to the orchestrator conversation that registered them. One job, `rexume daemon` under launchd or systemd, observes the server; hooks, restored panes, and task commands are short processes writing the same SQLite state. [docs/design.md](docs/design.md) explains the states restores, tasks, notices, and cleanup go through, and what each records before its side effect.
+Rexume reopens, in the panes Rex restores after its server stops, the Claude Code, Codex, Pi, omp, OpenCode, or Antigravity CLI (`agy`) conversation each pane ran, runs and reopens any other agent that speaks the Agent Client Protocol in a pane (`rexume acp`), and carries task results from worker panes back to the orchestrator conversation that registered them. One job, `rexume daemon` under launchd or systemd, observes the server; hooks, restored panes, and task commands are short processes writing the same SQLite state. [docs/design.md](docs/design.md) explains the states restores, tasks, notices, and cleanup go through, and what each records before its side effect.
 
 ## Goals
 

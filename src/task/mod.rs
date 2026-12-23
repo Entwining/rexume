@@ -211,7 +211,7 @@ fn turns(conn: &Connection, state_dir: &Path, id: &str) -> Result<Option<Tracker
     let position = u64::try_from(position)?;
     let taken = evidence::taken(conn, id)?;
     let mut tracker = Tracker::new(runtime, &path, position, taken, None);
-    if let Err(e) = tracker.update() {
+    if let Err(e) = evidence::update(conn, id, runtime, &mut tracker) {
         log::debug!("task {id}: the worker's record could not be read: {e:#}");
         return Ok(None);
     }

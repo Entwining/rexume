@@ -1,3 +1,4 @@
+mod agy;
 mod claude_plugin;
 mod definition;
 mod dirs;
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 #[cfg(target_os = "linux")]
 use systemd_unit as job;
 
+pub use agy::refresh as refresh_agy;
 pub use claude_plugin::refresh as refresh_claude_plugin;
 pub use definition::Install;
 pub use dirs::Dirs;
@@ -119,6 +121,7 @@ pub fn install(dirs: &Dirs, install: &Install) -> Result<Value> {
     let pi = PI_EXTENSION.install(dirs)?;
     let omp = OMP_EXTENSION.install(dirs)?;
     let opencode = OPENCODE_PLUGIN.install(dirs)?;
+    let agy = agy::install(dirs)?;
     let daemon = job::install(install, home)?;
     // After the job, so that a stub that cannot be written does not keep the daemon from running.
     let [agents_skill, claude_skill] = skill::install(dirs)?;
@@ -132,6 +135,7 @@ pub fn install(dirs: &Dirs, install: &Install) -> Result<Value> {
         ("pi_extension", pi),
         ("omp_extension", omp),
         ("opencode_plugin", opencode),
+        ("agy_plugin", agy),
         agents_skill,
         claude_skill,
         (job::KEY, (daemon, None)),
@@ -151,6 +155,7 @@ pub fn uninstall(dirs: &Dirs, path: &str) -> Result<Value> {
     let pi = PI_EXTENSION.uninstall(dirs)?;
     let omp = OMP_EXTENSION.uninstall(dirs)?;
     let opencode = OPENCODE_PLUGIN.uninstall(dirs)?;
+    let agy = agy::uninstall(dirs)?;
     let daemon = job::remove(home)?;
     let [agents_skill, claude_skill] = skill::uninstall(dirs)?;
     // Last, so that a missing or failing `claude` leaves only the plugin for the next uninstall.
@@ -162,6 +167,7 @@ pub fn uninstall(dirs: &Dirs, path: &str) -> Result<Value> {
         ("pi_extension", pi),
         ("omp_extension", omp),
         ("opencode_plugin", opencode),
+        ("agy_plugin", agy),
         agents_skill,
         claude_skill,
         (job::KEY, daemon),

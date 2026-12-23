@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::runtime::{Resolution, Runtime, Taken, Tracker, Turn};
+use crate::runtime::{Resolution, Runtime, Taken, Tracker, Turn, agy::Idle};
 
 const RESULT_LIMIT: u64 = 1 << 20;
 
@@ -17,6 +17,40 @@ pub(super) enum Evidence {
         pane: Pane,
         file: Option<Result<String, String>>,
     },
+}
+
+// A shell function can start agy as a child of the gate's process. The occupant
+// follows the foreground child and has no name until the next turn reports.
+pub(super) const AGY_IDLE: &str =
+    "SELECT COALESCE(o.agent_pid, o.pid), b.status_at, r.started IS 'agent' AND o.pid_name IS NULL
+     FROM task t JOIN occupant o ON o.block_lineage = t.worker_lineage
+       AND o.runtime = t.worker_runtime AND o.native_id = t.worker_native_id
+     JOIN block b ON b.lineage = o.block_lineage AND b.instance_id = o.instance_id
+     LEFT JOIN restore r ON r.block_lineage = b.lineage AND r.instance_id = b.instance_id
+       AND r.runtime = o.runtime AND r.native_id = o.native_id
+     WHERE t.id = ?1 AND b.status = 'idle' AND b.status_at IS NOT NULL
+       AND b.status_pid = o.pid AND b.fg_pid = o.pid";
+
+pub(super) fn update(
+    conn: &Connection,
+    task: &str,
+    runtime: Runtime,
+    tracker: &mut Tracker,
+) -> Result<()> {
+    if runtime != Runtime::Agy {
+        return tracker.update();
+    }
+    let idle = conn
+        .prepare_cached(AGY_IDLE)?
+        .query_row([task], |row| {
+            Ok(Idle {
+                pid: row.get(0)?,
+                at: row.get(1)?,
+                reopened: row.get(2)?,
+            })
+        })
+        .optional()?;
+    tracker.update_with_idle(idle)
 }
 
 pub(super) struct Take {

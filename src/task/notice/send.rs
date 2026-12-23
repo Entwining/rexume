@@ -119,6 +119,7 @@ pub(in crate::task) fn send_due(
         };
         let target = Target {
             native_id: &owner.native_id,
+            pid: Some(owner.pid),
             transport: &owner.transport,
         };
         let sent = Sent::recorded(owner.runtime.send(&target, store.dir(), &due.notice, &text));
@@ -244,7 +245,8 @@ pub(super) fn claim(
 /// queue Codex replays on resume and Pi and omp lose on exit. A status the pane reports after the
 /// send releases the next without a receipt, since a notice the runtime dropped, as one held during
 /// a turn the user interrupts can be, never shows in its record.
-pub(in crate::task) const READY_OWNER: &str = "SELECT o.runtime, o.native_id, o.transport
+pub(in crate::task) const READY_OWNER: &str =
+    "SELECT o.runtime, o.native_id, o.transport, COALESCE(o.agent_pid, o.pid)
   FROM task t
   JOIN occupant o ON o.runtime = t.owner_runtime AND o.native_id = t.owner_native_id
   JOIN block b ON b.lineage = o.block_lineage
@@ -258,6 +260,7 @@ pub(in crate::task) const READY_OWNER: &str = "SELECT o.runtime, o.native_id, o.
   ORDER BY o.reported_at DESC LIMIT 1";
 
 struct Owner {
+    pid: i64,
     runtime: Runtime,
     native_id: String,
     transport: Map<String, Value>,
@@ -269,6 +272,7 @@ fn ready_owner(conn: &Connection, task: &str) -> Result<Option<Owner>> {
         .query_row(params![task], |row| {
             let transport: Option<Value> = row.get(2)?;
             Ok(Owner {
+                pid: row.get(3)?,
                 runtime: row.get(0)?,
                 native_id: row.get(1)?,
                 transport: transport

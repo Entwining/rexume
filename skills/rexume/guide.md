@@ -9,7 +9,7 @@ Programs in Rex terminals run with the user's full permissions, outside the call
 Read each topic before its first action with `rexume skill show TOPIC`, the same way as this guide, and again whenever its text is no longer in context:
 
 - Before starting, prompting, or collecting from another coding agent, read `agents`; for several participants on one question, also its "Run a panel" section.
-- When Claude Code is the host, read the "Claude Code host" section of `runtimes` before the first `rex` call. Before launching or sending input to Claude Code, Codex, Pi, or an agent under `rexume acp`, read its section of `runtimes`.
+- When Claude Code is the host, read the "Claude Code host" section of `runtimes` before the first `rex` call. Before launching or sending input to Claude Code, Codex, Pi, Antigravity CLI, or an agent under `rexume acp`, read its section of `runtimes`.
 - Before acting on a task field, state, exit status, or JSON shape this guide does not explain, read `task`, the task commands' contract.
 
 ## Find the target
@@ -114,7 +114,7 @@ Before you finish, release the registered detached workers you are done with. Cl
 
 After a `rex wait` timeout, keep following the same block while its program runs; never start a replacement because one wait ended.
 
-`rex block call -s <session> -b <block> program_status` returns the states a program reports (`idle`, `working`, `blocked`, `done`, `error`); Claude Code, Codex, and Pi report them. Check another program's records before relying on them. A state tells when to look, not what was answered. An interactive program does not exit when its turn ends, so `rex wait` cannot collect a turn: note the record's `updated_at` before sending, then poll `program_status` finitely until a record with a changed `updated_at` reports a state other than `working`.
+`rex block call -s <session> -b <block> program_status` returns the states a program reports (`idle`, `working`, `blocked`, `done`, `error`); Claude Code, Codex, Pi, and Antigravity CLI report them. Check another program's records before relying on them. A state tells when to look, not what was answered. An interactive program does not exit when its turn ends, so `rex wait` cannot collect a turn: note the record's `updated_at` before sending, then poll `program_status` finitely until a record with a changed `updated_at` reports a state other than `working`.
 
 ## Send input to a running program
 

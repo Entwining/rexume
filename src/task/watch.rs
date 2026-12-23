@@ -216,7 +216,7 @@ impl Watch {
         let Some(tracker) = self.trackers.get_mut(&key) else {
             return Ok(None);
         };
-        if let Err(e) = tracker.update() {
+        if let Err(e) = evidence::update(store.conn(), &task.task, task.runtime, tracker) {
             log::debug!(
                 "task {}: the worker's record could not be read: {e:#}",
                 task.task

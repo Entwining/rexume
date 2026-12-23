@@ -29,5 +29,8 @@ pub fn last_opened(
             opened = reference;
         }
     }
+    if let super::Parser::Agy(parser) = &mut parser {
+        parser.check_cancel(None, &mut sealed)?;
+    }
     Ok((!lines.skipped).then(|| (parser.turn(), opened)))
 }
