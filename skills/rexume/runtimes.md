@@ -59,7 +59,7 @@ An idle prompt can mean completed or never delivered: reconcile the submitted ta
 
 ## Antigravity CLI
 
-Start an interactive worker with `agy -i '<task>'`. Set effort with `--effort <level>`. Rexume tracks only the standalone TUI and skips launches with `--settings`. After a manual resume, fork or switch, agy reports the conversation only on its next turn. A `task send` or notice reaches agy as a system message and the pane may show only its reply. Answer permissions and cancel in the pane. When the owner needs either control, launch `rexume acp '<task>' -- agy acp` instead. A denied permission there can give a completed round with an empty result.
+Start a worker with `agy -i '<task>'`, for a single answer too. Set effort with `--effort <level>`. Rexume tracks only the standalone TUI and skips launches with `--settings`. After a manual resume, fork or switch, agy reports the conversation only on its next turn. A `task send` or notice reaches agy as a system message and the pane may show only its reply. Answer permissions and cancel in the pane. When the owner needs either control, launch `rexume acp '<task>' -- agy acp` instead. A denied permission there can give a completed round with an empty result.
 
 ## Other agents through `rexume acp`
 

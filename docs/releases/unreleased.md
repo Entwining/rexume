@@ -7,3 +7,5 @@ The earliest version tested is agy 1.6.2. Start a turn after switching conversat
 ## Fixed
 
 The Rexume skill tells orchestrators to preserve a worker's configured permission mode and sandbox unless the user specifies them. If an override chosen by the orchestrator causes prompts for routine work, it tells the orchestrator to restart the worker in its configured mode.
+
+The skill starts an Antigravity CLI worker interactively for a single answer too. Its print mode denies whatever it would have asked for, and the task shows nothing of the refusal.
