@@ -30,8 +30,9 @@ concurrency:
 jobs:
   # Decides whether `check` needs a macOS runner. They are scarce, and GitHub cancels a job that waits
   # too long for one, which removes a pull request from the merge queue. A pull request has passed
-  # `check` before it enters the queue, and documentation, the skill, and the logo give the same result
-  # on Linux. This job runs for every event, because skipping it would also skip the release after it.
+  # `check` before it enters the queue, and documentation, issue forms, the skill, and the logo give the
+  # same result on Linux. This job runs for every event, because skipping it would also skip the release
+  # after it.
   changes:
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -51,7 +52,7 @@ jobs:
             macos=false
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             changed=$(git diff --name-only --no-renames HEAD^ HEAD)
-            grep -qvE '^[^/]+\.md$|^(brand|docs|skills)/' <<< "$changed" || macos=false
+            grep -qvE '^[^/]+\.md$|^(brand|docs|skills|\.github/ISSUE_TEMPLATE)/' <<< "$changed" || macos=false
           fi
           printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT"
 
