@@ -3,8 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::{
-    Dirs, Outcome, file::remove_empty_dir, refresh_file, remove_file, remove_file_and_dir, skill,
-    write,
+    Dirs, Outcome, file::remove_empty_dir, remove_file, remove_file_and_dir, skill, write,
 };
 use crate::skill::STUB;
 
@@ -70,11 +69,7 @@ pub(super) fn install(dirs: &Dirs) -> Result<Outcome> {
 }
 
 pub fn refresh(dirs: &Dirs) -> Result<&'static str> {
-    refresh_file(
-        &dirs.home.join(PLUGIN).join(SKILL),
-        STUB.as_bytes(),
-        skill::is_ours,
-    )
+    Ok(install(dirs)?.0)
 }
 
 pub(super) fn uninstall(dirs: &Dirs) -> Result<Outcome> {

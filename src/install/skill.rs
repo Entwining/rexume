@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 
 use super::dirs::Dir;
 use super::file::physical;
-use super::{Dirs, Outcome, refresh_file, remove_file_and_dir, write};
+use super::{Dirs, Outcome, remove_file_and_dir, write};
 use crate::skill::STUB;
 
 const WRITTEN_BY: &str = "<!-- Written by `rexume install`";
@@ -105,11 +105,7 @@ pub(super) fn uninstall(dirs: &Dirs) -> Result<[(&'static str, Outcome); 2]> {
 }
 
 pub fn refresh_skills(dirs: &Dirs) -> Result<[(&'static str, &'static str); 2]> {
-    each(
-        dirs,
-        |_| "skipped",
-        |_, path| refresh_file(path, STUB.as_bytes(), is_ours),
-    )
+    Ok(install(dirs)?.map(|(key, (outcome, _))| (key, outcome)))
 }
 
 #[cfg(test)]
@@ -144,7 +140,7 @@ mod tests {
         assert!(!home.join(".agents/skills/rexume").exists());
         assert_eq!(
             refresh_skills(&Dirs::new(home))?,
-            [("agents_skill", "absent"), ("claude_skill", "absent")]
+            [("agents_skill", "created"), ("claude_skill", "created")]
         );
         Ok(())
     }

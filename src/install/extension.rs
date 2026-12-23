@@ -76,13 +76,18 @@ impl Extension {
         }
     }
 
+    /// Leaves a file install did not write, which `install` replaces.
     fn refresh(&self, dirs: &Dirs) -> Result<&'static str> {
         let Ok(agent) = (self.agent)(dirs).usable() else {
             return Ok("skipped");
         };
-        refresh_file(&self.path(agent), self.text.as_bytes(), |text| {
+        let refreshed = refresh_file(&self.path(agent), self.text.as_bytes(), |text| {
             text.starts_with(WRITTEN_BY)
-        })
+        })?;
+        if refreshed != "absent" {
+            return Ok(refreshed);
+        }
+        Ok(self.install(dirs)?.0)
     }
 }
 
@@ -98,7 +103,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_daemon_refreshes_only_an_extension_install_wrote() -> Result<()> {
+    fn the_daemon_writes_an_extension_unless_the_user_has_one_in_its_place() -> Result<()> {
         let home = tempfile::tempdir()?;
         let dirs = Dirs::new(home.path());
         let refresh = || -> Result<Vec<&'static str>> {
@@ -111,23 +116,23 @@ mod tests {
             |extension: &Extension| extension.path((extension.agent)(&dirs).known().unwrap());
         let pi_path = path(&PI_EXTENSION);
         let omp_path = path(&OMP_EXTENSION);
-        assert_eq!(refresh()?, ["absent", "absent", "absent"]);
+        assert_eq!(refresh()?, ["skipped", "skipped", "skipped"]);
         assert!(
             !pi_path.exists() && !omp_path.exists(),
-            "a removed extension is not written back"
+            "an agent that is not set up gets no extension"
         );
 
-        for path in [&pi_path, &omp_path] {
-            std::fs::create_dir_all(path.parent().unwrap())?;
-        }
+        std::fs::create_dir_all(home.path().join(".pi/agent"))?;
+        assert_eq!(refresh()?, ["created", "skipped", "skipped"]);
         std::fs::write(&pi_path, format!("{}, by an older version\n", WRITTEN_BY))?;
-        assert_eq!(refresh()?, ["updated", "absent", "absent"]);
+        assert_eq!(refresh()?, ["updated", "skipped", "skipped"]);
         assert_eq!(std::fs::read_to_string(&pi_path)?, pi::EXTENSION);
         assert!(!omp_path.exists());
 
+        std::fs::create_dir_all(omp_path.parent().unwrap())?;
         std::fs::write(&omp_path, format!("{}, by an older version\n", WRITTEN_BY))?;
         let inode = std::fs::metadata(&pi_path)?.ino();
-        assert_eq!(refresh()?, ["unchanged", "updated", "absent"]);
+        assert_eq!(refresh()?, ["unchanged", "updated", "skipped"]);
         assert_eq!(std::fs::read_to_string(&omp_path)?, omp::EXTENSION);
         assert_eq!(
             std::fs::metadata(&pi_path)?.ino(),
@@ -136,7 +141,7 @@ mod tests {
         );
 
         std::fs::write(&omp_path, "// the user's own extension\n")?;
-        assert_eq!(refresh()?, ["unchanged", "kept", "absent"]);
+        assert_eq!(refresh()?, ["unchanged", "kept", "skipped"]);
         assert_eq!(
             std::fs::read_to_string(&omp_path)?,
             "// the user's own extension\n"

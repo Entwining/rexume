@@ -140,10 +140,10 @@ fn refresh_integrations(options: &Options) {
     let dirs = &options.dirs;
     for (extension, refreshed) in install::refresh_extensions(dirs)
         .into_iter()
-        .chain([("agy skill", install::refresh_agy(dirs))])
+        .chain([("agy plugin", install::refresh_agy(dirs))])
     {
         match refreshed {
-            Ok("updated") => log::info!("updated the {extension}"),
+            Ok(outcome @ ("created" | "updated")) => log::info!("{outcome} the {extension}"),
             Ok(_) => {}
             Err(e) => log::warn!("failed to refresh the {extension}: {e:#}"),
         }
@@ -156,8 +156,8 @@ fn refresh_integrations(options: &Options) {
     match install::refresh_skills(dirs) {
         Ok(refreshed) => {
             for (key, outcome) in refreshed {
-                if outcome == "updated" {
-                    log::info!("updated the skill stub ({key})");
+                if matches!(outcome, "created" | "updated") {
+                    log::info!("{outcome} the skill stub ({key})");
                 }
             }
         }

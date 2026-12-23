@@ -152,12 +152,12 @@ If a configuration manager writes `~/.claude/settings.json`, declare all four Cl
 
 ## Upgrade
 
-Run `brew upgrade rexume`, or install the new version over the old one. The daemon notices and restarts itself, then updates the plugins, extensions, and skill files that `install` wrote, except the Antigravity CLI hooks. It does not bring back ones you removed. It also adds any Claude Code hooks the new version needs, unless you removed Rexume's `SessionStart` hook.
+Run `brew upgrade rexume`, or install the new version over the old one. The daemon notices and restarts itself, then writes the new version's Pi and omp extensions, OpenCode and Antigravity CLI plugins, and skill files, including ones for an agent you set up or Rexume began to support since your last install. That also brings back one you deleted, so remove Rexume with `rexume uninstall` instead. It updates the Claude Code plugin, and adds any Claude Code hooks the new version needs unless you removed Rexume's `SessionStart` hook.
 
 After an upgrade:
 
 - Restart running agents so that they load the new plugin or extension. In Pi, `/reload` is enough. Until then, `rexume task answer` and `rexume task cancel` can print `unsupported` for them.
-- Run `rexume install` again to add support for agents introduced since your last install, to update the Antigravity CLI hooks, or to apply a changed job definition at once instead of at your next login or service start.
+- Run `rexume install` again after you set up Claude Code or Codex for the first time, whose hooks live in your own settings, or to apply a changed job definition at once instead of at your next login or service start.
 
 ## Uninstall
 
