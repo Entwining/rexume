@@ -300,7 +300,7 @@ A snapshot that cannot be taken never fails the command or changes the round; `n
 rexume skill show [TOPIC]
 ```
 
-`skill show` prints the guide that Rexume's skill gives agents, as Markdown: the skill install writes is a stub that runs this command, so an agent reads the guide of the installed version, and an agent without the skill can run it to read the same guide. Without `TOPIC` it prints the main guide, which names the topic to read before each action a topic covers: `agents` for starting, prompting, and collecting from other coding agents and running a panel, `runtimes` for what differs between Claude Code, Codex, Pi, and agents under `rexume acp`, and `task` for this file's opening conventions followed by its `task` section. The texts are `skills/rexume` and this file as the executable was built with them.
+`skill show` prints the guide that Rexume's skill gives agents, as Markdown: the skill install writes is a stub that runs this command, so an agent reads the guide of the installed version, and an agent without the skill can run it to read the same guide. Without `TOPIC` it prints the main guide, which names the topic to read before each action a topic covers: `agents` for starting, prompting, and collecting from other coding agents and running a panel, `runtimes` for what differs between runtimes, and `task` for this file's opening conventions followed by its `task` section. The texts are `skills/rexume` and this file as the executable was built with them.
 
 ## Environment
 

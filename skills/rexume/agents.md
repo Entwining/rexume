@@ -22,7 +22,7 @@ A model name is not an executable. Use the runtime the user names; otherwise pre
 
 Pass a model ID the user gives exactly as given, even when the runtime has no usable-model listing to find it in. For a name that is not an ID, use the single ID that configuration or the usable listing pairs with it, or a native alias, and if it remains unresolved or ambiguous after those checks, ask one question rather than guessing.
 
-Use the reasoning effort the user names; otherwise decide it per participant, moving from that model's default only for a reason its task gives: lower when the task is bounded and fully specified and you will check the result, higher when it must trace complex logic, weigh trade-offs, or find what others missed. Reserve the top levels for the hardest long work, because each step up lengthens turns and the waits that collect them. Pass the level at launch with the runtime's effort flag, since a launch without one takes a configured default instead of this decision.
+Use the reasoning effort the user names; otherwise decide it per participant, moving from that model's default only for a reason its task gives: lower when the task is bounded and fully specified and you will check the result, higher when it must trace complex logic, weigh trade-offs, or find what others missed. Reserve the top levels for the hardest long work, because each step up lengthens turns and the waits that collect them. Pass the level at launch when the runtime has an effort flag, since a launch without one takes a configured default instead of this decision.
 
 A later prompt reuses the conversation's prompt cache only within the provider's retention, often five minutes. When the planned follow-ups will come later than that but within a longer retention the runtime's section lists, as when they wait for fixes you make, launch with that retention; keep the default for one-shot runs, quick exchanges, and follow-ups that would outlast both, because a longer retention can cost more to write.
 
@@ -30,7 +30,7 @@ A later prompt reuses the conversation's prompt cache only within the provider's
 
 Capture an interactive agent's screen before its first prompt: a dialog may already be showing. A dialog in someone else's agent belongs to the user. A question the model of an agent you started raises is a dialog you answer too, and a Codex question card, described in `runtimes`, shows no options until opened. Identify the intended and selected options and navigate without submitting until the whole option list is visible; never confirm unseen options.
 
-When `worker_blocked` in `rexume task show <id>` holds an `input_request`, judge it by its `title` and `input_preview`, capturing the pane too when the preview is missing or `truncated`, and answer with `rexume task answer <id> <request-id> <option-id>` instead of keys. A dialog without one is answered on the screen.
+When `worker_blocked` in `rexume task show <id>` holds an `input_request`, judge it by its `title` and `input_preview`, capturing the pane too when the preview is missing or `truncated`, and answer with `rexume task answer <id> <request-id> <option-id>` instead of keys. A dialog without one, or whose `answerable` is `false`, is answered on the screen.
 
 Answer only within the task's authorization, with no uncleared stop under the host's authority rules and no answer only the user holds. Without shared rules, require an undoable action visible only to the user, or specific user direction clearing the otherwise-stopped effect. Judge the action enabled, not the keypress; do not spend a helper's permission boundary. Any offered option may be chosen under this rule, but one that lasts beyond this request, such as an option of kind `allow_always`, or that the user would not expect needs the user's authorization. A call that Claude Code's auto mode flagged, as the request's title or the pane says, is not yours to allow unless the user already authorized that action: ask the user, or deny it and redirect the worker. Resolve a model choice from the requested or configured ID; ask only for an undelegated material choice.
 
@@ -51,6 +51,8 @@ Settle a worker's implementation question yourself from the task, the code, and 
 - `unknown`: it may have taken effect. Never answer or cancel again, in the pane either, before the screen and `task show` show that it did not.
 
 ## Deliver a prompt
+
+Prompt a task's worker with `rexume task send`, as the guide's "Continue or release a task" shows, so that its answer becomes a round's result. The rest of this section is for an agent that is not a task's worker, and for a message that must reach a worker inside the turn it is running.
 
 Choose delivery-only or required results before submitting. Enter the prompt itself as a paste, as the guide's "Send input to a running program" shows. Never paste another task into a busy editor.
 

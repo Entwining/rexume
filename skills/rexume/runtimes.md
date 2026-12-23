@@ -18,7 +18,7 @@ For a foreground `rex wait --for`, set Bash's timeout above that duration and wi
 
 Codex takes neither `rexume task answer` nor `rexume task cancel`. Answer its dialogs on the screen and interrupt a turn with `esc`. After an interrupt Codex holds queued messages, a `rexume task send` included, until it gets input in the composer.
 
-Use the profile selected by `default_permissions`; pass no `-s`/`--sandbox` unless the user names a sandbox mode. That flag substitutes legacy sandbox settings rather than narrowing the profile. Where the flag takes effect, read-only disables the profile's network access.
+Codex's configured permissions are the profile `default_permissions` selects. `-s`/`--sandbox` substitutes legacy sandbox settings for that profile rather than narrowing it, and where it takes effect, read-only also disables the profile's network access.
 
 ### Answer a question card
 
@@ -59,7 +59,7 @@ An idle prompt can mean completed or never delivered: reconcile the submitted ta
 
 ## Antigravity CLI
 
-Start an interactive worker with `agy -i '<task>'`. Rexume tracks only the standalone TUI and skips launches with `--settings`. After a manual resume, fork or switch, agy reports the conversation only on its next turn. A `task send` or notice reaches agy as a system message and the pane may show only its reply. Answer permissions and cancel in the pane. When the owner needs either control, launch `rexume acp '<task>' -- agy acp` instead. A denied permission there can give a completed round with an empty result.
+Start an interactive worker with `agy -i '<task>'`. Set effort with `--effort <level>`. Rexume tracks only the standalone TUI and skips launches with `--settings`. After a manual resume, fork or switch, agy reports the conversation only on its next turn. A `task send` or notice reaches agy as a system message and the pane may show only its reply. Answer permissions and cancel in the pane. When the owner needs either control, launch `rexume acp '<task>' -- agy acp` instead. A denied permission there can give a completed round with an empty result.
 
 ## Other agents through `rexume acp`
 
@@ -69,4 +69,4 @@ Start an interactive worker with `agy -i '<task>'`. Rexume tracks only the stand
 rexume task start --key <unique-key> --title '<participant>' --interactive -- rexume acp '<task>' -- qwen --acp
 ```
 
-Model, effort, and permission flags are the agent's own and go into its command. Rexume saves that command to reopen the conversation, so keep secrets out of it. An agent that is not signed in fails its first round; the user signs in with the agent's own program. Use `task send`, `task answer`, and `task cancel` as for other workers. In the pane, Tab and then an option's key answers a permission, and Ctrl-C on an empty line cancels the running turn or, with none running, closes the agent. The conversation reopens after a Rex restart only when the agent supports `session/load` or `session/resume`.
+A flag you pass for the model, effort, or permissions is the agent's own and goes into its command. Rexume saves that command to reopen the conversation, so keep secrets out of it. An agent that is not signed in fails its first round; the user signs in with the agent's own program. Use `task send`, `task answer`, and `task cancel` as for other workers. In the pane, Tab and then an option's key answers a permission, and Ctrl-C on an empty line cancels the running turn or, with none running, closes the agent. The conversation reopens after a Rex restart only when the agent supports `session/load` or `session/resume`.
