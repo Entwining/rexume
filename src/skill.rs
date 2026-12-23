@@ -11,7 +11,7 @@ const CLI: &str = include_str!("../docs/cli.md");
 pub enum Topic {
     /// Starting, prompting, and collecting from other coding agents, and running a panel
     Agents,
-    /// What differs between Claude Code, Codex, and Pi, as the host or as a participant
+    /// What differs between runtimes, as the host or as a participant
     Runtimes,
     /// The task commands' contract: the `task` section of Rexume's command-line reference, after
     /// the conventions every command shares

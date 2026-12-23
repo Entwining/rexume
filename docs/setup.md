@@ -1,14 +1,26 @@
 # Set up Rexume
 
-Rexume runs on the machine that runs the Rex server. On macOS, it needs macOS 15 or later and the Rex app, and is developed on Apple Silicon. On Linux, it needs Linux 5.3 or later on x86_64 or arm64 and runs as a systemd user service. Installing its hooks and job needs the Rex CLI, `rex`, on `PATH`.
+Install Rexume on the machine that runs the Rex server:
 
-Rexume needs Rex's own session restore, and `rexume report` and Rexume's skill pass a pane's block ID where Rex takes a session, so Rexume needs the Rex server 0.1.0-preview.23 or later on macOS and Linux. An earlier server refuses the block ID, and the hooks then record no conversation to reopen, so upgrade Rex before Rexume, and its CLI with it. On macOS, the server is the one the Rex app runs, and the app's own version does not show the server's: `rex server status` shows the running server's version, and `rex version` the CLI's. The first restart after upgrading from a Rex server without session restore brings nothing back, because that server saved nothing.
+1. Check the [requirements](#requirements).
+2. [Install the program](#install-the-program).
+3. Run [`rexume install`](#install-the-hooks-and-the-daemon), which adds the hooks and the background job.
+4. If you use Codex, [change two of its settings](#codex).
 
-Antigravity CLI 1.6.2 is the earliest version tested with the [standalone `agy` TUI](usage.md#antigravity-cli). Start it once before installing the hooks. Keep `agy` on the `PATH` you use for install so the daemon can deliver messages.
+## Requirements
 
-OpenCode conversations need OpenCode 2.3 or later.
+| What | Version |
+| --- | --- |
+| macOS | 15 or later, with the Rex app. Developed on Apple Silicon. |
+| Linux | 5.3 or later on x86_64 or arm64, with systemd |
+| Rex Server & CLI | [1.0.2-preview.1](https://www.superlogical.com/rex/changelog#server-1.0.2-preview.1) or later, with `rex` on `PATH` |
+| Claude Code | 2.1.326 or later for Rexume's plugin. Answering a worker's permission request or cancelling its turn needs a version later than 2.1.331; 2.1.345 works. |
+| OpenCode | 2.3 or later |
+| Antigravity CLI | 1.6.2 is the earliest tested. Start it once before you install the hooks, and keep `agy` on `PATH`. |
 
-The Claude Code plugin needs Claude Code 2.1.326 or later. An older one does not load it: Rexume's messages then arrive [as they do without the plugin](usage.md#claude-code-messages), under Claude Code's own rules for messages. `rexume task cancel` and `rexume task answer` need a newer one than 2.1.331; 2.1.345 works.
+Upgrade Rex before Rexume. `rex server status` shows the running server's version, which can differ from the app's, and `rex version` shows the CLI's. Rexume can reopen conversations on Rex servers from 0.1.0-preview.23, and records none on older ones, but the guide your agents read needs the version in the table.
+
+If your old Rex server had no session restore, the first restart after the upgrade brings nothing back, because that server saved nothing.
 
 ## Install the program
 
@@ -24,8 +36,9 @@ Download the `.tar.gz` for your architecture (`uname -m`) and its `.sha256` file
 
 <details>
 <summary>Verify build provenance (optional)</summary>
+<br>
 
-To also verify which workflow built the archive, run this before installing if you’re signed in to the [GitHub CLI](https://cli.github.com).
+To verify which workflow built the archive, run this in the same directory. It needs the [GitHub CLI](https://cli.github.com), signed in.
 
 ```sh
 gh attestation verify rexume-*.tar.gz --repo Entwining/rexume --signer-workflow Entwining/rexume/.github/workflows/publish.yml
@@ -33,7 +46,7 @@ gh attestation verify rexume-*.tar.gz --repo Entwining/rexume --signer-workflow 
 
 </details>
 
-Check the download and install Rexume in `~/.local/bin`. Make sure that directory is on your `PATH`.
+Check the download and install Rexume in `~/.local/bin`:
 
 ```sh
 sha256sum -c rexume-*.tar.gz.sha256 &&
@@ -41,25 +54,40 @@ sha256sum -c rexume-*.tar.gz.sha256 &&
   install -D -m 755 rexume-*/bin/rexume ~/.local/bin/rexume
 ```
 
+Make sure `~/.local/bin` is on your `PATH`, because the hooks run `rexume` by name.
+
 ### From source
 
-You need Rust at or above the `rust-version` in `Cargo.toml`. Bundled SQLite needs a C compiler, provided by the Xcode Command Line Tools on macOS.
+You need Rust at or above the `rust-version` in `Cargo.toml`, and a C compiler for the bundled SQLite. On macOS, the Xcode Command Line Tools provide one.
 
 ```sh
 cargo install --locked --git https://github.com/Entwining/rexume --root ~/.local
 ```
 
-This installs `~/.local/bin/rexume`. Put that directory on `PATH`, because the hooks run `rexume` by name. From a checkout, use `--path .` instead of `--git`.
+This installs `~/.local/bin/rexume`. Put that directory on your `PATH`. From a checkout, use `--path .` instead of `--git`.
 
 ## Install the hooks and the daemon
-
-Installing the program does not install its hooks or background job. The Claude Code plugin [submits Rexume-tagged messages as your prompts](usage.md#claude-code-messages), including tags another session can forge, and [lets a worker's orchestrator answer its permission requests](usage.md#claude-code-permission-requests). To install:
 
 ```sh
 rexume install
 ```
 
-`install` writes the runtimes' hooks and your platform's job. It prints what it did as JSON.
+This connects Rexume to each agent you have set up and starts its background job, the daemon. It prints what it did as JSON, including the agents it skipped and why.
+
+The Claude Code plugin [submits Rexume's messages as your prompts](usage.md#claude-code-messages), and another session can fake such a message. It also [lets the agent that started a worker answer the worker's permission requests](usage.md#claude-code-permission-requests).
+
+Run `rexume install` again after you set up another agent. It keeps one copy of each entry and leaves your other hooks and settings alone.
+
+### Codex
+
+Codex needs two changes before Rexume can follow it:
+
+1. Open `/hooks` in Codex and trust the `rexume report codex` entry. Codex runs a new hook only after you approve it.
+2. Turn off the shared app-server. Set `daemon_auto_start = false` under `[features]` in `~/.codex/config.toml`, then run `codex app-server daemon stop` to stop one that is already running.
+
+Codex uses the shared app-server by default and runs every conversation's hooks from it, so Rexume [cannot tell which pane a conversation is in](https://github.com/openai/codex/issues/48500) (observed on Codex 0.179.0). It then neither reopens that conversation nor collects its results. To skip the shared app-server for one launch only, run `codex --no-daemon`. The hook still needs your trust.
+
+### What gets installed
 
 | What | Where |
 | --- | --- |
@@ -70,17 +98,15 @@ rexume install
 | omp extension | `~/.omp/agent/extensions/rexume.ts` |
 | Antigravity CLI plugin with hooks and the `rexume:rexume` skill | `~/.gemini/config/plugins/rexume/` |
 | OpenCode plugin | `~/.config/opencode/plugins/rexume/tui.ts` |
-| Rexume skill stub, which has the agent read the guide `rexume skill show` prints | `~/.claude/skills/rexume/SKILL.md` for Claude Code, `~/.agents/skills/rexume/SKILL.md` for Codex, Pi, and OpenCode |
+| Rexume skill, a stub that has the agent read the guide `rexume skill show` prints | `~/.claude/skills/rexume/SKILL.md` for Claude Code, `~/.agents/skills/rexume/SKILL.md` for Codex, Pi, and OpenCode |
 | On macOS, LaunchAgent `io.github.entwining.rexume`, which runs `rexume daemon` | `~/Library/LaunchAgents/io.github.entwining.rexume.plist` |
 | On Linux, systemd user service `rexume.service`, which runs `rexume daemon` | `$XDG_CONFIG_HOME/systemd/user/rexume.service`, or `~/.config/systemd/user/rexume.service` when the variable is unset or not absolute |
 
-A runtime whose directory does not exist is skipped. The JSON says so. Antigravity CLI needs `~/.gemini/antigravity-cli`, Pi needs `~/.pi/agent`, omp needs `~/.omp/agent`, and OpenCode needs `~/.config/opencode`; install creates none of them.
-
-The skill goes to `~/.claude/skills` when `~/.claude` exists. It goes to `~/.agents/skills` when `~/.codex`, `~/.pi/agent`, or `~/.config/opencode` exists. A `rexume` skill you wrote yourself there stays as it is.
+Install skips an agent whose configuration directory does not exist, and creates none. It looks for `~/.gemini/antigravity-cli` for Antigravity CLI, and for `~/.claude`, `~/.codex`, `~/.pi/agent`, `~/.omp/agent`, and `~/.config/opencode` for the others. It leaves a `rexume` skill you wrote yourself as it is. The command reference explains [how it recognizes its own entries](cli.md#how-install-recognizes-its-entries).
 
 ### Moved configuration directories
 
-The paths above are each runtime's default. Install uses the directory a runtime's own variable names instead, when that variable is set in the environment you run `install` in:
+If you moved an agent's configuration, run `rexume install` with that agent's own variable set:
 
 | Variable | Replaces | Holds |
 | --- | --- | --- |
@@ -89,53 +115,49 @@ The paths above are each runtime's default. Install uses the directory a runtime
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `extensions/rexume.ts` |
 | `OPENCODE_CONFIG_DIR`, or else `XDG_CONFIG_HOME` with `opencode` in it | `~/.config/opencode` | `plugins/rexume/tui.ts` |
 
-Install runs `claude plugin` with the same `CLAUDE_CONFIG_DIR`, and writes every one of these variables that is set into the job, so the daemon resolves the same directories and refreshes the files there. `uninstall` and `status` read the variables too. If you change one, run `rexume uninstall` with its old value and `rexume install` with the new one. `~/.agents/skills` has no variable.
+Install saves these variables in the job, so the daemon uses the same directories. `rexume uninstall` and `rexume status` read them too. To change one, run `rexume uninstall` with its old value and `rexume install` with the new one.
 
-An empty variable leaves the default. A value must be an absolute path; for `PI_CODING_AGENT_DIR` it may also be `~` or start with `~/`, which Pi reads as your home. Any other value, such as a relative path, names a directory that depends on where the runtime starts, so install skips that runtime and says why, rather than writing to the default, which the runtime would not read. The daemon and `status` leave it alone too.
+Use an absolute path. `PI_CODING_AGENT_DIR` can also be `~` or start with `~/`. With any other value, install skips that agent and says why. An empty variable means the default.
 
-omp's default profile also loads extensions from the directory `PI_CODING_AGENT_DIR` names. While that variable is set and omp is installed (`~/.omp` exists or `omp` is on your `PATH`), install writes no Pi extension, since omp would load it and report its sessions as Pi's; the JSON says so. `uninstall` still removes an extension an earlier install wrote there. An omp profile's agent directory gets no extension, and neither does an omp directory that `PI_CODING_AGENT_DIR` or `PI_CONFIG_DIR` moves: omp sessions there report nothing and take no notices.
-
-If you install Claude Code, Codex, Pi, omp, OpenCode, or Antigravity CLI later, run `rexume install` again once it is set up. Running it again leaves one copy of each entry and keeps your other hooks and settings. Install [recognizes its entries by their commands, names, and markers](cli.md#how-install-recognizes-its-entries).
-
-Codex runs a new hook only after you approve it. Open `/hooks` in Codex and trust the `rexume report codex` entry.
-
-Codex also has to run without its shared app-server, which Codex uses by default and which runs every session's hooks outside the session's pane ([openai/codex#48500](https://github.com/openai/codex/issues/48500)). Rexume cannot tell which pane such a conversation is in, so it does not reopen it or collect its task results. Set `daemon_auto_start = false` under `[features]` in `~/.codex/config.toml`, then stop a server that already runs with `codex app-server daemon stop`, since Codex goes on using one it finds. For a single launch, pass `--no-daemon` instead. This was observed on Codex 0.179.0.
+omp supports only its default directory, `~/.omp/agent`. Sessions in an omp profile, or in a directory `PI_CODING_AGENT_DIR` or `PI_CONFIG_DIR` moves, are not recorded. While `PI_CODING_AGENT_DIR` is set and either `~/.omp` exists or `omp` is on your `PATH`, install also skips Pi, because omp would load Pi's extension and report its own sessions as Pi's.
 
 ## Server and terminal settings
 
-`install` records the first `rex` on `PATH` in the job. It uses the server in `REX_SERVER`, or else the default server: the Rex app's on macOS, `$XDG_RUNTIME_DIR/rex/server.sock` on Linux. Pass `--rex` or `--server` to choose others. The daemon keeps the `PATH` you ran `install` with. That is how it finds `codex` to send notices.
-
-Rex's Program Resume starts an agent in restored panes itself when the agent reports its session to Rex and one of Rex's rules trusts the command, which leaves Rexume nothing to reopen there. Rexume [keeps following such a conversation](usage.md#rexs-program-resume), but for Claude Code Rex's resume brings back less than Rexume's. To leave an agent's conversations to Rexume, remove Rex's rule for it in [Rex's configuration file](https://www.superlogical.com/rex/docs/customize/resume-rules), under the name `rex config check` lists it by:
+**Let Rexume reopen Claude Code.** Rex's Program Resume restarts Claude Code itself, but [with less than Rexume brings back](usage.md#rexs-program-resume). To leave Claude Code to Rexume, remove Rex's rule in [Rex's configuration file](https://www.superlogical.com/rex/docs/customize/resume-rules):
 
 ```lua
 rex.set("resume.trust.claude", false)
 ```
 
-`rex.set("resume.defaults", false)` turns off all of Rex's built-in rules instead. `rex config check` lists the rules in force, and `rex config reload` applies a change to running terminals.
+Run `rex config reload` to apply it to running terminals. `rex config check` lists the rules by name, so you can turn off another agent's the same way. `rex.set("resume.defaults", false)` turns off all the built-in ones.
 
-On Linux, systemd runs your user services only while you are logged in. If your Rex server keeps running after you log out, run `loginctl enable-linger` once so that the daemon does too.
+**Keep the daemon running on a Linux server.** systemd runs your user services only while you are logged in. If your Rex server keeps running after you log out, run `loginctl enable-linger` once.
+
+**Use another server or `rex`.** The daemon uses the first `rex` on `PATH` and the server in `REX_SERVER`, or else the default one: the Rex app's on macOS, `$XDG_RUNTIME_DIR/rex/server.sock` on Linux. Pass `--rex` or `--server` to `rexume install` to choose others. The daemon keeps the `PATH` you installed with and finds `codex` and `agy` through it, so install again if either moves.
 
 ## Check the installation
 
-`launchctl print gui/$(id -u)/io.github.entwining.rexume` on macOS shows whether the daemon runs. On Linux, use `systemctl --user status rexume`.
+See whether the daemon runs:
 
-The daemon's log shows each restore and why each pane reopened its conversation or kept its shell. On macOS, it is `~/Library/Logs/rexume.log`. On Linux, read the journal with `journalctl --user -u rexume`.
+```sh
+launchctl print gui/$(id -u)/io.github.entwining.rexume  # macOS
+systemctl --user status rexume                           # Linux
+```
 
-If a configuration manager writes `~/.claude/settings.json`, declare all four Rexume hooks for Claude Code in its source. The daemon adds missing turn hooks only when it starts. `rexume status` lists them in `claude_hooks_missing` until then.
+Agents that were already running are recorded from their next session start, so restart them. You don't need to test a restore: that means stopping the Rex server, which ends every terminal it runs.
 
-Agents started before `install` are recorded from their next session start. Seeing a restore happen means stopping the Rex server. That ends every terminal it runs, so it is not part of checking an install.
+The daemon's log says why each pane reopened its conversation or kept its shell. On macOS, it is `~/Library/Logs/rexume.log`. On Linux, run `journalctl --user -u rexume`.
+
+If a configuration manager writes `~/.claude/settings.json`, declare all four Claude Code hooks in its source. While Rexume's `SessionStart` hook is there, `rexume status` lists the others that are missing in `claude_hooks_missing`, and the daemon adds them when it next starts. Without `SessionStart`, it lists and adds nothing.
 
 ## Upgrade
 
-Upgrade the program with `brew upgrade` or by installing over it. The daemon notices that its executable was replaced, and its job starts the new one. The new daemon also rewrites the job's plist or unit when this version writes it differently, keeping the `--rex`, `--server`, `PATH`, and directory variables install wrote there. The running job keeps the definition it was loaded from: launchd loads the new plist at your next login, and systemd starts the service from the new unit the next time it starts, as after the next upgrade. Run `rexume install` to apply it at once. A daemon that runs a command other than the job's, such as a development build, leaves the job as it is.
+Run `brew upgrade rexume`, or install the new version over the old one. The daemon notices and restarts itself, then updates the plugins, extensions, and skill files that `install` wrote, except the Antigravity CLI hooks. It does not bring back ones you removed. It also adds any Claude Code hooks the new version needs, unless you removed Rexume's `SessionStart` hook.
 
-The new daemon replaces the Pi and omp extensions and the OpenCode plugin `install` wrote when their content differs. It never creates a missing one, so a removed one stays removed. It adds any Claude Code turn hooks the new version needs beside the `SessionStart` hook `install` wrote. Without that `SessionStart` hook, it creates no Claude Code hook. Removing it with a turn hook therefore keeps the turn hook removed too.
+After an upgrade:
 
-The daemon rewrites skill stubs `install` wrote but never creates one. It also rewrites the Claude Code plugin's files but never creates their directory. An installation from before the plugin gets it only when you run `rexume install` again. A running Claude Code session picks up a new plugin when it starts again or on `/reload-plugins`.
-
-A running Pi, omp, OpenCode, or Antigravity CLI keeps the extension or plugin it loaded until it starts again or, in Pi, until you run `/reload`. `rexume task answer` and `rexume task cancel` can print `unsupported` for a worker until then. For Claude Code, only starting the session again changes that.
-
-Run `rexume install` again to add support for runtimes introduced since your last install, including the `agy` plugin.
+- Restart running agents so that they load the new plugin or extension. In Pi, `/reload` is enough. Until then, `rexume task answer` and `rexume task cancel` can print `unsupported` for them.
+- Run `rexume install` again to add support for agents introduced since your last install, to update the Antigravity CLI hooks, or to apply a changed job definition at once instead of at your next login or service start.
 
 ## Uninstall
 
@@ -143,6 +165,6 @@ Run `rexume install` again to add support for runtimes introduced since your las
 rexume uninstall
 ```
 
-This removes Rexume's hooks and any hook group left empty. It removes the Claude Code plugin through the `claude` on your `PATH`. It removes the Pi and omp extensions, the OpenCode and Antigravity CLI plugins, and skill stubs if `install` wrote them. It also removes the LaunchAgent or systemd service, which stops the daemon.
+This removes everything `install` added and stops the daemon. It needs `claude` on your `PATH` to remove the Claude Code plugin.
 
-It keeps `~/.local/state/rexume`. That directory holds recorded panes, conversations, and task results. Delete it to remove them too. Then remove the program with `brew uninstall rexume`, or delete `~/.local/bin/rexume`.
+It keeps `~/.local/state/rexume`, which holds recorded panes, conversations, and task results. Delete that directory to remove them too. Then remove the program with `brew uninstall rexume`, or delete `~/.local/bin/rexume`.
