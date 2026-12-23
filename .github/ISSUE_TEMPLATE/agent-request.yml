@@ -1,0 +1,24 @@
+name: Support another agent
+description: Ask Rexume to support a coding agent it doesn't integrate yet
+title: "Support AGENT"
+labels: [enhancement]
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Which agent?
+      description: Its name and a link to its site or repository.
+    validations:
+      required: true
+  - type: textarea
+    id: use
+    attributes:
+      label: What would you like to do with it?
+      description: For example, reopen its conversations after a restart, or have another agent give it work.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything that would help?
+      description: Such as the command that resumes a conversation, whether it has hooks or plugins, how it does with `rexume acp`, or that you'd like to send the pull request.
