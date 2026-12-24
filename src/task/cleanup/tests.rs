@@ -56,6 +56,24 @@ fn a_hold_suspends_both_selection_and_a_close_already_selected() -> Result<()> {
 }
 
 #[test]
+fn a_remote_result_can_arrive_before_rex_reports_the_exit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = released_run(dir.path())?;
+    store.conn().execute_batch(
+        "INSERT INTO remote_task (task_id, route) VALUES ('t', '{}');
+         UPDATE block SET last_exit = NULL WHERE lineage = 'b';",
+    )?;
+    assert!(due(store.conn())?.is_empty());
+    assert!(!hold(&mut store, "t")?);
+    store
+        .conn()
+        .execute("UPDATE block SET last_exit = 0 WHERE lineage = 'b'", [])?;
+    assert_eq!(due(store.conn())?, ["t"]);
+    assert!(hold(&mut store, "t")?);
+    Ok(())
+}
+
+#[test]
 fn a_pane_whose_run_exited_is_retired_until_it_is_restored() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = released_run(dir.path())?;

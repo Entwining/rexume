@@ -72,10 +72,15 @@ pub fn keep(tx: &Transaction, id: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
+// A remote wrapper publishes the file result before it exits. Wait for Rex before claiming its pane.
 static DISPOSABLE: LazyLock<String> = LazyLock::new(|| {
     format!(
         "t.keep_pane = 0 AND t.pane_state = 'open' AND t.released_at IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM block WHERE lineage = t.worker_lineage AND missing_since IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM block b WHERE b.lineage = t.worker_lineage
+                           AND (b.missing_since IS NOT NULL
+                                OR (b.last_exit IS NULL AND b.instance_id = t.worker_instance_id
+                                    AND t.result_file IS NOT NULL
+                                    AND EXISTS (SELECT 1 FROM remote_task WHERE task_id = t.id))))
            AND NOT EXISTS (SELECT 1 FROM task o JOIN task_round r ON r.task_id = o.id
                            WHERE o.worker_lineage = t.worker_lineage AND {OPEN})"
     )
