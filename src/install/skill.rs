@@ -163,8 +163,10 @@ pub(super) fn uninstall(
         }
         match (removed, stays) {
             (false, _) => Ok(("kept", Some(super::NOT_SELECTED.to_owned()))),
-            (true, Some(dir)) => Ok(("kept", Some(format!("`{}` reads it", dirs.show(dir))))),
-            (true, None) => remove_file_and_dir(path, is_ours),
+            (true, Some(dir)) if path.exists() => {
+                Ok(("kept", Some(format!("`{}` reads it", dirs.show(dir)))))
+            }
+            (true, _) => remove_file_and_dir(path, is_ours),
         }
     })
 }

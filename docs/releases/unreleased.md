@@ -10,7 +10,7 @@ The daemon now sets up, once, an agent you began to use after `rexume install` o
 
 `rexume uninstall --agent pi` removes Rexume from one agent and keeps it out across upgrades and later installs, while the daemon and the other agents go on; `rexume install --agent pi` sets it up again. The names are `claude`, `codex`, `pi`, `omp`, `opencode`, and `agy`. `rexume status` lists the disabled agents as `disabled_agents`, and `rexume skill show` names them to the orchestrator.
 
-`rexume task start --interactive` now fails at once, naming the `rexume install --agent` that fixes it, for an agent Rexume is not set up for: one you disabled, or one installed since the daemon last started. Before, the task started and its round never ended.
+`rexume task start --interactive` now fails at once, naming the `rexume install --agent` that fixes it, for an agent you disabled. Before, the task started and its round never ended.
 
 ## Fixed
 

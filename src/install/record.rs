@@ -155,8 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn an_interactive_worker_is_refused_when_the_record_shows_its_agent_without_rexume()
-    -> Result<()> {
+    fn an_interactive_worker_is_refused_for_a_disabled_agent_alone() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let state = dir.path().join("state");
         let followed = |words: &[&str]| {
@@ -180,8 +179,7 @@ mod tests {
             disabled.contains("`rexume install --agent pi`"),
             "{disabled}"
         );
-        let new = followed(&["agy", "-i", "task"]).unwrap_err();
-        assert!(new.contains("has not set agy up"), "{new}");
+        assert_eq!(followed(&["agy", "-i", "task"]), Ok(()), "not seen");
         Ok(())
     }
 }

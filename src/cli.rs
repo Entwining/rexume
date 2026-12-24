@@ -50,9 +50,9 @@ enum Command {
     /// Writes Claude Code's SessionStart, UserPromptSubmit, Stop, and StopFailure hooks into
     /// `~/.claude/settings.json`, a SessionStart hook into `~/.codex/hooks.json`, the Pi
     /// extension into `~/.pi/agent/extensions/rexume.ts`, the omp extension into
-    /// `~/.omp/agent/extensions/rexume.ts`, the agy plugin into
-    /// `~/.gemini/config/plugins/rexume`, the skill's stub into `~/.agents/skills/rexume` and
-    /// `~/.claude/skills/rexume`, and the job: the LaunchAgent `io.github.entwining.rexume` on
+    /// `~/.omp/agent/extensions/rexume.ts`, the OpenCode plugin into
+    /// `~/.config/opencode/plugins/rexume`, the agy plugin into `~/.gemini/config/plugins/rexume`,
+    /// the skill's stub into `~/.agents/skills/rexume` and `~/.claude/skills/rexume`, and the job: the LaunchAgent `io.github.entwining.rexume` on
     /// macOS, the systemd user service `rexume.service` on Linux. Then writes the Claude Code
     /// plugin to `~/.local/share/rexume/claude-plugin` and registers it through the `claude` on
     /// `PATH`. Prints what changed as JSON. A runtime whose directory does not exist is skipped.
