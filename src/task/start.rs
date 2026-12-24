@@ -122,6 +122,9 @@ pub fn start(dir: &Path, id: &str, spec: &Launch<'_>) -> Result<Value> {
         "invalid working directory"
     );
     ensure!(!spec.command[0].is_empty(), "empty program name");
+    if spec.result_file.is_none() {
+        crate::install::check_followed(dir, spec.command)?;
+    }
     let mut store = Store::open(dir)?;
     let mut owner = caller(&store)?;
     check_key(&store, &owner, spec.key)?;

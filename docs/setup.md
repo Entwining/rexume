@@ -76,7 +76,7 @@ This connects Rexume to each agent you have set up and starts its background job
 
 The Claude Code plugin [submits Rexume's messages as your prompts](usage.md#claude-code-messages), and another session can fake such a message. It also [lets the agent that started a worker answer the worker's permission requests](usage.md#claude-code-permission-requests).
 
-Run `rexume install` again after you set up another agent. It keeps one copy of each entry and leaves your other hooks and settings alone.
+Run `rexume install` again after you set up another agent, to use it at once: Claude Code and Codex need it, and the daemon sets up Pi, omp, OpenCode, or Antigravity CLI only when it next starts, as after an upgrade or a login. Install keeps one copy of each entry and leaves your other hooks and settings alone.
 
 ### Codex
 
@@ -99,6 +99,7 @@ Codex uses the shared app-server by default and runs every conversation's hooks 
 | Antigravity CLI plugin with hooks and the `rexume:rexume` skill | `~/.gemini/config/plugins/rexume/` |
 | OpenCode plugin | `~/.config/opencode/plugins/rexume/tui.ts` |
 | Rexume skill, a stub that has the agent read the guide `rexume skill show` prints | `~/.claude/skills/rexume/SKILL.md` for Claude Code, `~/.agents/skills/rexume/SKILL.md` for Codex, Pi, and OpenCode |
+| The record of which agents Rexume set up and which you removed | `~/.local/state/rexume/integrations.json` |
 | On macOS, LaunchAgent `io.github.entwining.rexume`, which runs `rexume daemon` | `~/Library/LaunchAgents/io.github.entwining.rexume.plist` |
 | On Linux, systemd user service `rexume.service`, which runs `rexume daemon` | `$XDG_CONFIG_HOME/systemd/user/rexume.service`, or `~/.config/systemd/user/rexume.service` when the variable is unset or not absolute |
 
@@ -152,12 +153,12 @@ If a configuration manager writes `~/.claude/settings.json`, declare all four Cl
 
 ## Upgrade
 
-Run `brew upgrade rexume`, or install the new version over the old one. The daemon notices and restarts itself, then updates the plugins, extensions, and skill files that `install` wrote, except the Antigravity CLI hooks. It does not bring back ones you removed. It also adds any Claude Code hooks the new version needs, unless you removed Rexume's `SessionStart` hook.
+Run `brew upgrade rexume`, or install the new version over the old one. The daemon notices and restarts itself, then updates the Pi and omp extensions, the OpenCode and Antigravity CLI plugins, and the skill files to the new version's. It also sets up, once, an agent you began to use or Rexume began to support since your last install. A file of these that you deleted stays deleted until you run `rexume install`. It updates the Claude Code plugin, and adds any Claude Code hooks the new version needs unless you removed Rexume's `SessionStart` hook.
 
 After an upgrade:
 
 - Restart running agents so that they load the new plugin or extension. In Pi, `/reload` is enough. Until then, `rexume task answer` and `rexume task cancel` can print `unsupported` for them.
-- Run `rexume install` again to add support for agents introduced since your last install, to update the Antigravity CLI hooks, or to apply a changed job definition at once instead of at your next login or service start.
+- Run `rexume install` again after you set up Claude Code or Codex for the first time, whose hooks live in your own settings, or to apply a changed job definition at once instead of at your next login or service start.
 
 ## Uninstall
 
@@ -166,5 +167,13 @@ rexume uninstall
 ```
 
 This removes everything `install` added and stops the daemon. It needs `claude` on your `PATH` to remove the Claude Code plugin.
+
+To keep Rexume out of one agent and leave the rest working, name it:
+
+```sh
+rexume uninstall --agent pi
+```
+
+The names are `claude`, `codex`, `pi`, `omp`, `opencode`, and `agy`. The daemon keeps running, and neither an upgrade nor a later `rexume install` sets that agent up again until you run `rexume install --agent pi`. Rexume then no longer reopens that agent's conversations after a restart, follows it as an interactive worker, or sends it notices. Codex, Pi, and OpenCode read the same skill directory, `~/.agents/skills`, so the Rexume skill stays listed in a removed one of them while another is set up.
 
 It keeps `~/.local/state/rexume`, which holds recorded panes, conversations, and task results. Delete that directory to remove them too. Then remove the program with `brew uninstall rexume`, or delete `~/.local/bin/rexume`.

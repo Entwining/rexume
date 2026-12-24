@@ -21,17 +21,17 @@ const RETRIES: &str = r#"
       hasUI: false,
       sessionManager: { getSessionId: () => "s", getSessionFile: () => undefined },
     };
-    handlers.session_start({}, ctx);
+    handlers.session_start?.({}, ctx);
     for (const event of events) {
       if (event === "settled") {
         if (signal === "EIO") process.stdout.emit("error", new Error("write EIO"));
         else if (signal) process.emit(signal, signal);
-        handlers.agent_settled({ aborted: false }, ctx);
+        handlers.agent_settled?.({ aborted: false }, ctx);
       } else {
-        await handlers.message_end({ message: { role: "assistant", stopReason: event } }, ctx);
+        await handlers.message_end?.({ message: { role: "assistant", stopReason: event } }, ctx);
       }
     }
-    handlers.session_shutdown({ reason: "quit" }, ctx);
+    handlers.session_shutdown?.({ reason: "quit" }, ctx);
     const exits = `${process.env.HOME}/.local/state/rexume/pi/s.jsonl`;
     const ended = existsSync(exits) ? JSON.parse(readFileSync(exits, "utf8")).signal : null;
     console.log(JSON.stringify({ appended, ended }));

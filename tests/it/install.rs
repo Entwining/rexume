@@ -325,3 +325,5 @@ fn uninstall_removes_what_an_install_without_a_user_manager_wrote() {
     assert_eq!(out[manager::KEY], "absent");
     assert_eq!(session_start(&settings), ["rex-hook"]);
 }
+
+mod agent;

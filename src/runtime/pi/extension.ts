@@ -67,6 +67,8 @@ const leadingToken = /^\[rexume [^\]\s]+\] /;
 
 export default function (pi: ExtensionAPI) {
   pi.registerMarkdownTransformer((markdown) => markdown.replace(leadingToken, ""), { messageTypes: ["custom"] });
+  // Outside a Rex pane nothing reports the session, so no task or restore would read what follows.
+  if (!process.env.REX_BLOCK) return;
   let watcher: FSWatcher | undefined;
   let signalled: NodeJS.Signals | undefined;
   let unwatchControls: (() => void) | undefined;
@@ -119,7 +121,7 @@ export default function (pi: ExtensionAPI) {
     if (message.role !== "assistant") return;
     if (message.stopReason !== "error") marked = false;
     // Only a pane's TUI has turns Rexume reads from the session file.
-    else if (ctx.mode === "tui" && process.env.REX_BLOCK && (await canSettle)) {
+    else if (ctx.mode === "tui" && (await canSettle)) {
       pi.appendEntry(unsettled);
       marked = true;
     }
@@ -173,8 +175,7 @@ export default function (pi: ExtensionAPI) {
     watchControl(ctx);
     for (const signal of signals) process.off(signal, note);
     for (const stream of [process.stdin, process.stdout]) stream.off("error", noteLost);
-    // Outside a Rex pane nothing reports the session, so no restore would read its end.
-    if (ctx.mode === "tui" && process.env.REX_BLOCK) {
+    if (ctx.mode === "tui") {
       for (const signal of signals) process.on(signal, note);
       // Ahead of Pi's own listener, which can end the session within the event. Its handling stays.
       for (const stream of [process.stdin, process.stdout]) stream.prependListener("error", noteLost);
