@@ -3,19 +3,19 @@ mod pane;
 mod plan;
 mod retired;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde_json::json;
 
 use crate::rex::{CallError, Rex, items, listed_blocks, str_at};
-use crate::store::{Store, ensure_lineage, live_of, now_ms};
+use crate::store::{Store, ensure_lineage, now_ms};
 use crate::task;
 pub use opened::opened_elsewhere;
 use opened::{continue_opened, opened, record_opened};
-use pane::Pane;
+use pane::{Pane, located};
 pub use plan::{Plan, Start, plan};
 
 const PANE_WAIT: Duration = Duration::from_secs(30);
@@ -68,7 +68,12 @@ impl Restorer {
 
     /// Runs before the baseline moves the panes' `block` rows to this instance: a pane recorded on
     /// an earlier instance is found by its row's `instance_id`.
-    pub fn start(&mut self, rex: &mut Rex, store: &mut Store, instance: &str) -> Result<()> {
+    pub fn start(
+        &mut self,
+        rex: &mut Rex,
+        store: &mut Store,
+        instance: &str,
+    ) -> Result<HashSet<String>> {
         {
             let tx = store.write()?;
             // A pane an earlier epoch held may have been used since, so only the check below
@@ -90,22 +95,21 @@ impl Restorer {
             let label = str_at(session, "/label").map(str::to_owned);
             let tx = store.write()?;
             ensure_lineage(&tx, instance, live)?;
-            for block in listed_blocks(&list) {
-                let lineage = ensure_lineage(&tx, instance, &block)?;
-                let earlier: Option<String> = tx
-                    .query_row(
-                        "SELECT instance_id FROM block WHERE lineage = ?1",
-                        params![lineage],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if earlier.is_some_and(|i| i != instance) {
+            for (block, window) in listed_blocks(&list) {
+                let lineage = ensure_lineage(&tx, instance, block)?;
+                if tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM block WHERE lineage = ?1 AND instance_id != ?2)",
+                    params![lineage, instance],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    task::protect_moved(&tx, &lineage, live, window)?;
                     panes.push((lineage, label.clone()));
                 }
             }
             tx.commit()?;
         }
         let retired = task::retired_workers(store.conn(), store.dir())?;
+        let mut handled = HashSet::new();
         for (block, label) in panes {
             if let Some((task, _)) = retired.iter().find(|(_, worker)| *worker == block)
                 && task::hold(store, task)?
@@ -114,10 +118,16 @@ impl Restorer {
             }
             if let Err(e) = plan(store, instance, &block, label.as_deref()) {
                 log::error!("pane {block}: failed to plan its restore: {e:#}");
+            } else {
+                handled.insert(block);
             }
         }
         self.retired = retired::held(store)?;
-        Ok(())
+        Ok(handled)
+    }
+
+    pub fn wake(&mut self) {
+        self.open = true;
     }
 
     pub fn reconcile(&mut self, rex: &mut Rex, store: &mut Store, instance: &str) {
@@ -249,18 +259,6 @@ impl Restorer {
             }
         }
     }
-}
-
-fn located(
-    rex: &mut Rex,
-    store: &Store,
-    instance: &str,
-    block: &str,
-) -> Result<Option<(String, String)>> {
-    Ok(match live_of(store.conn(), instance, block)? {
-        Some(live) => rex.block_session(&live)?.map(|session| (session, live)),
-        None => None,
-    })
 }
 
 /// Past the wait the restore is `unknown` rather than typed again: the line may have reached the

@@ -41,7 +41,8 @@ use output::shown;
 pub use acknowledge::{abandon, ack, protect, release};
 pub use blocked::{EndReason, end_blocked_episodes};
 pub use cleanup::{
-    close_unfocused, held, hold, keep, occupant_changed, release_held, retired_workers,
+    close_unfocused, held, hold, keep, occupant_changed, protect_moved, release_held,
+    retired_workers,
 };
 pub use control::{answer, cancel};
 pub use evidence::{is_run, is_worker};

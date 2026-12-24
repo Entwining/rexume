@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 use serde_json::Value;
 
-use super::{Binding, Blocked, End, Event, Observation, executor};
+use super::{ACTIVE, Binding, Blocked, End, Event, Observation, receipt};
 use crate::proc;
 use crate::runtime::{Runtime, Tracker, Turn};
 use crate::store::{Store, now_ms};
@@ -35,9 +36,8 @@ impl Native {
     }
 }
 
-pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>> {
-    let plan = &binding.plan;
-    let mut statement = store.conn().prepare_cached(
+static NATIVE: LazyLock<String> = LazyLock::new(|| {
+    format!(
         "SELECT o.runtime,o.native_id,o.start_position,o.transport,c.transcript,
                 CASE WHEN b.status='idle' AND b.status_pid=o.pid THEN b.status_at END,
                 COALESCE(o.agent_pid,o.pid),
@@ -48,9 +48,14 @@ pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>>
          FROM remote_execution x JOIN occupant o ON o.block_lineage=x.lineage
          JOIN conversation c ON c.runtime=o.runtime AND c.native_id=o.native_id
          JOIN block b ON b.lineage=x.lineage AND b.instance_id=o.instance_id
-         WHERE x.operation=?1 AND x.ended_at IS NULL AND x.file IS NULL
-           AND o.instance_id=?2 AND o.pid=?3 AND o.runtime=?4 AND o.pid_start=?5",
-    )?;
+         WHERE x.operation=?1 AND x.{ACTIVE} AND x.file IS NULL
+           AND o.instance_id=?2 AND o.pid=?3 AND o.runtime=?4 AND o.pid_start=?5"
+    )
+});
+
+pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>> {
+    let plan = &binding.plan;
+    let mut statement = store.conn().prepare_cached(&NATIVE)?;
     let mut rows = statement.query(params![
         plan.operation,
         plan.target.instance,
@@ -107,6 +112,14 @@ pub(super) fn same_process(binding: &Binding) -> bool {
     proc::start_key(binding.pid) == Some(binding.start_key)
 }
 
+static UNFINISHED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT x.binding,(SELECT event FROM remote_receipt WHERE operation=x.operation
+           ORDER BY sequence DESC LIMIT 1)
+         FROM remote_execution x INDEXED BY remote_execution_open WHERE x.{ACTIVE}"
+    )
+});
+
 #[derive(Default)]
 pub(in crate::task) struct Observers {
     trackers: HashMap<String, (Tracker, Option<i64>)>,
@@ -125,20 +138,28 @@ impl Observers {
     ) -> Result<()> {
         let active = store
             .conn()
-            .prepare_cached(
-                "SELECT x.binding,(SELECT event FROM remote_receipt WHERE operation=x.operation
-               ORDER BY sequence DESC LIMIT 1)
-             FROM remote_execution x INDEXED BY remote_execution_open WHERE x.ended_at IS NULL",
-            )?
+            .prepare_cached(&UNFINISHED)?
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         self.deadline = None;
         for (binding, previous) in active {
             let binding: Binding = serde_json::from_str(&binding)?;
-            let mut previous: Event = serde_json::from_str(&previous)?;
             let op = &binding.plan.operation;
+            let Some(previous) = previous else {
+                if same_process(&binding) {
+                    interest.pids.insert(binding.pid);
+                } else {
+                    receipt::record(
+                        store,
+                        op,
+                        &Event::Refused("launcher exited before acceptance".into()),
+                    )?;
+                }
+                continue;
+            };
+            let mut previous: Event = serde_json::from_str(&previous)?;
             let event = self
                 .read(store, &binding, interest, &previous)
                 .unwrap_or_else(|e| {
@@ -152,7 +173,7 @@ impl Observers {
             if let Some(event) = event
                 && event != previous
             {
-                executor::record(store, op, &event)?;
+                receipt::record(store, op, &event)?;
                 if event.terminal() {
                     self.trackers.remove(op);
                 } else if let Some((tracker, _)) = self.trackers.get_mut(op) {

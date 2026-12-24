@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::{Candidate, LastSeen, Occupant, because, continuation, prompt, server_gone};
+use super::{Candidate, LastSeen, Occupant, because, continuation, prompt};
 use crate::restore::Start;
 
 /// The conversation reported from the pane on this instance before the plan, as a program Rex
@@ -34,8 +34,7 @@ pub(super) fn reported_first(
     // The name the report gives is the new process's.
     occupant.pid = previous;
     occupant.pid_name = None;
-    let server_gone = server_gone(conn, &seen.instance_id)?;
-    let (start, plan) = continuation(conn, state_dir, block, &occupant, seen, server_gone)?;
+    let (start, plan) = continuation(conn, state_dir, block, &occupant, seen)?;
     candidate.plan.reason = format!("{opened}, and {}", plan.reason);
     if start == Start::Continue {
         candidate.start = start;

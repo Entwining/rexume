@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::channel::{deadline, read, send};
 use super::{Binding, Plan, READY, Receipt, Request, Server, VERSION, executor};
@@ -78,7 +78,7 @@ fn serve(io: &UnixStream, dir: &Path, gates: &Gates) -> Result<()> {
                 plan.target == server && plan.source.host != server.host,
                 "wrong executor"
             );
-            prepare(io, &plan, gates)
+            prepare(io, &plan, gates, &store)
         }
         Request::Gate(id) => {
             let sender = gates
@@ -94,7 +94,7 @@ fn serve(io: &UnixStream, dir: &Path, gates: &Gates) -> Result<()> {
             // An instance change bars controls, but the same executor can still
             // return receipts for the immutable binding stored before the change.
             ensure!(binding.plan.target.host == server.host, "different host");
-            check(&store, &binding, &binding.plan.target)?;
+            check(store.conn(), &binding, &binding.plan.target)?;
             follow(io, &mut store, &binding.plan.operation, after)
         }
         Request::Control {
@@ -103,16 +103,16 @@ fn serve(io: &UnixStream, dir: &Path, gates: &Gates) -> Result<()> {
             action,
             timeout,
         } => {
-            check(&store, &binding, &server)?;
+            check(store.conn(), &binding, &server)?;
             let state = executor::control(&store, &binding, &native_id, action, timeout)?;
             send(io, &state)
         }
     }
 }
 
-pub(super) fn check(store: &Store, binding: &Binding, server: &Server) -> Result<()> {
+pub(super) fn check(conn: &Connection, binding: &Binding, server: &Server) -> Result<()> {
     ensure!(&binding.plan.target == server, "executor changed");
-    let stored: String = store.conn().query_row(
+    let stored: String = conn.query_row(
         "SELECT binding FROM remote_execution WHERE operation = ?1",
         [&binding.plan.operation],
         |row| row.get(0),
@@ -124,7 +124,16 @@ pub(super) fn check(store: &Store, binding: &Binding, server: &Server) -> Result
     Ok(())
 }
 
-pub(super) fn prepare(io: &UnixStream, plan: &Plan, gates: &Gates) -> Result<()> {
+pub(super) fn prepare(io: &UnixStream, plan: &Plan, gates: &Gates, store: &Store) -> Result<()> {
+    // Avoid creating a stopped pane for an existing conflict. The launcher
+    // checks again while reserving the path against concurrent starts.
+    if let Err(error) = crate::task::register::worker::refuse_shared_result(
+        store.conn(),
+        plan.result_file.as_deref(),
+    ) {
+        send(io, &Err::<(), _>(error.to_string()))?;
+        return Err(error);
+    }
     let (sender, receiver) = mpsc::sync_channel(1);
     let key = &plan.operation;
     {
@@ -132,7 +141,7 @@ pub(super) fn prepare(io: &UnixStream, plan: &Plan, gates: &Gates) -> Result<()>
         ensure!(!gates.contains_key(key), "launch in progress");
         gates.insert(key.clone(), sender);
     }
-    let ready = send(io, &true).and_then(|()| Ok(receiver.recv_timeout(READY)?));
+    let ready = send(io, &Ok::<_, String>(())).and_then(|()| Ok(receiver.recv_timeout(READY)?));
     gates
         .lock()
         .map_err(|_| anyhow!("launch lock failed"))?
@@ -141,14 +150,15 @@ pub(super) fn prepare(io: &UnixStream, plan: &Plan, gates: &Gates) -> Result<()>
     send(&gate, plan)?;
     let hello: Result<Binding, String> = read(&gate)?;
     if let Ok(binding) = &hello {
+        ensure!(binding.plan == *plan, "different launch");
         ensure!(
             binding.pid > 0 && binding.pid == i64::from(crate::rex::relay::peer_pid(&gate)?),
             "only the local launcher can receive this grant"
         );
+        check(store.conn(), binding, &plan.target)?;
     }
     send(io, &hello)?;
     let binding = hello.map_err(anyhow::Error::msg)?;
-    ensure!(binding.plan == *plan, "different launch");
     let grant: (Binding, Vec<String>) = read(io)?;
     ensure!(grant.0 == binding, "wrong launch grant");
     send(&gate, &grant)?;

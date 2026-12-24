@@ -142,16 +142,16 @@ pub(super) fn apply(tx: &Transaction, id: &str, receipt: &Receipt) -> Result<()>
         return Ok(());
     }
     ensure!(receipt.sequence == cursor + 1, "gap in remote evidence");
-    ensure!(
-        matches!(receipt.event, Event::Accepted) == (cursor == 0),
-        "invalid acceptance"
-    );
+    ensure!(receipt.event.first() == (cursor == 0), "invalid acceptance");
     tx.execute(
         "UPDATE remote_task SET cursor=?2,turn=NULL,note=NULL WHERE task_id=?1",
         params![id, receipt.sequence],
     )?;
     let end = match &receipt.event {
         Event::Accepted => return Ok(()),
+        Event::Refused(note) => {
+            return outcome::finish(tx, id, 1, "failed", None, Some(note), Queued::End);
+        }
         Event::Native(worker) => {
             let changed = tx.execute(
                 "UPDATE remote_task SET native_id=?2,turn=?3

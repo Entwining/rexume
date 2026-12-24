@@ -11,9 +11,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use super::caller::Caller;
+use super::remote::ACTIVE;
 use super::{acknowledge, caller, locks, owned};
 use crate::store::{Store, new_id, now_ms};
 
+const PREPARED: &str = "state = 'prepared'";
 const CURRENT_ITEMS: &str = "FROM scope_item i WHERE i.scope_id = ?1 AND i.revision =
     (SELECT MAX(j.revision) FROM scope_item j WHERE j.scope_id = i.scope_id AND j.item = i.item)";
 
@@ -52,9 +54,11 @@ fn coordinator(conn: &Connection, scope: &str, actor: &Caller) -> Result<i64> {
 
 fn active(conn: &Connection, scope: &str) -> Result<()> {
     let active: bool = conn.query_row(
-        "SELECT finished_at IS NULL AND NOT EXISTS
-           (SELECT 1 FROM scope_transfer WHERE scope_id = ?1 AND state = 'prepared')
-         FROM work_scope WHERE id = ?1",
+        &format!(
+            "SELECT finished_at IS NULL AND NOT EXISTS
+               (SELECT 1 FROM scope_transfer WHERE scope_id = ?1 AND {PREPARED})
+             FROM work_scope WHERE id = ?1"
+        ),
         [scope],
         |r| r.get(0),
     )?;
@@ -85,7 +89,10 @@ fn insert(tx: &Transaction, scope: &str, task: &str, parent: Option<&str>) -> Re
 // Check under the same write lock as can_release, in case release won the race.
 fn can_delegate(tx: &Transaction, actor: &Caller) -> Result<()> {
     let reason: Option<String> = tx.query_row(
-        "SELECT CASE
+        &format!("SELECT 'an active remote worker cannot delegate' FROM remote_execution
+         WHERE lineage = ?1 AND {ACTIVE}
+         UNION ALL
+         SELECT CASE
            WHEN t.released_at IS NULL THEN 'a --once worker cannot delegate'
            ELSE 'this worker''s pane is awaiting cleanup' END
          FROM task t LEFT JOIN task_start a ON a.task_id = t.id
@@ -93,7 +100,7 @@ fn can_delegate(tx: &Transaction, actor: &Caller) -> Result<()> {
            AND (t.worker_runtime IS NULL OR (t.worker_runtime = ?2 AND t.worker_native_id = ?3))
            AND ((t.released_at IS NULL AND a.release_on_result = 1)
              OR (t.released_at IS NOT NULL AND t.keep_pane = 0 AND t.pane_state IN ('open', 'closing')))
-         LIMIT 1",
+         LIMIT 1"),
         params![actor.lineage, actor.runtime.as_str(), actor.native_id],
         |r| r.get(0),
     ).optional()?;

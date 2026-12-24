@@ -10,6 +10,8 @@ use crate::store::Store;
 use crate::task::Follow;
 use crate::task::tests::{ANSWER, PROMPT, record, task_world};
 
+mod restart;
+
 // Each connection sees the same server instance. A missing session can be
 // absent from both session.list and target.resolve until the client undoes it.
 fn observe(
@@ -57,7 +59,7 @@ fn observe(
         view.handle(store, &event)?;
         view.flush(&mut rex, store).map(|_| ())
     } else {
-        view.baseline(&mut rex, store)
+        view.baseline(&mut rex, store, Default::default())
     };
     drop(rex);
     server.join().unwrap()?;
@@ -221,6 +223,40 @@ fn reconnect_keeps_the_original_hold_and_a_failed_lookup_cannot_expire_it() -> R
 }
 
 #[test]
+fn a_hidden_worker_keeps_its_binding_and_deadline_across_reconnects() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[PROMPT])?;
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    placed(&store)?;
+    store
+        .conn()
+        .execute("UPDATE block SET child_pid = 100 WHERE lineage = 'b'", [])?;
+    let mut view = View::new("i2");
+    observe(&mut store, &mut view, None, None, "not_found")?;
+    let first = since(&store)?.unwrap();
+    assert_eq!(view.children().count(), 0);
+    for instance in ["i2", "i3"] {
+        let tx = store.write()?;
+        crate::store::sweep(&tx, "i2")?;
+        tx.commit()?;
+        view = View::new(instance);
+        observe(&mut store, &mut view, None, None, "not_found")?;
+        assert_eq!(since(&store)?, Some(first));
+    }
+    store
+        .conn()
+        .execute("UPDATE block SET missing_since = 0 WHERE lineage = 'b'", [])?;
+    let destroyed = json!({"event":"session_destroyed"});
+    observe(&mut store, &mut view, Some(destroyed), None, "not_found")?;
+    assert!(view.deadline().is_none());
+    let state: String = store
+        .conn()
+        .query_row("SELECT pane_state FROM task", [], |r| r.get(0))?;
+    assert_eq!(state, "closed");
+    Ok(())
+}
+
+#[test]
 fn a_remote_foreground_needs_no_local_child_probe() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -251,7 +287,7 @@ fn a_remote_foreground_needs_no_local_child_probe() -> Result<()> {
     });
     let mut rex = Rex::Pipe(Pipe::new(ours)?);
     let mut view = View::new("i1");
-    view.baseline(&mut rex, &mut store)?;
+    view.baseline(&mut rex, &mut store, Default::default())?;
     let event = json!({"event":"process_changed","session_id":"home","block_id":"b",
                        "payload":{"foreground":{"pid":101}}});
     view.handle(&mut store, &event)?;

@@ -6,9 +6,21 @@ use unicode_width::UnicodeWidthChar;
 
 use super::{FOREGROUND, Foreground, Restorer};
 use crate::rex::{CallError, Rex, items, str_at};
-use crate::store::Store;
+use crate::store::{Store, live_of};
 
 pub(super) const STARTING: &str = "the shell is in canonical mode";
+
+pub(super) fn located(
+    rex: &mut Rex,
+    store: &Store,
+    instance: &str,
+    block: &str,
+) -> anyhow::Result<Option<(String, String)>> {
+    Ok(match live_of(store.conn(), instance, block)? {
+        Some(live) => rex.block_session(&live)?.map(|session| (session, live)),
+        None => None,
+    })
+}
 
 impl Restorer {
     // A move or a hold can win the race with the read. Only reconciliation

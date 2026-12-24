@@ -11,28 +11,8 @@ use crate::rex::{Cli, require_str, str_at};
 use crate::runtime::{Runtime, agy, claude};
 use crate::store::{Store, ensure_lineage, new_id, now_ms};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Own,
-    Inner,
-    Unmarked,
-}
-
-pub struct Report {
-    pub native_id: String,
-    pub role: Role,
-    pub transcript: Option<String>,
-    pub resumable: bool,
-    /// A JSON merge patch (RFC 7396) over the recorded settings.
-    pub settings: Map<String, Value>,
-    /// Measured by the Pi and omp extensions and the OpenCode plugin, whose session goes on while the
-    /// report runs; a Claude Code or Codex hook holds the session until the report ends, so the
-    /// report measures it.
-    pub record_length: Option<u64>,
-}
-
 mod parse;
-pub use parse::parse;
+pub use parse::{Report, Role, parse};
 
 pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     // The agent writes the whole input whether or not it is needed; reading it first keeps that
@@ -261,6 +241,20 @@ fn save(
     same: bool,
 ) -> Result<()> {
     let now = process.observed_at;
+    // A new server can accept reports before the daemon notices the old one's end.
+    tx.execute(
+        "UPDATE block SET reopened_elsewhere = 1
+         WHERE instance_id != ?1 AND reopened_elsewhere = 0 AND lineage IN (
+             SELECT block_lineage FROM occupant WHERE runtime = ?2 AND native_id = ?3
+               AND block_lineage != ?4 AND reported_at <= ?5)",
+        params![
+            process.instance,
+            runtime.as_str(),
+            report.native_id,
+            lineage,
+            now
+        ],
+    )?;
     // The update patches with the report's own settings: `excluded.settings` is the inserted
     // value, which no longer holds the `null`s that remove a key.
     tx.execute(

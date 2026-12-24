@@ -12,7 +12,7 @@ use super::block::{
 };
 use crate::proc;
 use crate::rex::{Rex, is_root, items, root_status, str_at};
-use crate::store::Store;
+use crate::store::{Store, bind_live};
 
 #[derive(Default)]
 pub(super) struct View {
@@ -22,8 +22,11 @@ pub(super) struct View {
     closed: HashSet<String>,
     remote: HashSet<String>,
     holds: HashMap<String, Hold>,
+    // A lineage still needs planning unless start already handled it.
+    deferred: HashMap<String, Option<String>>,
     destroyed: bool,
     pub(super) exited: bool,
+    pub(super) planned: bool,
 }
 
 struct Hold {
@@ -41,6 +44,31 @@ enum Change<'a> {
 }
 
 impl View {
+    // An earlier listing can have bound the ID without finishing restore planning.
+    // Keep the old foreground until the first read on this instance.
+    fn defer_hidden(&mut self, store: &mut Store, handled: &HashSet<String>) -> Result<()> {
+        let tx = store.write()?;
+        let hidden = tx
+            .prepare(
+                "SELECT DISTINCT COALESCE(current.live_id, l.live_id), b.lineage
+             FROM task t JOIN block b ON b.lineage = t.worker_lineage
+             JOIN live l ON l.lineage = b.lineage
+             LEFT JOIN live current ON current.instance_id = ?1 AND current.lineage = b.lineage
+             WHERE t.pane_state != 'closed' AND b.instance_id != ?1",
+            )?
+            .query_map([&self.instance], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, lineage) in hidden {
+            bind_live(&tx, &self.instance, &id, &lineage)?;
+            self.deferred
+                .insert(id, (!handled.contains(&lineage)).then_some(lineage));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(super) fn new(instance: &str) -> Self {
         Self {
             instance: instance.to_owned(),
@@ -196,6 +224,10 @@ impl View {
         let Some(block) = str_at(event, "/block_id") else {
             return Ok(false);
         };
+        // The first full read after Undo needs the old foreground to plan the restore.
+        if self.deferred.contains_key(block) {
+            return Ok(false);
+        }
         let exited = exited_agent(store.conn(), &self.instance, block)?;
         if matches!(change, Change::None) && exited.is_none() {
             return Ok(false);

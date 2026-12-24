@@ -1,11 +1,17 @@
+use std::sync::LazyLock;
+
 use super::*;
 use crate::task::blocked::OPEN_EPISODE;
 use crate::task::{CURRENT_ROUND, turns};
 
-const VISIBLE: &str = "FROM work_scope s LEFT JOIN scope_transfer x
-    ON x.scope_id = s.id AND x.state = 'prepared'
-  WHERE ((s.owner_runtime = ?1 AND s.owner_native_id = ?2)
-    OR (x.to_runtime = ?1 AND x.to_native_id = ?2 AND x.to_lineage = ?3))";
+static VISIBLE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "FROM work_scope s LEFT JOIN scope_transfer x
+           ON x.scope_id = s.id AND x.{PREPARED}
+         WHERE ((s.owner_runtime = ?1 AND s.owner_native_id = ?2)
+           OR (x.to_runtime = ?1 AND x.to_native_id = ?2 AND x.to_lineage = ?3))"
+    )
+});
 
 const SUMMARY: &str = "SELECT json_object('id', s.id, 'goal', s.goal,
   'coordinator', s.coordinator, 'runtime', s.owner_runtime, 'native_id', s.owner_native_id,
@@ -82,7 +88,7 @@ impl Session {
         let conn = self.store.conn();
         let scopes = rows(
             conn,
-            &format!("{SUMMARY} {VISIBLE} ORDER BY s.id"),
+            &format!("{SUMMARY} {} ORDER BY s.id", *VISIBLE),
             params![actor.runtime.as_str(), actor.native_id, actor.lineage],
         )?;
         // Workers see their coordinator without gaining access to sibling tasks.
@@ -120,7 +126,7 @@ impl Session {
         ];
         let mut view: Value = tx
             .query_row(
-                &format!("{SUMMARY} {VISIBLE} AND s.id = ?4"),
+                &format!("{SUMMARY} {} AND s.id = ?4", *VISIBLE),
                 actor_scope,
                 |r| r.get(0),
             )
@@ -180,7 +186,7 @@ impl Session {
         }
         let generation: i64 = conn
             .query_row(
-                &format!("SELECT s.generation {VISIBLE} AND s.id = ?4"),
+                &format!("SELECT s.generation {} AND s.id = ?4", *VISIBLE),
                 actor_scope,
                 |r| r.get(0),
             )

@@ -15,8 +15,8 @@ pub(super) fn touch_block(tx: &Transaction, instance: &str, block: &str) -> Resu
            fg_generation = NULL, fg_changes = 0,
            last_exit = NULL, status = NULL, status_kind = NULL, status_message = NULL,
            status_pid = NULL, status_name = NULL, status_at = NULL,
-           session_id = NULL, window_id = NULL, child_pid = NULL, missing_since = NULL,
-           instance_id = excluded.instance_id
+           child_pid = NULL, missing_since = NULL, missing_instance_id = NULL,
+           reopened_elsewhere = 0, instance_id = excluded.instance_id
          WHERE instance_id != excluded.instance_id",
         params![lineage, instance],
     )?;

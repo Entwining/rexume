@@ -286,7 +286,7 @@ A notice's text starts with `[rexume NOTICE_ID]` and names the task and its titl
 
 ### Work scopes
 
-Use a scope when several assignments or follow-ups must stay together. Run these commands as `rexume task scope …`. The coordinator owns the direct tasks. When a registered worker delegates, its tasks join the same scope under that worker. A scope does not start anything on its own.
+Use a scope when several assignments or follow-ups must stay together. Run these commands as `rexume task scope …`. The coordinator owns the direct tasks. When a local worker delegates, its tasks join the same scope under that worker. A scope does not start anything on its own.
 
 | Command | Effect and result |
 | --- | --- |
@@ -314,7 +314,7 @@ Experimental. Both machines need the same Rexume version. The executor needs [in
 
 Use an exact unique host label, the executor's full session ID and the canonical root of its Git working tree. Rexume checks its HEAD before executing the command. Check any working tree changes separately. No source files, local changes, snapshots or credentials are copied. The selected host runs the command with its own environment. The original session owns the pane. Rex may create a backing session on the executor.
 
-Use an unused absolute path on the executor for `--result-file`. For a new interactive `agy`, `pi` or `omp` conversation, invoke the program directly with its Rexume integration enabled and add `--keep-pane`. Only one round is supported. Inspect the kept terminal before closing it. Remote tasks do not support `next`, `send`, `abandon` or ownership transfer. An existing remote pane cannot be registered with `task add`.
+Use an unused absolute path on the executor for `--result-file`. For a new interactive `agy`, `pi` or `omp` conversation, invoke the program directly with its Rexume integration enabled and add `--keep-pane`. Only one round is supported. An active remote worker cannot delegate work through Rexume. Inspect the kept terminal before closing it. Remote tasks do not support `next`, `send`, `abandon` or ownership transfer. An existing remote pane cannot be registered with `task add`.
 
 The launch response includes `remote`. Its `host`, `host_id`, `instance_id`, `block`, `pid`, `start_key`, `cwd`, `revision`, `program`, `result_file`, `native_id` and `turn` refer to the executor. The top-level `worker` is the local proxy. `channel_session` carries the forward. `operation` and `cursor` identify the launch and the last receipt applied. `single_round` is true. If `note` reports a disconnect, inspect the executor before retrying. `rexume task reconnect ID [--channel-session SESSION_ID]` resumes receipt delivery on the same host, optionally using another existing session. It returns `{version: 1, id, remote}` and never launches another worker.
 

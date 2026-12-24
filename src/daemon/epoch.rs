@@ -142,9 +142,9 @@ impl Daemon<'_> {
         let mut follow = Follow::new(self.options.cli.clone());
         follow.instance_started(&mut self.store, instance)?;
         let mut restorer = Restorer::new(gate);
-        restorer.start(rex, &mut self.store, instance)?;
+        let handled = restorer.start(rex, &mut self.store, instance)?;
         let mut view = View::new(instance);
-        view.baseline(rex, &mut self.store)?;
+        view.baseline(rex, &mut self.store, handled)?;
         {
             let tx = self.store.write()?;
             store::sweep(&tx, instance)?;
@@ -183,6 +183,9 @@ impl Daemon<'_> {
                 || changed != version
             {
                 version = changed;
+                if std::mem::take(&mut view.planned) {
+                    restorer.wake();
+                }
                 restorer.reconcile(rex, &mut self.store, instance);
                 follow_due = true;
             }

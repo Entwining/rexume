@@ -26,6 +26,22 @@ pub fn occupant_changed(tx: &Transaction, lineage: &str, instance: &str, now: i6
     Ok(())
 }
 
+pub fn protect_moved(
+    tx: &Transaction,
+    lineage: &str,
+    session: &str,
+    window: Option<&str>,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE task SET pane_state = 'kept', pane_note = 'the worker was moved to another session or window'
+         WHERE worker_lineage = ?1 AND keep_pane = 0 AND pane_state IN ('open', 'closing')
+           AND EXISTS (SELECT 1 FROM block WHERE lineage = ?1 AND session_id IS NOT NULL
+                       AND (session_id != ?2 OR window_id IS NOT ?3))",
+        params![lineage, session, window],
+    )?;
+    Ok(())
+}
+
 pub fn retired_workers(conn: &Connection, state_dir: &Path) -> Result<Vec<(String, String)>> {
     let mut retired: Vec<(String, String)> = Vec::new();
     for id in due(conn)? {

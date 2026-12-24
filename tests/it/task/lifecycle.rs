@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use super::{Orchestration, WAIT, message, task};
 use crate::common::{Daemon, Running, claude, query, wait_until};
 
+mod restart;
+
 #[derive(Clone, Copy)]
 enum Close {
     Pane,

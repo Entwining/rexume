@@ -117,7 +117,7 @@ pub(super) fn candidate(
     let seen: Option<LastSeen> = conn
         .query_row(
             "SELECT instance_id, fg_pid, fg_changes, last_exit, status, status_pid, status_name,
-               status_at, fg_start, missing_since IS NOT NULL
+               status_at, fg_start, missing_instance_id IS instance_id
              FROM block WHERE lineage = ?1",
             params![block],
             |row| {
@@ -162,14 +162,13 @@ pub(super) fn candidate(
                 "another process reused the conversation's process ID",
             ));
         }
-        let server_gone = server_gone(conn, &seen.instance_id)?;
         return reopen(
             conn,
             state_dir,
             instance,
             block,
             &mut occupant,
-            Stood::Foreground(&seen, server_gone),
+            Stood::Foreground(&seen),
         );
     }
     // Rex starts nothing in a terminal after its own program exits.
@@ -211,15 +210,6 @@ pub(super) fn candidate(
     )
 }
 
-fn server_gone(conn: &Connection, instance: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT COALESCE((SELECT end_reason = 'server_gone' FROM epoch WHERE instance_id = ?1
-                          ORDER BY id DESC LIMIT 1), 0)",
-        params![instance],
-        |row| row.get(0),
-    )?)
-}
-
 /// A shutdown or logout ends the pane's programs before the server stops, and the server reports
 /// each foreground change on the way: the conversation's record shows its process ended on a
 /// signal after it reported, and the pane's foreground has not moved since it left that process,
@@ -239,10 +229,9 @@ fn killed(state_dir: &Path, seen: &LastSeen, occupant: &Occupant) -> Result<bool
         .is_some_and(|at| at >= occupant.reported_at))
 }
 
-/// How the conversation stood when the server's instance ended: still the pane's foreground, with
-/// whether the server's end was observed, or ended for the reason given.
+/// How the conversation stood when the server's instance ended.
 enum Stood<'a> {
-    Foreground(&'a LastSeen, bool),
+    Foreground(&'a LastSeen),
     Ended(&'a str),
 }
 
@@ -293,9 +282,7 @@ fn reopen(
         Err(e) => log::warn!("pane {block}: reopens with the settings it reported: {e:#}"),
     }
     let (start, plan) = match stood {
-        Stood::Foreground(seen, server_gone) => {
-            continuation(conn, state_dir, block, occupant, seen, server_gone)?
-        }
+        Stood::Foreground(seen) => continuation(conn, state_dir, block, occupant, seen)?,
         Stood::Ended(why) => (Start::Agent, because(why)),
     };
     let prompt = (start == Start::Continue)

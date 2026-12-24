@@ -36,6 +36,20 @@ pub(super) fn from(tx: &Transaction, version: i64) -> Result<()> {
     if version < 3 {
         date_instances(tx)?;
     }
+    // If the other pane is gone, only a report after the observed shutdown proves a takeover.
+    tx.execute_batch(
+        "UPDATE block SET reopened_elsewhere = 1
+         WHERE EXISTS (
+           SELECT 1 FROM occupant o JOIN conversation c USING (runtime, native_id)
+           WHERE o.block_lineage = block.lineage AND (
+             EXISTS (SELECT 1 FROM occupant other
+                     WHERE other.runtime = o.runtime AND other.native_id = o.native_id
+                       AND other.block_lineage != o.block_lineage AND other.instance_id != block.instance_id
+                       AND other.reported_at >= o.reported_at)
+             OR (c.reported_at > o.reported_at AND c.reported_at > (
+                   SELECT CASE WHEN end_reason = 'server_gone' THEN ended_at END
+                   FROM epoch WHERE instance_id = block.instance_id ORDER BY id DESC LIMIT 1))))",
+    )?;
     for (task, round, started_at) in blocked {
         carry_episode(tx, &task, round, started_at)?;
     }

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -57,7 +57,12 @@ impl View {
         )?)
     }
 
-    pub(in crate::daemon) fn baseline(&mut self, rex: &mut Rex, store: &mut Store) -> Result<()> {
+    pub(in crate::daemon) fn baseline(
+        &mut self,
+        rex: &mut Rex,
+        store: &mut Store,
+        handled: HashSet<String>,
+    ) -> Result<()> {
         self.host = store
             .conn()
             .query_row(
@@ -67,6 +72,7 @@ impl View {
             )
             .optional()?
             .flatten();
+        self.defer_hidden(store, &handled)?;
         self.reconcile(rex, store, true)
     }
 
@@ -88,6 +94,8 @@ impl View {
         let mut seen = HashSet::new();
         let all = baseline || std::mem::take(&mut self.destroyed);
         if all {
+            candidates.extend(self.holds.keys().cloned());
+            candidates.extend(self.deferred.keys().cloned());
             let mut known = store.conn().prepare(
                 "SELECT coalesce(l.live_id, b.lineage) FROM block b
                  LEFT JOIN live l ON l.instance_id = b.instance_id AND l.lineage = b.lineage
@@ -164,7 +172,32 @@ impl View {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let returning = self.holds.contains_key(block) || prior.is_some_and(|p| p.0);
+        let deferred = self.deferred.remove(block);
+        let returning =
+            deferred.is_some() || self.holds.contains_key(block) || prior.is_some_and(|p| p.0);
+        let unplanned = deferred.flatten();
+        if let Some(lineage) = unplanned.as_deref() {
+            // Between the two listings a pane held for retirement can move or return through Undo.
+            let tx = store.write()?;
+            task::protect_moved(&tx, lineage, session, window)?;
+            let closing: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM task WHERE worker_lineage = ?1 AND pane_state = 'closing'",
+                    [lineage],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = &closing
+                && self.holds.contains_key(block)
+            {
+                task::keep(&tx, id, "the pane may return through Undo")?;
+            }
+            tx.commit()?;
+            if closing.is_none() || self.holds.contains_key(block) {
+                self.planned |=
+                    crate::restore::plan(store, &self.instance, lineage, None)?.is_some();
+            }
+        }
         if baseline || returning || prior.and_then(|p| p.1).is_none() {
             self.read_block(rex, store, session, block, returning)?;
         }
@@ -172,16 +205,12 @@ impl View {
             return Ok(());
         }
         let tx = store.write()?;
-        let lineage = lineage_of(&tx, &self.instance, block)?;
+        let lineage = lineage_of(&tx, &self.instance, block)?.context("missing pane binding")?;
+        if unplanned.is_none() {
+            task::protect_moved(&tx, &lineage, session, window)?;
+        }
         tx.execute(
-            "UPDATE task SET pane_state = 'kept', pane_note = 'the worker was moved to another session or window'
-             WHERE worker_lineage = ?1 AND keep_pane = 0 AND pane_state IN ('open', 'closing')
-               AND EXISTS (SELECT 1 FROM block WHERE lineage = ?1 AND session_id IS NOT NULL
-                           AND (session_id != ?2 OR window_id IS NOT ?3))",
-            params![lineage, session, window],
-        )?;
-        tx.execute(
-            "UPDATE block SET session_id = ?2, window_id = ?3, missing_since = NULL
+            "UPDATE block SET session_id = ?2, window_id = ?3, missing_since = NULL, missing_instance_id = NULL
              WHERE lineage = ?1 AND (session_id IS NOT ?2 OR window_id IS NOT ?3 OR missing_since IS NOT NULL)",
             params![lineage, session, window],
         )?;
@@ -195,8 +224,7 @@ impl View {
     fn missing(&mut self, rex: &mut Rex, store: &mut Store, block: &str, all: bool) -> Result<()> {
         let lineage = lineage_of(store.conn(), &self.instance, block)?;
         let Some(lineage) = lineage else {
-            // No live ID on this instance even after restore planning. A task from
-            // an earlier instance cannot still be held for Undo there.
+            // Neither the listing nor a saved worker identifies a pane to wait for.
             let tx = store.write()?;
             task::block_gone(&tx, block)?;
             tx.commit()?;
@@ -216,8 +244,8 @@ impl View {
         let (child, since): (Option<i64>, Option<i64>) = store
             .conn()
             .query_row(
-                "SELECT CASE WHEN last_exit IS NULL THEN child_pid END, missing_since
-             FROM block WHERE lineage = ?1 AND instance_id = ?2",
+                "SELECT CASE WHEN instance_id = ?2 AND last_exit IS NULL THEN child_pid END,
+                        missing_since FROM block WHERE lineage = ?1",
                 params![lineage, self.instance],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -248,16 +276,22 @@ impl View {
                 [&lineage],
                 |r| r.get::<_, bool>(0),
             )?;
-        let gone = left == 0 || (!pending_file && (exited || (closed && child.is_none())));
+        let deferred = self.deferred.contains_key(block);
+        let gone =
+            left == 0 || (!deferred && !pending_file && (exited || (closed && child.is_none())));
         if gone && (all || closed) {
             task::block_gone(&tx, &lineage)?;
             self.holds.remove(block);
             self.remote.remove(block);
+            self.deferred.remove(block);
         } else {
-            touch_block(&tx, &self.instance, block)?;
+            if !deferred {
+                touch_block(&tx, &self.instance, block)?;
+            }
             tx.execute(
-                "UPDATE block SET missing_since = ?1 WHERE lineage = ?2 AND missing_since IS NULL",
-                params![since, lineage],
+                "UPDATE block SET missing_since = ?1, missing_instance_id = ?3
+                 WHERE lineage = ?2 AND missing_since IS NULL",
+                params![since, lineage, self.instance],
             )?;
             self.holds.insert(
                 block.to_owned(),

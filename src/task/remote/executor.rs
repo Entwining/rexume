@@ -4,14 +4,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Transaction, params};
 
 use super::channel::{deadline, read, send};
-use super::{Action, Binding, End, Event, Plan, Request, Server, VERSION, observe};
+use super::{Action, Binding, End, Event, Plan, Request, Server, VERSION, observe, receipt};
 use crate::rex::Cli;
 use crate::runtime::control::{Control, Operation, State};
-use crate::store::{Store, default_dir, ensure_lineage, now_ms};
-use crate::task::{evidence, register};
+use crate::store::{Store, default_dir};
+use crate::task::evidence;
 use crate::{git, install, proc};
 
 pub(crate) fn worker(operation: &str) -> Result<()> {
@@ -27,23 +26,14 @@ pub(crate) fn worker(operation: &str) -> Result<()> {
         "wrong launch operation"
     );
     let mut store = Store::open(&dir)?;
-    let ready = preflight(&store, plan).map_err(|e| format!("{e:#}"));
-    send(&io, &ready)?;
-    let binding = ready.map_err(anyhow::Error::msg)?;
-    let (grant, command): (Binding, Vec<String>) = read(&io)?;
-    ensure!(
-        binding == grant && command.first() == Some(&binding.plan.program),
-        "wrong command"
-    );
-    check_directory(&binding.plan)?;
-    check_process(&binding)?;
-    if binding.plan.result_file.is_none() {
-        install::check_followed(&dir, &command)?;
-        check_interactive(&command)?;
-    }
-    let tx = store.write()?;
-    claim(&tx, &binding)?;
-    tx.commit()?;
+    let binding = match preflight(&mut store, plan) {
+        Ok(binding) => binding,
+        Err(error) => {
+            send(&io, &Err::<Binding, _>(format!("{error:#}")))?;
+            return Err(error);
+        }
+    };
+    let command = authorize(&mut store, &io, &binding)?;
     // Losing the acknowledgement cannot withdraw a committed launch.
     let _ = send(&io, &operation);
     drop(io);
@@ -63,15 +53,49 @@ pub(crate) fn worker(operation: &str) -> Result<()> {
             Ok(status) => End::Failed(format!("remote worker {status}")),
             Err(error) => End::Failed(format!("remote exec failed: {error}")),
         };
-        return record(&mut store, operation, &Event::Finished(result));
+        return receipt::record(&mut store, operation, &Event::Finished(result));
     }
     let error = program.exec();
-    record(
+    receipt::record(
         &mut store,
         operation,
         &Event::Finished(End::Failed(format!("remote exec failed: {error}"))),
     )?;
     Err(error.into())
+}
+
+pub(super) fn authorize(
+    store: &mut Store,
+    io: &UnixStream,
+    binding: &Binding,
+) -> Result<Vec<String>> {
+    let mut grant = || -> Result<Vec<String>> {
+        send(io, &Ok::<_, String>(binding))?;
+        let (grant, command): (Binding, Vec<String>) = read(io)?;
+        ensure!(
+            *binding == grant && command.first() == Some(&binding.plan.program),
+            "wrong command"
+        );
+        check_directory(&binding.plan)?;
+        check_process(binding)?;
+        if binding.plan.result_file.is_none() {
+            install::check_followed(store.dir(), &command)?;
+            check_interactive(&command)?;
+        }
+        let tx = store.write()?;
+        receipt::accept(&tx, binding)?;
+        tx.commit()?;
+        Ok(command)
+    };
+    let command = grant();
+    if let Err(error) = &command {
+        receipt::record(
+            store,
+            &binding.plan.operation,
+            &Event::Refused(format!("remote launch refused: {error:#}")),
+        )?;
+    }
+    command
 }
 
 pub(super) fn check_interactive(argv: &[String]) -> Result<()> {
@@ -117,7 +141,7 @@ pub(super) fn check_interactive(argv: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn preflight(store: &Store, plan: Plan) -> Result<Binding> {
+fn preflight(store: &mut Store, plan: Plan) -> Result<Binding> {
     plan.target.check(store.conn())?;
     check_directory(&plan)?;
     which::which(&plan.program).context("worker program not installed on executor")?;
@@ -134,6 +158,9 @@ fn preflight(store: &Store, plan: Plan) -> Result<Binding> {
         start_key: proc::start_key(pid).context("cannot verify launcher start time")?,
     };
     check_process(&binding)?;
+    let tx = store.write()?;
+    receipt::reserve(&tx, &binding)?;
+    tx.commit()?;
     Ok(binding)
 }
 
@@ -169,51 +196,6 @@ fn check_directory(plan: &Plan) -> Result<()> {
                 && matches!(path.symlink_metadata(),Err(e) if e.kind() == std::io::ErrorKind::NotFound),
             "use an unused absolute result file in an existing executor directory"
         );
-    }
-    Ok(())
-}
-
-pub(super) fn claim(tx: &Transaction, binding: &Binding) -> Result<()> {
-    let plan = &binding.plan;
-    plan.target.check(tx)?;
-    let lineage = ensure_lineage(tx, &plan.target.instance, &binding.block)?;
-    register::worker::refuse_taken(tx, &lineage, &binding.block)?;
-    register::worker::refuse_shared_result(tx, plan.result_file.as_deref())?;
-    tx.execute(
-        "INSERT INTO remote_execution(operation,task_id,lineage,binding,file)
-        VALUES(?1,?2,?3,?4,?5)",
-        params![
-            plan.operation,
-            plan.task,
-            lineage,
-            serde_json::to_string(binding)?,
-            plan.result_file.as_ref().map(|p| p.to_string_lossy())
-        ],
-    )?;
-    append(tx, &plan.operation, &Event::Accepted)
-}
-
-pub(super) fn record(store: &mut Store, operation: &str, event: &Event) -> Result<()> {
-    let tx = store.write()?;
-    append(&tx, operation, event)?;
-    Ok(tx.commit()?)
-}
-
-fn append(tx: &Transaction, operation: &str, event: &Event) -> Result<()> {
-    let changed = tx.execute(
-        "INSERT INTO remote_receipt(operation,sequence,event)
-        SELECT ?1, COALESCE((SELECT MAX(sequence) FROM remote_receipt WHERE operation=?1),0)+1, ?2
-        FROM remote_execution WHERE operation=?1 AND ended_at IS NULL",
-        params![operation, serde_json::to_string(event)?],
-    )?;
-    if changed == 0 {
-        return Ok(());
-    }
-    if event.terminal() {
-        tx.execute(
-            "UPDATE remote_execution SET ended_at=?2 WHERE operation=?1",
-            params![operation, now_ms()],
-        )?;
     }
     Ok(())
 }

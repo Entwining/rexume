@@ -71,7 +71,7 @@ pub(in crate::task) fn start(
             &plan.target,
             &Request::Prepare(plan.clone()),
         )?;
-        ensure!(read::<bool>(&channel.io)?, "remote launch refused");
+        read::<Result<(), String>>(&channel.io)?.map_err(anyhow::Error::msg)?;
         let (block, window) = local::create(
             &mut owner,
             &session,
@@ -109,7 +109,6 @@ pub(in crate::task) fn start(
         )?;
         let grant = send(&channel.io, &(&route.binding, spec.command))
             .and_then(|()| read::<String>(&channel.io));
-        super::reconnect(&mut store, id)?;
         ensure!(
             grant.context("remote acceptance unknown")? == plan.operation,
             "wrong receipt"
@@ -181,7 +180,7 @@ fn register_proxy(
     )?;
     register::insert_round(&tx, &plan.task, 1, now)?;
     tx.execute(
-        "INSERT INTO remote_task(task_id,route,note) VALUES (?1,?2,'launch acceptance unknown')",
+        "INSERT INTO remote_task(task_id,route) VALUES (?1,?2)",
         params![plan.task, serde_json::to_string(route)?],
     )?;
     Ok(tx.commit()?)

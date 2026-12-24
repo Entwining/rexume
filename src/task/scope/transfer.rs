@@ -7,6 +7,18 @@ fn members(conn: &Connection, scope: &str) -> Result<Vec<String>> {
     )?.query_map([scope], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
+const VISIBLE_TAB: &str = "the coordinator needs a visible tab";
+
+fn visible_recipient(
+    conn: &Connection,
+    actor: &mut Caller,
+    block: &str,
+) -> Result<handoff::Recipient> {
+    let (target, window) = handoff::verify(conn, actor, block)?;
+    ensure!(window.is_some(), VISIBLE_TAB);
+    Ok(target)
+}
+
 fn check_target(
     conn: &Connection,
     scope: &str,
@@ -29,7 +41,7 @@ fn check_target(
         [&target.lineage],
         |r| r.get(0),
     )?;
-    ensure!(visible, "the coordinator needs a visible tab");
+    ensure!(visible, VISIBLE_TAB);
     let remote: Option<String> = conn
         .query_row(
             "SELECT x.task_id FROM scope_member m JOIN remote_task x ON x.task_id = m.task_id
@@ -60,19 +72,19 @@ impl Session {
         let conn = self.store.conn();
         let generation = coordinator(conn, scope, &self.actor)?;
         active(conn, scope)?;
-        let target = handoff::verify(conn, &mut self.actor, to)?;
-        ensure!(
-            target.lineage != self.actor.lineage
-                && (target.runtime != self.actor.runtime
-                    || target.native_id != self.actor.native_id),
-            "choose a different conversation in another pane"
-        );
         let ids = members(conn, scope)?;
         let _locks = exclusive(self.store.dir(), &ids)?;
         let stale = ids
             .iter()
             .map(|id| handoff::stale_waiters(conn, id))
             .collect::<Result<Vec<_>>>()?;
+        let target = visible_recipient(conn, &mut self.actor, to)?;
+        ensure!(
+            target.lineage != self.actor.lineage
+                && (target.runtime != self.actor.runtime
+                    || target.native_id != self.actor.native_id),
+            "choose a different conversation in another pane"
+        );
         let tx = self.store.write()?;
         ensure!(
             coordinator(&tx, scope, &self.actor)? == generation && ids == members(&tx, scope)?,
@@ -131,25 +143,25 @@ impl Session {
         let ids = members(conn, scope)?;
         let _locks = exclusive(self.store.dir(), &ids)?;
         let target = if accept {
+            for id in &ids {
+                acknowledge::settled_controls(conn, self.store.dir(), id)?;
+            }
             let block = self.actor.block.clone();
-            let target = handoff::verify(conn, &mut self.actor, &block)?;
+            let target = visible_recipient(conn, &mut self.actor, &block)?;
             ensure!(
                 target.runtime == self.actor.runtime && target.native_id == self.actor.native_id,
                 "accept from the recipient's foreground conversation"
             );
-            for id in &ids {
-                acknowledge::settled_controls(conn, self.store.dir(), id)?;
-            }
             Some(target)
         } else {
             None
         };
         let tx = self.store.write()?;
         let changed = tx.execute(
-            "UPDATE scope_transfer SET state = ?2, decided_at = ?3 WHERE id = ?1 AND state = 'prepared'
+            &format!("UPDATE scope_transfer SET state = ?2, decided_at = ?3 WHERE id = ?1 AND {PREPARED}
                AND generation = (SELECT generation FROM work_scope WHERE id = scope_transfer.scope_id)
                AND ((to_runtime = ?4 AND to_native_id = ?5 AND (to_lineage = ?6 OR ?2 = 'aborted'))
-                 OR (?2 = 'aborted' AND from_runtime = ?4 AND from_native_id = ?5))",
+                 OR (?2 = 'aborted' AND from_runtime = ?4 AND from_native_id = ?5))"),
             params![transfer, decision, now_ms(), self.actor.runtime.as_str(), self.actor.native_id, self.actor.lineage],
         )?;
         ensure!(changed == 1, "stale transfer or wrong recipient");

@@ -103,3 +103,55 @@ fn a_request_the_resumed_session_found_unanswered_leaves_the_turn_uncontinued() 
     }
     Ok(())
 }
+
+#[test]
+fn resuming_here_does_not_continue_a_turn_finished_in_another_pane() -> Result<()> {
+    for report_first in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let (mut store, mut rex, socket, listener) = cut_off(dir.path())?;
+        let tx = store.write()?;
+        let report = report::parse(Runtime::Claude, &json!({ "session_id": "worker" }))?;
+        let other = Process {
+            transport: Map::new(),
+            instance: "i2".into(),
+            observed_at: 120,
+            pid: 400,
+            pid_start: None,
+            agent_pid: None,
+            agent_start: None,
+            name: Some("claude".into()),
+            own_program: true,
+            start_position: 0,
+        };
+        report::record(&tx, "c", Runtime::Claude, &report, &other)?;
+        crate::store::forget_block(&tx, "c")?;
+        // The daemon can notice the old server's end after the new one accepts reports.
+        tx.execute_batch(
+            "UPDATE epoch SET ended_at = 130 WHERE instance_id = 'i1';
+             UPDATE epoch SET started_at = 140 WHERE instance_id = 'i2';",
+        )?;
+        tx.commit()?;
+        let answer = crate::task::tests::ANSWER.replace("p1", "p2");
+        std::fs::write(
+            dir.path().join("worker.jsonl"),
+            format!("{PROMPT}\n{PROMPT_2}\n{answer}\n"),
+        )?;
+        if report_first {
+            resumed_report(&mut store, dir.path(), &socket)?;
+        }
+        let mut restorer = new_restorer();
+        restorer.start(&mut rex, &mut store, "i2")?;
+        if !report_first {
+            resumed_report(&mut store, dir.path(), &socket)?;
+        }
+        shown(&store, None)?;
+        restorer.reconcile(&mut rex, &mut store, "i2");
+        assert_eq!(
+            continuation_of(&store)?.0,
+            "agent",
+            "report first: {report_first}"
+        );
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+    Ok(())
+}

@@ -64,7 +64,9 @@ CREATE INDEX IF NOT EXISTS epoch_instance ON epoch (instance_id, id);
 -- `session_id` and `window_id` are the last observed placement, retained through a possible
 -- Undo. A known session with no window means detached. `child_pid` is the local process Rex
 -- started for the terminal, used to wake a check when a hidden session stops. `missing_since`
--- is the first observation of absence on this instance, until the pane returns or closes.
+-- and `missing_instance_id` record when and on which server a pane was first missing.
+-- That server can be newer than the last foreground recorded above. `reopened_elsewhere`
+-- means another pane reported this conversation on a later server before this pane returned.
 CREATE TABLE IF NOT EXISTS block (
   lineage        TEXT    PRIMARY KEY,
   instance_id    TEXT    NOT NULL,
@@ -82,7 +84,9 @@ CREATE TABLE IF NOT EXISTS block (
   session_id     TEXT,
   window_id      TEXT,
   child_pid      INTEGER,
-  missing_since  INTEGER
+  missing_since  INTEGER,
+  missing_instance_id TEXT,
+  reopened_elsewhere INTEGER NOT NULL DEFAULT 0 CHECK (reopened_elsewhere IN (0, 1))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS block_session ON block (instance_id, session_id);
 

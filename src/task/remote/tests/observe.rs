@@ -6,12 +6,20 @@ const USER: &str = r#"{"type":"message","id":"u1","message":{"role":"user","cont
 const STOP: &str = r#"{"type":"message","id":"a1","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"ok"}]}}"#;
 
 fn report(store: &mut Store, transcript: &std::path::Path, runtime: Runtime) -> Result<Binding> {
+    let binding = reserve(store, transcript, runtime)?;
+    let tx = store.write()?;
+    receipt::accept(&tx, &binding)?;
+    tx.commit()?;
+    Ok(binding)
+}
+
+fn reserve(store: &mut Store, transcript: &std::path::Path, runtime: Runtime) -> Result<Binding> {
     let mut binding = binding();
     binding.plan.program = runtime.as_str().into();
     binding.pid = i64::from(std::process::id());
     binding.start_key = crate::proc::start_key(binding.pid).context("no process")?;
     let tx = store.write()?;
-    executor::claim(&tx, &binding)?;
+    receipt::reserve(&tx, &binding)?;
     tx.execute(
         "INSERT INTO block(lineage,instance_id,fg_pid,fg_start) VALUES ('block:backing','i2',?1,?2)",
         (binding.pid,binding.start_key),
@@ -48,6 +56,30 @@ fn deliver(target: &Store, source: &mut Store) -> Result<()> {
             },
         )?;
     }
+    Ok(())
+}
+
+#[test]
+fn a_reserved_launcher_with_a_matching_report_is_not_a_running_worker() -> Result<()> {
+    let remote = tempfile::tempdir()?;
+    let mut target = executor_store(remote.path())?;
+    let transcript = record(&[USER])?;
+    let binding = reserve(&mut target, transcript.path(), Runtime::Pi)?;
+    let mut interest = Default::default();
+    Observers::default().pass(&mut target, &mut interest)?;
+    assert!(interest.pids.contains(&binding.pid));
+    assert_eq!(
+        target
+            .conn()
+            .query_row("SELECT COUNT(*) FROM remote_receipt", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
+    let action = Action {
+        command: Command::Cancel("u1".into()),
+        lookup: false,
+    };
+    assert!(executor::control(&target, &binding, "agent", action, Duration::ZERO).is_err());
     Ok(())
 }
 
@@ -170,7 +202,7 @@ fn a_cancel_is_bound_to_the_reported_pi_turn_and_remains_readable_after_exit() -
         .claim(Winner::Owner)?
         .context("missing claim")?
         .done(Outcome::Cancelled, None)?;
-    executor::record(&mut target, "op", &Event::Finished(End::Cancelled))?;
+    receipt::record(&mut target, "op", &Event::Finished(End::Cancelled))?;
     assert_eq!(
         request(&target, "u1", true)?,
         State::Confirmed {

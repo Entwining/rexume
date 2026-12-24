@@ -116,16 +116,18 @@ fn only_a_dead_unregistered_launch_can_be_dismissed_and_its_key_stays_taken() ->
 }
 
 #[test]
-fn a_released_worker_cannot_delegate_from_a_pane_awaiting_cleanup() -> Result<()> {
+fn neither_a_worker_awaiting_cleanup_nor_an_active_remote_worker_can_delegate() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut s = session(dir.path())?;
     let tx = s.store.write()?;
     tx.execute_batch(
-        "UPDATE task SET worker_runtime = 'claude', worker_native_id = 'worker', released_at = 1;
+        "INSERT INTO remote_execution(operation,task_id,lineage,binding) VALUES ('r','r','c','{}');
+         UPDATE task SET worker_runtime = 'claude', worker_native_id = 'worker', released_at = 1;
          UPDATE task_round SET state = 'completed', result = 'ok', result_ref = '/out',
            finished_at = 1, acked_at = 1;",
     )?;
     let worker = actor("b", "worker");
+    assert!(attach(&tx, &actor("c", "remote"), None, "untracked").is_err());
     assert!(attach(&tx, &worker, None, "late").is_err());
     tx.execute(
         "UPDATE task SET pane_state = 'kept', pane_note = 'in use'",

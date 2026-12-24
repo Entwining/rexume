@@ -203,7 +203,7 @@ fn a_launched_programs_exit_counts_as_leaving_the_foreground_when_the_pane_is_ne
         Ok(())
     });
     let mut rex = Rex::Pipe(Pipe::new(ours)?);
-    View::new("i1").baseline(&mut rex, &mut store)?;
+    View::new("i1").baseline(&mut rex, &mut store, HashSet::new())?;
     drop(rex);
     server.join().expect("the fake server ran")?;
     assert_eq!(

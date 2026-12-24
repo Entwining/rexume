@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
+use super::remote::ACTIVE;
 use super::{caller, owned};
 use crate::runtime::Runtime;
 use crate::store::Store;
@@ -21,7 +22,7 @@ pub fn handoff(dir: &Path, id: &str, to: &str) -> Result<Value> {
     let mut owner = caller(&store)?;
     owned(store.conn(), id, &owner)?;
     super::remote::local_only(store.conn(), id)?;
-    let target = verify(store.conn(), &mut owner, to)?;
+    let (target, _) = verify(store.conn(), &mut owner, to)?;
     ensure!(
         target.lineage != owner.lineage,
         "pass a different pane to receive task {id}"
@@ -46,15 +47,15 @@ pub(super) fn verify(
     conn: &Connection,
     owner: &mut super::caller::Caller,
     to: &str,
-) -> Result<Recipient> {
+) -> Result<(Recipient, Option<String>)> {
     let target = recipient(conn, &owner.instance, to)?;
-    let (process, _) = owner.local_pane(to)?;
+    let (process, window) = owner.local_pane(to)?;
     ensure!(
         process.pointer("/foreground/pid").and_then(Value::as_i64) == Some(target.pid),
         "pane {to} no longer runs the recorded conversation in the foreground"
     );
 
-    Ok(target)
+    Ok((target, window))
 }
 
 pub(super) fn stale_waiters(conn: &Connection, id: &str) -> Result<Vec<(i64, i64)>> {
@@ -109,10 +110,12 @@ pub(super) fn recipient(conn: &Connection, instance: &str, block: &str) -> Resul
 
 pub(super) fn eligible(conn: &Connection, target: &Recipient) -> Result<()> {
     let busy: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM task w WHERE
-           (w.worker_lineage = ?1 OR (w.worker_runtime = ?2 AND w.worker_native_id = ?3))
-           AND (w.released_at IS NULL OR (w.keep_pane = 0 AND w.pane_state IN ('open', 'closing'))))
-         OR EXISTS (SELECT 1 FROM remote_execution WHERE lineage = ?1 AND ended_at IS NULL)",
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM task w WHERE
+               (w.worker_lineage = ?1 OR (w.worker_runtime = ?2 AND w.worker_native_id = ?3))
+               AND (w.released_at IS NULL OR (w.keep_pane = 0 AND w.pane_state IN ('open', 'closing'))))
+             OR EXISTS (SELECT 1 FROM remote_execution WHERE lineage = ?1 AND {ACTIVE})"
+        ),
         params![target.lineage, target.runtime.as_str(), target.native_id],
         |row| row.get(0),
     )?;

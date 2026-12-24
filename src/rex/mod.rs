@@ -247,11 +247,10 @@ pub fn items<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
 }
 
 /// `session.list_blocks` lists detached blocks too, which `session.view` leaves out.
-pub fn listed_blocks(list: &Value) -> Vec<String> {
+pub fn listed_blocks(list: &Value) -> impl Iterator<Item = (&str, Option<&str>)> {
     items(list, "/blocks")
         .iter()
-        .filter_map(|block| str_at(block, "/block_id").map(str::to_owned))
-        .collect()
+        .filter_map(|block| Some((str_at(block, "/block_id")?, str_at(block, "/window_id"))))
 }
 
 pub fn root_status(status: &Value) -> Option<&Value> {

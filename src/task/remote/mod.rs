@@ -6,6 +6,7 @@ mod control;
 mod executor;
 mod launch;
 mod observe;
+mod receipt;
 mod receiver;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ pub(crate) use receiver::listen;
 
 const READY: Duration = Duration::from_secs(30);
 const VERSION: &str = concat!("remote-1/", env!("CARGO_PKG_VERSION"));
+pub(super) const ACTIVE: &str = "ended_at IS NULL";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Server {
@@ -125,6 +127,7 @@ enum Command {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 enum Event {
     Accepted,
+    Refused(String),
     Native(Box<Observation>),
     Finished(End),
 }
@@ -154,11 +157,15 @@ enum End {
 }
 
 impl Event {
+    fn first(&self) -> bool {
+        matches!(self, Self::Accepted | Self::Refused(_))
+    }
+
     fn terminal(&self) -> bool {
         match self {
             Self::Accepted => false,
             Self::Native(worker) => worker.end.is_some(),
-            Self::Finished(_) => true,
+            Self::Refused(_) | Self::Finished(_) => true,
         }
     }
 }
@@ -237,13 +244,4 @@ pub(super) fn local_only(conn: &Connection, id: &str) -> Result<()> {
         "remote tasks collect one result and do not transfer control"
     );
     Ok(())
-}
-
-pub(super) fn reconnect(store: &mut Store, id: &str) -> Result<()> {
-    let tx = store.write()?;
-    tx.execute(
-        "UPDATE remote_task SET note = NULL WHERE task_id = ?1 AND note IS NOT NULL",
-        [id],
-    )?;
-    Ok(tx.commit()?)
 }

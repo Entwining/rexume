@@ -35,6 +35,8 @@ impl EntityType {
             // pane closes.
             Self::Task => {
                 "(result_file IS NOT NULL OR released_at IS NOT NULL OR pane_state = 'closed')
+                 AND NOT EXISTS (SELECT 1 FROM block b
+                                 WHERE b.lineage = task.worker_lineage AND b.missing_since IS NOT NULL)
                  AND NOT EXISTS (SELECT 1 FROM scope_member m JOIN work_scope s ON s.id = m.scope_id
                                  WHERE m.task_id = task.id AND s.finished_at IS NULL)
                  AND (SELECT COUNT(finished_at) = COUNT(*) AND MAX(COALESCE(acked_at, finished_at)) < ?2

@@ -97,15 +97,24 @@ pub fn plan(
 ) -> Result<Option<String>> {
     // Before the record is read, so a report that arrives meanwhile counts as after the plan.
     let planned_at = now_ms();
-    let candidate = candidate(store.conn(), store.dir(), instance, block)?;
+    let mut candidate = candidate(store.conn(), store.dir(), instance, block)?;
     let tx = store.write()?;
-    let planned: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM restore WHERE instance_id = ?1 AND block_lineage = ?2)",
+    // A takeover can finish while we read the record. Check it under the plan's write lock.
+    let (planned, taken_over): (bool, bool) = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM restore WHERE instance_id = ?1 AND block_lineage = ?2),
+                EXISTS (SELECT 1 FROM block WHERE lineage = ?2 AND reopened_elsewhere = 1)",
         params![instance, block],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if planned {
         return Ok(None);
+    }
+    if taken_over && candidate.start == Start::Continue {
+        candidate.start = Start::Agent;
+        candidate.plan.prompt = None;
+        candidate.plan.record_length = None;
+        candidate.plan.turn = None;
+        candidate.plan.reason = "the conversation ran in another pane since".into();
     }
     let mut reason = candidate.plan.reason.clone();
     let mut id = None;

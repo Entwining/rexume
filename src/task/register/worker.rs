@@ -1,4 +1,5 @@
 use crate::runtime::Runtime;
+use crate::task::remote::ACTIVE;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::path::Path;
@@ -6,9 +7,11 @@ use std::path::Path;
 pub(in crate::task) fn refuse_shared_result(conn: &Connection, path: Option<&Path>) -> Result<()> {
     if let Some(path) = path
         && conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM task WHERE result_file = ?1 AND released_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM remote_task WHERE task_id=task.id))
-             OR EXISTS (SELECT 1 FROM remote_execution WHERE file=?1 AND ended_at IS NULL)",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM task WHERE result_file = ?1 AND released_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM remote_task WHERE task_id = task.id))
+                 OR EXISTS (SELECT 1 FROM remote_execution WHERE file = ?1 AND {ACTIVE})"
+            ),
             [path.to_string_lossy().as_ref()],
             |r| r.get::<_, bool>(0),
         )?
@@ -20,7 +23,7 @@ pub(in crate::task) fn refuse_shared_result(conn: &Connection, path: Option<&Pat
 
 pub(in crate::task) fn refuse_taken(conn: &Transaction, lineage: &str, block: &str) -> Result<()> {
     if conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM remote_execution WHERE lineage=?1 AND ended_at IS NULL)",
+        &format!("SELECT EXISTS (SELECT 1 FROM remote_execution WHERE lineage = ?1 AND {ACTIVE})"),
         [lineage],
         |r| r.get::<_, bool>(0),
     )? {

@@ -29,7 +29,7 @@ fn the_owner_can_protect_a_released_pane_until_cleanup_claims_it() {
 #[ignore = "needs a Rex server"]
 fn remote_control_cannot_be_abandoned_or_transferred_through_a_scope() {
     let mut w = Orchestration::start();
-    let next = recipient(&w, true);
+    let next = recipient(&w);
     w._daemon.stop();
     let call = |args: &[&str]| task(&w.server, &w.state, &w.owner, args);
     let fail = |caller: &str, args: &[&str]| {
@@ -37,20 +37,11 @@ fn remote_control_cannot_be_abandoned_or_transferred_through_a_scope() {
         assert_eq!(status, Some(1), "{message}");
         message
     };
-    let created = call(&["scope", "create", "--name", "First", "--goal", "review"]);
+    let create = ["scope", "create", "--name", "First", "--goal", "review"];
+    let created = call(&create);
     let id = created["id"].as_str().unwrap();
     call(&["scope", "include", id, &w.id]);
-    let prepare = [
-        "scope",
-        "prepare",
-        id,
-        "--to",
-        &next,
-        "--name",
-        "Second",
-        "--context",
-        "check",
-    ];
+    let prepare = prepare_offer(id, &next);
     let conn = crate::common::db(&w.state);
     conn.execute(
         "INSERT INTO remote_execution(operation,task_id,lineage,binding)
@@ -59,6 +50,21 @@ fn remote_control_cannot_be_abandoned_or_transferred_through_a_scope() {
     )
     .unwrap();
     assert!(fail(&w.owner, &prepare).contains("worker"));
+    let add = ["add", "--worker", &w.owner, "--title", "review"];
+    let start = [
+        "start",
+        "--key",
+        "child",
+        "--title",
+        "review",
+        "--interactive",
+        "--",
+        "true",
+    ];
+    for args in [&add[..], &start[..], &create[..]] {
+        let error = fail(&next, args);
+        assert!(error.contains("remote worker cannot delegate"), "{error}");
+    }
     conn.execute("UPDATE remote_execution SET ended_at=1", [])
         .unwrap();
     let offer = call(&prepare);
@@ -107,9 +113,9 @@ fn remote_control_cannot_be_abandoned_or_transferred_through_a_scope() {
 
 #[test]
 #[ignore = "needs a Rex server"]
-fn only_the_recipient_can_read_a_handed_off_task() {
-    let w = Orchestration::start();
-    let to = recipient(&w, false);
+fn only_a_scope_requires_the_recipient_to_stay_visible() {
+    let mut w = Orchestration::start();
+    let to = recipient(&w);
     let to = to.as_str();
     let conn = crate::common::db(&w.state);
     let scope = task(
@@ -118,17 +124,18 @@ fn only_the_recipient_can_read_a_handed_off_task() {
         &w.owner,
         &["scope", "create", "--name", "First", "--goal", "check"],
     );
-    let prepare = [
-        "scope",
-        "prepare",
-        scope["id"].as_str().unwrap(),
-        "--to",
-        to,
-        "--name",
-        "Second",
-        "--context",
-        "check",
-    ];
+    let prepare = prepare_offer(scope["id"].as_str().unwrap(), to);
+    let offer = task(&w.server, &w.state, &w.owner, &prepare);
+    let transfer = offer["id"].as_str().unwrap();
+    w._daemon.stop();
+    w.server.call(
+        "session.detach_block",
+        &serde_json::json!({"session_id":w.session, "block_id":to}),
+    );
+    let accept = ["scope", "accept", transfer];
+    let (_, error) = failure(&run_task(&w.server, &w.state, to, &accept));
+    assert!(error.contains("visible tab"), "{error}");
+    task(&w.server, &w.state, &w.owner, &["scope", "abort", transfer]);
     let (_, error) = failure(&run_task(&w.server, &w.state, &w.owner, &prepare));
     assert!(error.contains("visible tab"), "{error}");
     let args = ["handoff", &w.id, "--to", to];
@@ -159,29 +166,34 @@ fn only_the_recipient_can_read_a_handed_off_task() {
     assert_eq!(task(&w.server, &w.state, to, &show)["worker"], w.worker);
 }
 
-fn recipient(w: &Orchestration, visible: bool) -> String {
+fn prepare_offer<'a>(scope: &'a str, to: &'a str) -> [&'a str; 9] {
+    [
+        "scope",
+        "prepare",
+        scope,
+        "--to",
+        to,
+        "--name",
+        "Second",
+        "--context",
+        "read evidence",
+    ]
+}
+
+fn recipient(w: &Orchestration) -> String {
     use crate::common::{db, shell_block, shell_pids};
-    let mut layout = shell_block("next", &w.state);
-    let created = if visible {
-        let args =
-            serde_json::json!({"session_id":w.session, "layout":layout, "window_label":"Second"});
-        w.server.call("session.new_window", &args)["block_ids"][0].take()
-    } else {
-        layout["block"]["session_id"] = serde_json::json!(w.session);
-        w.server.call("session.new_block", &layout["block"])["block_id"].take()
-    };
+    let layout = shell_block("next", &w.state);
+    let args =
+        serde_json::json!({"session_id":w.session, "layout":layout, "window_label":"Second"});
+    let created = w.server.call("session.new_window", &args)["block_ids"][0].take();
     let to = created.as_str().unwrap();
     let pid = shell_pids(&w.server, &w.state, &w.session, &[to])[0];
-    if visible {
-        super::wait_until("the visible tab to be recorded", super::WAIT, || {
-            crate::common::query::<String>(
-                &w.state,
-                &format!(
-                    "SELECT window_id FROM block WHERE lineage='{to}' AND window_id IS NOT NULL"
-                ),
-            )
-        });
-    }
+    super::wait_until("the visible tab to be recorded", super::WAIT, || {
+        crate::common::query::<String>(
+            &w.state,
+            &format!("SELECT window_id FROM block WHERE lineage='{to}' AND window_id IS NOT NULL"),
+        )
+    });
     let conn = db(&w.state);
     conn.execute(
         "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
@@ -199,7 +211,7 @@ fn recipient(w: &Orchestration, visible: bool) -> String {
 #[ignore = "needs a Rex server"]
 fn the_designated_conversation_accepts_the_whole_scope_once() {
     let w = Orchestration::start();
-    let to = recipient(&w, true);
+    let to = recipient(&w);
     let call = |block: &str, args: &[&str]| task(&w.server, &w.state, block, args);
     let refused = |block: &str, args: &[&str]| {
         assert_eq!(
@@ -250,20 +262,7 @@ fn the_designated_conversation_accepts_the_whole_scope_once() {
     );
     let second = other["id"].as_str().unwrap();
     refused(&w.owner, &["handoff", &w.id, "--to", &to]);
-    let offer = call(
-        &w.owner,
-        &[
-            "scope",
-            "prepare",
-            scope,
-            "--to",
-            &to,
-            "--name",
-            "Second",
-            "--context",
-            "read evidence",
-        ],
-    );
+    let offer = call(&w.owner, &prepare_offer(scope, &to));
     let transfer = offer["id"].as_str().unwrap();
     refused(&w.owner, &["scope", "accept", transfer]);
     refused(&w.owner, &["send", &w.id, "--message", "later"]);
