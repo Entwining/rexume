@@ -1,7 +1,7 @@
 name: Check
 
 on:
-  # The merge queue has checked every commit that reaches main. These runs only save the caches
+  # The merge queue has checked every commit that reaches main. These runs only save the Linux caches
   # that pull requests and tags restore, so they follow the files the cache key depends on.
   push:
     branches: [main]
@@ -30,9 +30,9 @@ concurrency:
 jobs:
   # Decides whether `check` needs a macOS runner. They are scarce, and GitHub cancels a job that waits
   # too long for one, which removes a pull request from the merge queue. A pull request has passed
-  # `check` before it enters the queue, and documentation, issue forms, the skill, and the logo give the
-  # same result on Linux. This job runs for every event, because skipping it would also skip the release
-  # after it.
+  # `check` before it enters the queue, and documentation, issue forms, the skill, the logo, and Rexume's
+  # own version give the same result on Linux. A release tag runs `check` on the commit it publishes. This
+  # job runs for every event, because skipping it would also skip the release after it.
   changes:
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -47,12 +47,19 @@ jobs:
       - name: Decide whether macOS has anything to test
         id: decide
         run: |
+          without_version() { git show "$1:$2" | sed '/^name = "rexume"$/{n;s/^version = ".*"$//;}'; }
           macos=true
-          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+          if [ "$GITHUB_EVENT_NAME" = merge_group ] || [ "$GITHUB_REF" = refs/heads/main ]; then
             macos=false
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            same='^[^/]+\.md$|^(brand|docs|skills|\.github/ISSUE_TEMPLATE)/'
+            for file in Cargo.toml Cargo.lock; do
+              if [ "$(without_version HEAD^ "$file")" = "$(without_version HEAD "$file")" ]; then
+                same="$same|^$file\$"
+              fi
+            done
             changed=$(git diff --name-only --no-renames HEAD^ HEAD)
-            grep -qvE '^[^/]+\.md$|^(brand|docs|skills|\.github/ISSUE_TEMPLATE)/' <<< "$changed" || macos=false
+            grep -qvE "$same" <<< "$changed" || macos=false
           fi
           printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT"
 
