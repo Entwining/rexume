@@ -75,6 +75,29 @@ fn check(command: &str, output: &Output) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Refuses an interactive worker whose agent the record shows without its integration: nothing
+/// would report its turns, so its round would stay open. Without a record nothing is known.
+pub fn check_followed(state_dir: &Path, command: &[String]) -> Result<()> {
+    let (Some(agent), Some(record)) = (Agent::started_by(command), Record::load(state_dir)?) else {
+        return Ok(());
+    };
+    let name = agent.name();
+    if record.is_disabled(agent) {
+        bail!(
+            "`rexume uninstall --agent {name}` removed what reports {name}'s turns, so no task can \
+             follow its conversation; start it with `--result-file`, or set it up again with \
+             `rexume install --agent {name}`"
+        );
+    }
+    if !record.is_seen(agent) {
+        bail!(
+            "Rexume has not set {name} up, so no task can follow its conversation; run \
+             `rexume install --agent {name}`, or start it with `--result-file`"
+        );
+    }
+    Ok(())
+}
+
 type Outcome = (&'static str, Option<String>);
 
 fn outcomes<const N: usize>(entries: [(&str, Outcome); N]) -> Value {

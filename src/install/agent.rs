@@ -1,3 +1,5 @@
+use std::path::Path;
+
 /// An agent install sets up, as `--agent` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Agent {
@@ -28,6 +30,15 @@ impl Agent {
         Self::Omp,
         Self::Opencode,
     ];
+
+    /// The agent `command` starts, by its program's name, past an `env` and the variables it sets.
+    pub fn started_by(command: &[String]) -> Option<Self> {
+        let program = command
+            .iter()
+            .find(|word| *word != "env" && !word.contains('='))?;
+        let name = Path::new(program).file_name()?;
+        Self::ALL.into_iter().find(|agent| name == agent.name())
+    }
 
     pub fn name(self) -> &'static str {
         match self {

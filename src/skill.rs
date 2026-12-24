@@ -18,9 +18,18 @@ pub enum Topic {
     Task,
 }
 
-pub fn text(topic: Option<Topic>) -> Result<String> {
+/// `disabled` names the agents `rexume uninstall --agent` removed, which the guide then says, so
+/// that an orchestrator plans no interactive worker a task cannot follow.
+pub fn text(topic: Option<Topic>, disabled: &[String]) -> Result<String> {
     Ok(match topic {
-        None => GUIDE.to_owned(),
+        None if disabled.is_empty() => GUIDE.to_owned(),
+        None => format!(
+            "{GUIDE}\n## Agents without Rexume on this machine\n\n`rexume uninstall --agent` \
+             removed what reports the turns of {}. `rexume task start --interactive` refuses these \
+             agents: start one with `--result-file`, or ask the user to run `rexume install \
+             --agent NAME`.\n",
+            disabled.join(", ")
+        ),
         Some(Topic::Agents) => AGENTS.to_owned(),
         Some(Topic::Runtimes) => RUNTIMES.to_owned(),
         Some(Topic::Task) => task_contract()?,
@@ -49,7 +58,7 @@ mod tests {
         let after = CLI.split_once("\n## task\n").unwrap().1;
         let body = after.split_once("\n## ").map_or(after, |(task, _)| task);
         assert_eq!(
-            text(Some(Topic::Task))?,
+            text(Some(Topic::Task), &[])?,
             format!("{conventions}\n## task\n{body}\n")
         );
         Ok(())

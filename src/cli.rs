@@ -258,7 +258,7 @@ pub fn main() -> ExitCode {
         },
         Command::Skill {
             command: SkillCommand::Show { topic },
-        } => skill::text(topic).and_then(|text| {
+        } => skill::text(topic, &disabled_agents()).and_then(|text| {
             write!(std::io::stdout().lock(), "{text}").context("failed to write to stdout")?;
             Ok(None)
         }),
@@ -347,6 +347,16 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
         | Command::Gate { .. }
         | Command::Skill { .. } => unreachable!("handled in main"),
     }
+}
+
+/// None when the record cannot be read: the guide is worth printing without them.
+fn disabled_agents() -> Vec<String> {
+    store::default_dir()
+        .and_then(|dir| install::Record::load(&dir))
+        .ok()
+        .flatten()
+        .map(|record| record.disabled())
+        .unwrap_or_default()
 }
 
 fn home() -> Result<PathBuf> {

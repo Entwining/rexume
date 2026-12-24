@@ -40,7 +40,8 @@ const HARNESS: &str = r#"
 
 /// Starts a session in the given mode, passes the given signal, if any, to the process's
 /// listeners as Node does, and ends the session as Pi does on either a signal or `/quit`; prints
-/// the process's ID. The extension gets no way to write to the session.
+/// the process's ID. The extension gets no way to write to the session. Pi calls only the handlers
+/// an extension registered, which outside a Rex pane is none.
 const SHUTDOWN: &str = r#"
     const [extension, mode, signal, id] = process.argv.slice(1);
     const handlers = {};
@@ -53,9 +54,9 @@ const SHUTDOWN: &str = r#"
       hasUI: false,
       sessionManager: { getSessionId: () => id, getSessionFile: () => undefined },
     };
-    handlers.session_start({}, ctx);
+    handlers.session_start?.({}, ctx);
     if (signal) process.emit(signal, signal);
-    handlers.session_shutdown({ reason: "quit" }, ctx);
+    handlers.session_shutdown?.({ reason: "quit" }, ctx);
     console.log(process.pid);
 "#;
 
@@ -139,6 +140,7 @@ fn the_extension_survives_any_report_outcome() -> Result<()> {
             .arg(&extension)
             .arg(&ready)
             .env("PATH", &bin)
+            .env("REX_BLOCK", "block:b")
             .output()?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         anyhow::ensure!(out.status.success(), "Pi ended: {stderr}");
@@ -185,6 +187,7 @@ fn the_extension_sends_the_session_files_length_when_it_can_measure_it() -> Resu
             .arg(&ready)
             .arg(locked.join("session.jsonl"))
             .env("PATH", &bin)
+            .env("REX_BLOCK", "block:b")
             .output();
         std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o755))?;
         let out = out?;

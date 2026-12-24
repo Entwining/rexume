@@ -153,4 +153,35 @@ mod tests {
         assert!(Record::load(&state)?.is_none());
         Ok(())
     }
+
+    #[test]
+    fn an_interactive_worker_is_refused_when_the_record_shows_its_agent_without_rexume()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path().join("state");
+        let followed = |words: &[&str]| {
+            let command: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            super::super::check_followed(&state, &command).map_err(|e| e.to_string())
+        };
+        assert_eq!(followed(&["agy", "-i", "task"]), Ok(()), "no record");
+
+        let mut record = Record::default();
+        record.see(Agent::Claude);
+        record.disable(Agent::Pi);
+        record.save(&state)?;
+        assert_eq!(followed(&["/opt/bin/claude", "task"]), Ok(()));
+        assert_eq!(
+            followed(&["rexume", "acp", "task", "--", "agy", "acp"]),
+            Ok(())
+        );
+        assert_eq!(followed(&["some-agent", "pi"]), Ok(()));
+        let disabled = followed(&["env", "PI_CACHE_RETENTION=long", "pi", "task"]).unwrap_err();
+        assert!(
+            disabled.contains("`rexume install --agent pi`"),
+            "{disabled}"
+        );
+        let new = followed(&["agy", "-i", "task"]).unwrap_err();
+        assert!(new.contains("has not set agy up"), "{new}");
+        Ok(())
+    }
 }
