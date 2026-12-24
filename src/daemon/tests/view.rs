@@ -17,6 +17,7 @@ fn listing_a_session_reads_only_its_unrecorded_panes() -> Result<()> {
     let mut store = Store::open(dir.path())?;
     let tx = store.write()?;
     touch_block(&tx, "i1", "block:known")?;
+    tx.execute("UPDATE block SET session_id = 'session:1'", [])?;
     tx.commit()?;
     let (ours, theirs) = UnixStream::pair()?;
     let server = std::thread::spawn(move || -> Result<Vec<String>> {

@@ -33,6 +33,48 @@ fn occupant(store: &Store) -> Result<Option<Occupant>> {
 }
 
 #[test]
+fn a_typed_gate_waits_for_undo_and_refuses_a_closed_pane() -> Result<()> {
+    for undo in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let transcript = dir.path().join("t.jsonl");
+        std::fs::write(&transcript, format!("{PROMPT}\n"))?;
+        let mut store = typed(dir.path(), &transcript)?;
+        store
+            .conn()
+            .execute("UPDATE block SET missing_since = 102", [])?;
+        assert!(try_claim(&mut store, "r", "b", 42)?.is_none());
+        assert_eq!(started(&store)?, ("typed".into(), None));
+        let mut daemon = Store::open(dir.path())?;
+        std::thread::scope(|scope| -> Result<()> {
+            let gate = scope.spawn(move || claim(&mut store, "r", "b", 42));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::write(&transcript, format!("{PROMPT}\n{ANSWER}\n"))?;
+            let tx = daemon.write()?;
+            if undo {
+                tx.execute("UPDATE block SET missing_since = NULL", [])?;
+            } else {
+                crate::task::block_gone(&tx, "b")?;
+            }
+            tx.commit()?;
+            let result = gate.join().unwrap();
+            if undo {
+                assert_eq!(result?.0, Start::Agent);
+                assert_eq!(
+                    occupant(&daemon)?.unwrap().5,
+                    i64::try_from(transcript.metadata()?.len())?
+                );
+                assert!(claim(&mut daemon, "r", "b", 43).is_err());
+            } else {
+                assert!(result.is_err());
+                assert!(occupant(&daemon)?.is_none());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_claim_records_the_conversation_it_starts_as_the_gates_process() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = dir.path().join("t.jsonl");
@@ -47,8 +89,11 @@ fn a_claim_records_the_conversation_it_starts_as_the_gates_process() -> Result<(
     let process = |start_position| Process {
         transport: Map::new(),
         instance: "i2".into(),
+        observed_at: now_ms(),
         pid: 42,
+        pid_start: None,
         agent_pid: None,
+        agent_start: None,
         name: Some("claude".into()),
         own_program: false,
         start_position,

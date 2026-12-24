@@ -41,6 +41,7 @@ struct Occupant {
     resumable: bool,
     instance_id: Option<String>,
     pid: i64,
+    pid_start: Option<i64>,
     pid_name: Option<String>,
     previous_pid: Option<i64>,
     own_program: Option<bool>,
@@ -55,7 +56,7 @@ fn occupant(conn: &Connection, state_dir: &Path, block: &str) -> Result<Option<O
         .query_row(
             "SELECT o.runtime, o.native_id, c.transcript, c.settings, c.resumable,
                o.instance_id, o.pid, o.pid_name, o.previous_pid, o.own_program, o.start_position,
-               o.reported_at, o.left_fg_changes
+               o.reported_at, o.left_fg_changes, o.pid_start
              FROM occupant o JOIN conversation c USING (runtime, native_id)
              WHERE o.block_lineage = ?1",
             params![block],
@@ -81,6 +82,7 @@ fn occupant(conn: &Connection, state_dir: &Path, block: &str) -> Result<Option<O
                     resumable: row.get(4)?,
                     instance_id: row.get(5)?,
                     pid: row.get(6)?,
+                    pid_start: row.get(13)?,
                     pid_name: row.get(7)?,
                     previous_pid: row.get(8)?,
                     own_program: row.get(9)?,
@@ -96,6 +98,8 @@ fn occupant(conn: &Connection, state_dir: &Path, block: &str) -> Result<Option<O
 struct LastSeen {
     instance_id: String,
     fg_pid: Option<i64>,
+    fg_start: Option<i64>,
+    missing: bool,
     fg_changes: i64,
     last_exit: Option<i64>,
     status: Option<String>,
@@ -113,13 +117,15 @@ pub(super) fn candidate(
     let seen: Option<LastSeen> = conn
         .query_row(
             "SELECT instance_id, fg_pid, fg_changes, last_exit, status, status_pid, status_name,
-               status_at
+               status_at, fg_start, missing_since IS NOT NULL
              FROM block WHERE lineage = ?1",
             params![block],
             |row| {
                 Ok(LastSeen {
                     instance_id: row.get(0)?,
                     fg_pid: row.get(1)?,
+                    fg_start: row.get(8)?,
+                    missing: row.get(9)?,
                     fg_changes: row.get(2)?,
                     last_exit: row.get(3)?,
                     status: row.get(4)?,
@@ -136,25 +142,26 @@ pub(super) fn candidate(
     if seen.instance_id == instance {
         return Ok(shell("the pane was recorded on this server instance"));
     }
-    let occupant = match occupant(conn, state_dir, block)? {
+    let mut occupant = match occupant(conn, state_dir, block)? {
         Some(o) if o.instance_id.as_deref() == Some(instance) => {
             return reported_first(conn, state_dir, instance, block, &seen, o);
         }
-        occupant => occupant,
-    };
-    let occupant = occupant.filter(|o| {
-        o.instance_id
-            .as_deref()
-            .is_none_or(|i| i == seen.instance_id)
-    });
-    let Some(mut occupant) = occupant else {
-        return Ok(shell(if seen.last_exit.is_some() {
-            "the pane's program had exited"
-        } else {
-            "no conversation recorded"
-        }));
+        Some(o)
+            if o.instance_id
+                .as_ref()
+                .is_none_or(|id| id == &seen.instance_id) =>
+        {
+            o
+        }
+        _ if seen.last_exit.is_some() => return Ok(shell("the pane's program had exited")),
+        _ => return Ok(shell("no conversation recorded")),
     };
     if seen.last_exit.is_none() && seen.fg_pid == Some(occupant.pid) {
+        if matches!((seen.fg_start, occupant.pid_start), (Some(a), Some(b)) if a != b) {
+            return Ok(shell(
+                "another process reused the conversation's process ID",
+            ));
+        }
         let server_gone = server_gone(conn, &seen.instance_id)?;
         return reopen(
             conn,
@@ -247,6 +254,7 @@ fn ran_elsewhere(conn: &Connection, block: &str, occupant: &Occupant) -> Result<
            OR EXISTS (SELECT 1 FROM occupant o JOIN block b ON b.lineage = o.block_lineage
              WHERE o.runtime = ?1 AND o.native_id = ?2 AND o.block_lineage != ?3
                AND b.fg_pid = o.pid AND b.last_exit IS NULL
+               AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start)
                AND (o.instance_id IS NULL OR o.instance_id = b.instance_id))",
         params![
             occupant.runtime.as_str(),

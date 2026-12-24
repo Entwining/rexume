@@ -132,3 +132,38 @@ fn an_acp_agent_is_a_workers_command_with_its_own_separator() {
     assert_eq!(prompt.as_deref(), Some("Review the diff"));
     assert_eq!(command, ["qwen", "--acp"]);
 }
+
+#[test]
+fn remote_start_requires_the_whole_route() {
+    let args = [
+        "rexume",
+        "task",
+        "start",
+        "--key",
+        "run",
+        "--title",
+        "review",
+        "--interactive",
+        "--host",
+        "executor",
+        "--channel-session",
+        "session:00000000-0000-0000-0000-000000000001",
+        "--cwd",
+        "/work",
+        "--revision",
+        "1111111111111111111111111111111111111111",
+        "--keep-pane",
+        "--",
+        "pi",
+        "review",
+    ];
+    assert!(Args::try_parse_from(args).is_ok());
+    for absent in ["--host", "--channel-session", "--cwd", "--revision"] {
+        let mut incomplete = args.to_vec();
+        let Some(index) = incomplete.iter().position(|s| *s == absent) else {
+            panic!("no {absent}")
+        };
+        incomplete.drain(index..index + 2);
+        assert!(Args::try_parse_from(incomplete).is_err(), "{absent}");
+    }
+}

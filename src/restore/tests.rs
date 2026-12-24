@@ -196,17 +196,10 @@ fn worker_pane(store: &Store) -> Result<(String, Option<String>)> {
 
 #[test]
 fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
+    let shell = SHELL.as_str();
     for (shown, screen, focused, detached, refuse, reported, kept) in [
-        (SHELL.as_str(), None, None, None, None, false, None),
-        (
-            SHELL.as_str(),
-            None,
-            Some("b"),
-            Some("a"),
-            None,
-            false,
-            None,
-        ),
+        (shell, None, None, None, None, false, None),
+        (shell, None, Some("b"), Some("a"), None, false, None),
         (
             STARTUP,
             None,
@@ -217,7 +210,7 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
             Some("sleep runs in the pane"),
         ),
         (
-            SHELL.as_str(),
+            shell,
             Some(MOVED_BACK),
             None,
             None,
@@ -226,7 +219,7 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
             Some("typed after the cursor"),
         ),
         (
-            SHELL.as_str(),
+            shell,
             None,
             Some("b"),
             None,
@@ -235,7 +228,7 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
             Some("the worker's pane has focus"),
         ),
         (
-            SHELL.as_str(),
+            shell,
             None,
             None,
             None,
@@ -244,7 +237,7 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
             Some("refused"),
         ),
         (
-            SHELL.as_str(),
+            shell,
             None,
             None,
             None,
@@ -254,7 +247,7 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
         ),
     ] {
         let dir = tempfile::tempdir()?;
-        let (mut store, server, mut rex) = restarted(dir.path(), SHELL.as_str(), shown)?;
+        let (mut store, server, mut rex) = restarted(dir.path(), shell, shown)?;
         server.lock().unwrap().focused = focused;
         server.lock().unwrap().detached.extend(detached);
         server.lock().unwrap().screen = screen;
@@ -282,7 +275,9 @@ fn a_retired_workers_pane_is_closed_unless_it_is_in_use() -> Result<()> {
             restorer.reconcile(&mut rex, &mut store, "i2");
         }
         let Some(kept) = kept else {
-            assert_eq!(worker_pane(&store)?, ("closed".into(), None));
+            // A lost reply leaves closure for reconciliation to confirm.
+            let expected = if detached.is_some() { "kept" } else { "closed" };
+            assert_eq!(worker_pane(&store)?.0, expected);
             assert_eq!(server.lock().unwrap().closed, ["b"]);
             continue;
         };

@@ -1,19 +1,17 @@
-use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result};
 use clap::Subcommand;
 use clap::builder::NonEmptyStringValueParser;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::task;
 
 const BLOCKED: u8 = 3;
 /// The status coreutils `timeout` exits with when its time runs out.
 const TIMED_OUT: u8 = 124;
-const META_LIMIT: usize = 1024;
 
 pub(super) const EXAMPLES: &str = "\
 Examples:
@@ -43,20 +41,38 @@ pub(super) struct Round {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
+    /// Group local delegations and transfer their coordination
+    #[command(subcommand)]
+    Scope(scope::Command),
     /// Register a worker before running it in a detached pane or a background tab
     Start {
         /// Unique request key for this owner, retained even after a failed launch
         #[arg(long)]
         key: String,
+        /// Group this delegation with the work in SCOPE
+        #[arg(long)]
+        scope: Option<String>,
         /// Task title and worker pane label
         #[arg(long, value_parser = NonEmptyStringValueParser::new())]
         title: String,
         /// Worker directory (defaults to this process's working directory)
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Paired Rex host label for a single remote round
+        #[arg(long, requires_all = ["cwd", "revision", "channel_session"])]
+        host: Option<String>,
+        /// Full Git HEAD expected in the executor's working tree
+        #[arg(long, requires = "host")]
+        revision: Option<String>,
+        /// Existing executor session ID for the socket forward only
+        #[arg(long, requires = "host")]
+        channel_session: Option<String>,
         /// Open a background tab with this name instead of a detached pane
         #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
         tab: Option<String>,
+        /// Release a detached run on success without acknowledging its result
+        #[arg(long, requires = "result_file", conflicts_with_all = ["tab", "keep_pane"])]
+        once: bool,
         /// Collect the first turn of an interactive agent
         #[arg(
             long,
@@ -74,6 +90,14 @@ pub(super) enum Command {
         #[arg(last = true, required = true, num_args=1.., value_name="COMMAND")]
         command: Vec<String>,
     },
+    /// Find the task ID reserved by this conversation, even if registration failed
+    Lookup {
+        /// Request key passed to task start
+        #[arg(long)]
+        key: String,
+    },
+    /// Protect a worker's pane from automatic disposal without ending the task
+    Keep(TaskId),
     /// Transfer this task to the recorded conversation in another pane
     Handoff {
         #[command(flatten)]
@@ -92,6 +116,9 @@ pub(super) enum Command {
         /// The Rex block ID of the worker's pane, as REX_BLOCK gives it there
         #[arg(long, value_name = "BLOCK", value_parser = NonEmptyStringValueParser::new())]
         worker: String,
+        /// Group this delegation with the work in SCOPE
+        #[arg(long)]
+        scope: Option<String>,
         /// A short name for the task, shown in notices and in `task list`
         #[arg(long, value_name = "TEXT")]
         title: String,
@@ -121,6 +148,14 @@ pub(super) enum Command {
     },
     /// List this conversation's tasks with their open or latest round
     List,
+    /// Resume remote result delivery from the last receipt without restarting the worker
+    Reconnect {
+        #[command(flatten)]
+        task: TaskId,
+        /// Replace the transport session on the same executor
+        #[arg(long)]
+        channel_session: Option<String>,
+    },
     /// Show one task with a round's result
     Show {
         #[command(flatten)]
@@ -225,55 +260,39 @@ impl Message {
     }
 }
 
-fn meta(value: Option<OsString>) -> Result<String> {
-    let Some(value) = value.filter(|value| !value.is_empty()) else {
-        return Ok("{}".to_owned());
-    };
-    let text = value
-        .into_string()
-        .map_err(|_| anyhow!("REXUME_TASK_META is not UTF-8 text"))?;
-    if text.len() > META_LIMIT {
-        bail!("REXUME_TASK_META is larger than 1 KiB");
-    }
-    serde_json::from_str::<Map<String, Value>>(&text)
-        .context("REXUME_TASK_META is not a JSON object")?;
-    Ok(text)
-}
-
-fn absolute_path(text: &str) -> Result<PathBuf, &'static str> {
-    let path = PathBuf::from(text);
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        Err("not an absolute path")
-    }
-}
-
 pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
     let _locks = locks::acquire(&command, dir)?;
     let value = match command {
+        Command::Scope(command) => return scope::run(dir, command),
         Command::Start {
+            scope,
             key,
             title,
             cwd,
+            host,
+            revision,
+            channel_session,
             tab,
+            once,
             interactive: _,
             result_file,
             keep_pane,
             command,
         } => {
-            let cwd = std::fs::canonicalize(cwd.unwrap_or_else(|| PathBuf::from(".")))
-                .context("cannot resolve worker directory")?;
+            let (cwd, remote) = destination(cwd, host, channel_session, revision)?;
             let meta = meta(std::env::var_os("REXUME_TASK_META"))?;
             let (id, _lock) = locks::reserve(dir)?;
             task::start(
                 dir,
                 &id,
                 &task::Launch {
+                    remote,
                     key: &key,
+                    scope: scope.as_deref(),
                     title: &title,
                     cwd: &cwd,
                     tab: tab.as_deref(),
+                    once,
                     result_file: result_file.as_deref(),
                     keep_pane,
                     command: &command,
@@ -281,8 +300,11 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
                 },
             )
         }
+        Command::Lookup { key } => task::lookup(dir, &key),
+        Command::Keep(task) => task::protect(dir, &task.id),
         Command::Handoff { task, to } => task::handoff(dir, &task.id, &to),
         Command::Add {
+            scope,
             worker,
             title,
             result_file,
@@ -295,6 +317,7 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
                 &id,
                 &task::NewTask {
                     worker: &worker,
+                    scope: scope.as_deref(),
                     title: &title,
                     result_file: result_file.as_deref(),
                     keep_pane,
@@ -303,6 +326,10 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
             )
         }
         Command::List => task::list(dir),
+        Command::Reconnect {
+            task,
+            channel_session,
+        } => task::remote::resume(dir, &task.id, channel_session.as_deref()),
         Command::Show { task, round } => task::show(dir, &task.id, round.round),
         Command::Wait {
             ids,
@@ -345,7 +372,10 @@ fn exit_status(returned: task::Returned) -> u8 {
     }
 }
 
+mod input;
+use input::{absolute_path, destination, meta};
 mod control;
 mod locks;
+mod scope;
 #[cfg(test)]
 mod tests;

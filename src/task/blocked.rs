@@ -11,7 +11,7 @@ use super::notice::{self, Kind};
 use crate::runtime::{InputRequest, InputResponse, Resolution};
 use crate::store::{new_id, now_ms};
 
-const GRACE_MS: i64 = 1000;
+pub(super) const GRACE_MS: i64 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
@@ -65,7 +65,8 @@ pub(super) static RESUME: LazyLock<String> = LazyLock::new(|| {
 pub(super) static ON_PANE: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.id FROM task t JOIN blocked_episode e ON e.task_id = t.id
-         WHERE t.worker_lineage = ?1 AND {OPEN_EPISODE}"
+         WHERE t.worker_lineage = ?1 AND {OPEN_EPISODE}
+           AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id=t.id)"
     )
 });
 
@@ -154,6 +155,19 @@ pub(super) fn follow(
             return Ok(Some(due));
         }
     }
+    begin(tx, id, round, pane, request, now)?;
+    Ok(None)
+}
+
+/// The executor waits out the grace period on its own clock before reporting a block.
+pub(super) fn begin(
+    tx: &Transaction,
+    id: &str,
+    round: Option<i64>,
+    pane: &Pane,
+    request: Option<&InputRequest>,
+    now: i64,
+) -> Result<()> {
     tx.prepare_cached(&BEGIN)?.execute(params![id])?;
     let episode = new_id();
     tx.prepare_cached(
@@ -170,8 +184,7 @@ pub(super) fn follow(
         now,
         request.map(serde_json::to_string).transpose()?
     ])?;
-    notice::write(tx, Kind::Blocked, id, round, now, Some(&episode))?;
-    Ok(None)
+    notice::write(tx, Kind::Blocked, id, round, now, Some(&episode))
 }
 
 pub(super) const UNANSWERED: &str = "SELECT id, input_request FROM blocked_episode

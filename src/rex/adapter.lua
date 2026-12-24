@@ -45,7 +45,8 @@ local function forward(ctx, ev)
     payload = ev.payload,
   })
 end
-for _, name in ipairs({ "client_joined", "session_created", "session_view_changed", "block_closed",
+for _, name in ipairs({ "client_joined", "session_created", "session_destroyed",
+  "session_view_changed", "block_created", "block_closed",
   "terminal.process_changed", "terminal.program_status_changed", "terminal.program_status_removed",
   "terminal.child_exited", "terminal.program_resume_changed" }) do
   rex.on(name, forward)

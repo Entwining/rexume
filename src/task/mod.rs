@@ -7,12 +7,15 @@ mod evidence;
 mod follow;
 mod gone;
 mod handoff;
+pub(crate) mod locks;
 mod notice;
 mod outcome;
 mod output;
 mod queue;
 mod register;
+pub(crate) mod remote;
 mod request;
+pub(crate) mod scope;
 mod snapshot;
 mod start;
 #[cfg(test)]
@@ -35,9 +38,11 @@ use crate::store::Store;
 use caller::{caller, owned};
 use output::shown;
 
-pub use acknowledge::{abandon, ack, release};
+pub use acknowledge::{abandon, ack, protect, release};
 pub use blocked::{EndReason, end_blocked_episodes};
-pub use cleanup::{close_unfocused, held, hold, keep, release_held, retired_workers};
+pub use cleanup::{
+    close_unfocused, held, hold, keep, occupant_changed, release_held, retired_workers,
+};
 pub use control::{answer, cancel};
 pub use evidence::{is_run, is_worker};
 pub use follow::Follow;
@@ -46,7 +51,7 @@ pub use handoff::handoff;
 pub use notice::{orphaned_sends, undelivered};
 pub use register::{MESSAGE_LIMIT, NewTask, add, next, refuse_too_large, send};
 pub use snapshot::sweep as sweep_snapshots;
-pub use start::{Launch, start, worker};
+pub use start::{Launch, Remote, lookup, start, worker};
 pub use wait::{Returned, WaitMode, wait};
 
 pub const VERSION: u32 = 1;
@@ -62,8 +67,13 @@ const OPEN: &str = "r.state IN ('running', 'blocked')";
 
 const COLUMNS: &str = "t.id, t.title, r.round, r.state, t.result_file IS NULL, t.keep_pane,
   l.live_id, r.result_ref, r.note, r.finished_at, r.acked_at, t.pane_state, t.pane_closed_at,
-  t.pane_note, t.released_at, q.id, q.state, q.note, e.started_at, e.kind, e.message, e.id,
-  e.input_request";
+  CASE WHEN EXISTS (SELECT 1 FROM block WHERE lineage = t.worker_lineage AND missing_since IS NOT NULL)
+       THEN 'the pane is missing and may return through Undo' ELSE t.pane_note END,
+  t.released_at, q.id, q.state, q.note, e.started_at, e.kind, e.message, e.id,
+  e.input_request,
+  CASE WHEN r.turn_start IS NOT NULL THEN
+    (SELECT a.round FROM task_round a WHERE a.task_id = t.id AND a.turn_start IS NOT NULL
+     ORDER BY a.turn_start DESC LIMIT 1) END AS latest_turn_round";
 
 static ROUND_REQUEST: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -87,6 +97,7 @@ struct Task {
     id: String,
     title: String,
     round: i64,
+    latest_turn_round: Option<i64>,
     state: String,
     mode: &'static str,
     keep_pane: bool,
@@ -103,6 +114,8 @@ struct Task {
     request: Option<Request>,
     pane: Pane,
     snapshot: snapshot::Snapshots,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote: Option<Value>,
 }
 
 #[derive(Clone, Serialize)]
@@ -148,6 +161,7 @@ impl Task {
             id: row.get(0)?,
             title: row.get(1)?,
             round: row.get(2)?,
+            latest_turn_round: row.get("latest_turn_round")?,
             // An open round is blocked exactly while its task's worker is.
             blocked: worker_blocked.clone().filter(|_| state == "blocked"),
             worker_blocked,
@@ -182,6 +196,7 @@ impl Task {
                 note: row.get(13)?,
             },
             snapshot: snapshot::Snapshots::default(),
+            remote: None,
         })
     }
 }
@@ -237,6 +252,7 @@ pub fn list(state_dir: &Path) -> Result<Value> {
         )?
         .collect::<rusqlite::Result<_>>()?;
     for task in &mut tasks {
+        task.remote = remote::describe(store.conn(), &task.id)?;
         task.unread = unread(store.conn(), store.dir(), &task.id)?;
         task.queued = queue::rounds(store.conn(), &task.id)?;
         task.snapshot = snapshot::shown(store.conn(), store.dir(), &task.id, task.round)?;

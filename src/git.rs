@@ -25,6 +25,15 @@ pub const BUDGET: Duration = Duration::from_secs(5);
 pub const CONTENT_LIMIT: u64 = 64 << 20;
 pub const PATH_LIMIT: usize = 10_000;
 
+pub fn revision(dir: &Path) -> Result<String> {
+    let mut git = Git::new(BUDGET)?;
+    let args = ["rev-parse", "--verify", "HEAD^{commit}"];
+    let head = git
+        .run(Git::git(dir, &[], None), &args, Stdio::null(), false)?
+        .output()?;
+    Ok(text(&head)?.trim_end_matches('\n').to_owned())
+}
+
 pub fn worktree(dir: &Path) -> Result<PathBuf> {
     let mut git = Git::new(BUDGET)?;
     let args = ["rev-parse", "--show-toplevel"];

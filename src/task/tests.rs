@@ -215,6 +215,15 @@ fn shown_distinguishes_the_bound_conversation_from_the_current_status() -> Resul
     let queued = show(Some(2))?;
     assert_eq!(queued["round_created_at"], 80);
     assert_eq!(queued["worker_status"], Value::Null);
+    conn.execute_batch(
+        "UPDATE occupant SET bound_at = reported_at, reported_at = 80, pid_start = 1
+         WHERE block_lineage = 'b';
+         UPDATE block SET fg_start = 1 WHERE lineage = 'b'",
+    )?;
+    assert_eq!(show(None)?["worker_status"], task["worker_status"]);
+    conn.execute_batch("UPDATE block SET fg_start = 2 WHERE lineage = 'b'")?;
+    assert_eq!(show(None)?["worker_status"], Value::Null);
+    conn.execute_batch("UPDATE block SET fg_start = 1 WHERE lineage = 'b'")?;
     conn.execute_batch("UPDATE block SET status_pid = 101 WHERE lineage = 'b'")?;
     assert_eq!(show(None)?["worker_status"], Value::Null);
     conn.execute_batch("UPDATE occupant SET agent_pid = 101 WHERE block_lineage = 'b'")?;

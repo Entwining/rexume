@@ -63,6 +63,9 @@ enum Command {
     Install {
         #[command(flatten)]
         server: Server,
+        /// Accept worker launches over Rex forwards on this machine
+        #[arg(long, conflicts_with = "agents")]
+        remote: bool,
         /// Set up only AGENT, and enable it again after `uninstall --agent` (repeatable)
         ///
         /// The job and the other agents stay as they are.
@@ -188,6 +191,12 @@ enum Command {
         /// The socket of the process registering the worker
         socket: PathBuf,
     },
+    /// Bind a worker on its executor before receiving the command
+    #[command(hide = true)]
+    RemoteWorker {
+        /// Pending launch operation
+        operation: String,
+    },
     /// Become the agent that `rexume acp` runs, in a session of its own
     #[command(hide = true)]
     AcpAgent {
@@ -279,9 +288,16 @@ pub fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<Option<(Value, u8)>> {
     match command {
+        Command::RemoteWorker { operation } => {
+            crate::task::remote::worker(&operation).map(|()| None)
+        }
         Command::Worker { socket } => crate::task::worker(&socket).map(|()| None),
         Command::AcpAgent { command } => acp::exec(&command).map(|()| None),
-        Command::Install { server, agents } => {
+        Command::Install {
+            server,
+            remote,
+            agents,
+        } => {
             server.warn_ignored();
             let dirs = install::Dirs::from_env(&home()?);
             // Only the job takes these, which an install of named agents leaves as it is.
@@ -290,12 +306,16 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
             } else {
                 Default::default()
             };
+            let mut env = dirs.vars();
+            if remote {
+                env.push(("REXUME_REMOTE".into(), "1".into()));
+            }
             let options = install::Install {
                 exe: exe()?,
                 rex,
                 server: address,
                 path: std::env::var("PATH").context("PATH is not set")?,
-                env: dirs.vars(),
+                env,
             };
             install::install(&dirs, &options, &agents, &store::default_dir()?)
                 .map(|value| Some((value, 0)))

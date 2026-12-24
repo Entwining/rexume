@@ -10,7 +10,7 @@ pub(super) struct Caller {
     pub(super) rex: Rex,
     pub(super) instance: String,
     pub(super) asked_at: i64,
-    host: Option<String>,
+    pub(super) host: Option<String>,
     pub(super) block: String,
     pub(super) lineage: String,
     pub(super) runtime: Runtime,
@@ -69,19 +69,23 @@ fn conversation(
 }
 
 impl Caller {
-    pub(super) fn local_process(&mut self, block: &str) -> Result<Value> {
+    pub(super) fn local_pane(&mut self, block: &str) -> Result<(Value, Option<String>)> {
         if let Rex::Cli(cli) = &self.rex
             && block.starts_with("block:")
         {
             let list = cli.call_in(Some(block), "session.list_blocks", &json!({}))?;
-            on_host(&list, block, self.host.as_deref())?;
-            return Ok(cli.block_method(block, "process")?);
+            let window = on_host(&list, block, self.host.as_deref())?;
+            return Ok((cli.block_method(block, "process")?, window));
         }
-        let session = self.local_session(Some(block))?;
-        Ok(self.rex.block_method(&session, block, "process")?)
+        let (session, window) = self.placement(Some(block))?;
+        Ok((self.rex.block_method(&session, block, "process")?, window))
     }
 
-    pub(super) fn local_session(&mut self, block: Option<&str>) -> Result<String> {
+    pub(super) fn local_session(&mut self) -> Result<String> {
+        self.placement(None).map(|(session, _)| session)
+    }
+
+    fn placement(&mut self, block: Option<&str>) -> Result<(String, Option<String>)> {
         let block = block.unwrap_or(&self.block);
         let session = self
             .rex
@@ -90,12 +94,11 @@ impl Caller {
         let list = self
             .rex
             .call("session.list_blocks", &json!({ "session_id": session }))?;
-        on_host(&list, block, self.host.as_deref())?;
-        Ok(session)
+        Ok((session, on_host(&list, block, self.host.as_deref())?))
     }
 }
 
-fn on_host(list: &Value, worker: &str, host: Option<&str>) -> Result<()> {
+fn on_host(list: &Value, worker: &str, host: Option<&str>) -> Result<Option<String>> {
     let block = items(list, "/blocks")
         .iter()
         .find(|b| str_at(b, "/block_id") == Some(worker))
@@ -105,26 +108,26 @@ fn on_host(list: &Value, worker: &str, host: Option<&str>) -> Result<()> {
             "pane {worker} runs on another machine than this Rex server, and a task follows only a worker on this machine"
         );
     }
-    Ok(())
+    Ok(str_at(block, "/window_id").map(str::to_owned))
 }
 
 pub(super) fn owned(conn: &Connection, id: &str, caller: &Caller) -> Result<()> {
-    let owner: Option<(Runtime, String)> = conn
+    let (runtime, native_id, frozen): (Runtime, String, bool) = conn
         .query_row(
-            "SELECT owner_runtime, owner_native_id FROM task WHERE id = ?1",
-            params![id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            "SELECT owner_runtime, owner_native_id, EXISTS (SELECT 1 FROM frozen_task WHERE task_id = ?1)
+             FROM task WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()?;
-    match owner {
-        None => bail!("no task {id}"),
-        Some((runtime, native_id))
-            if runtime != caller.runtime || native_id != caller.native_id =>
-        {
-            bail!("task {id} belongs to another conversation")
-        }
-        Some(_) => Ok(()),
+        .optional()?
+        .with_context(|| format!("no task {id}"))?;
+    if runtime != caller.runtime || native_id != caller.native_id {
+        bail!("task {id} belongs to another conversation");
     }
+    if frozen {
+        bail!("task {id} is frozen for scope handoff");
+    }
+    Ok(())
 }
 
 /// OpenCode's service goes on running every session a TUI showed, after the TUI moved on or

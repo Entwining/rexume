@@ -14,7 +14,13 @@ Your agent starts each worker in its own Rex pane, gives it the task, and gets a
 
 **Watch or take over.** Workers run in the background unless you ask to see them. Ask your agent to show a worker, and it opens the worker's pane in a tab. You can type there like in any other pane.
 
-**When a worker is done,** your agent releases it, and Rexume closes its pane unless someone used it after the worker's answer. To carry on in the pane yourself, ask your agent to keep it.
+**When a worker replies,** “I started the tests” still leaves your agent responsible for collecting the result. Once your agent releases a worker, Rexume closes the pane only if it can verify that nobody has taken it over. Ask your agent to keep the pane before typing there.
+
+**When the subject changes,** a [work scope](cli.md#work-scopes) keeps track of who owns each assignment and what still needs evidence. Your agent can offer the scope to a fresh conversation in a visible tab. Control changes hands only when that conversation accepts, even if the first agent disappears.
+
+**To run a worker elsewhere,** try “Run agy on my laptop and bring the review back here.” With [remote workers](cli.md#remote-workers) enabled, agy uses the laptop's account and files. Make sure the laptop has the commit you want reviewed. Edits on your desktop stay there.
+
+**Before closing a session,** check which panes belong to it. Quitting the Rex app leaves them running. Closing the Rex session from either device closes all its panes, even hidden ones and the one running agy on your laptop. If the review must continue independently, start it in a separate session and check that it has everything it needs.
 
 **If a worker hangs,** no notice comes, because a command that never returns [looks the same as long work](design.md#limits). Ask your agent to check on it.
 
@@ -63,6 +69,7 @@ This prints the task's `id`. Put `--tab Review` before `--interactive` to see th
 | `rexume task cancel ID` | stop the running turn |
 | `rexume task abandon ID` | stop waiting, and leave the worker alone |
 | `rexume task handoff ID --to BLOCK` | give the task to another conversation |
+| `rexume task keep ID` | protect the terminal before taking it over |
 | `rexume task release ID` | finish with the worker, so that its pane can close |
 
 The [command reference](cli.md#task) has the rest, such as registering a worker you started yourself, waiting for several at once, and taking a result from a file.
@@ -158,7 +165,7 @@ These are the ones you may run into. The [design](design.md#limits) lists every 
 - A draft you typed into a finished worker's input box but didn't send is lost when Rexume closes the pane.
 - A background worker your agent never released stays open and comes back after every restart. Find it by its `placement` in `rex block ls -s SESSION --json`, and close it with `rex block close BLOCK`.
 - Your agent mutes a worker's tab so that it doesn't alert you. This needs Remote Control in the Rex app, and doesn't cover an app that attaches later.
-- A worker must run on the same machine as the Rex server.
+- A worker started on another machine supports one round. An interactive remote pane stays open after release. Check it before closing it yourself.
 
 ### Claude Code messages
 

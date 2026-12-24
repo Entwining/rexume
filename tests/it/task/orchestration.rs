@@ -75,14 +75,16 @@ impl Orchestration {
             .unwrap();
             conn.execute(
                 "INSERT INTO occupant (block_lineage, runtime, native_id, pid, reported_at,
-                   transport, start_position)
-                 VALUES (?1, 'claude', ?2, ?3, 0, json_object('messaging_socket', ?4), ?5)",
+                   transport, start_position, instance_id, pid_start, binding_id, bound_at)
+                 SELECT ?1, 'claude', ?2, ?3, 0, json_object('messaging_socket', ?4), ?5,
+                   instance_id, fg_start, ?6, 0 FROM block WHERE lineage = ?1 AND fg_pid = ?3",
                 params![
                     block,
                     native_id,
                     pid,
                     socket.to_string_lossy(),
-                    i64::try_from(start).unwrap()
+                    i64::try_from(start).unwrap(),
+                    uuid::Uuid::now_v7().to_string()
                 ],
             )
             .unwrap();

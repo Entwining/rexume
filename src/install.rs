@@ -93,6 +93,22 @@ pub fn check_followed(state_dir: &Path, command: &[String]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn check_remote(program: &str) -> Result<()> {
+    let dirs = Dirs::from_env(&std::env::home_dir().context("HOME is not set")?);
+    let installed = match program {
+        "pi" => PI_EXTENSION.installed(&dirs)?,
+        "omp" => OMP_EXTENSION.installed(&dirs)?,
+        "agy" => agy::installed(&dirs)?,
+        _ => bail!(
+            "use pi, omp or agy directly for remote interactive workers, or use --result-file"
+        ),
+    };
+    if !installed {
+        bail!("run rexume install --agent {program} on the executor first")
+    }
+    Ok(())
+}
+
 type Outcome = (&'static str, Option<String>);
 
 fn outcomes<const N: usize>(entries: [(&str, Outcome); N]) -> Value {

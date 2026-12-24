@@ -44,10 +44,7 @@ pub fn hand_over(socket: &Path) -> Result<()> {
     let stream = UnixStream::connect(socket)
         .with_context(|| format!("failed to connect to `{}`", socket.display()))?;
     // Before the daemon accepts, the peer is the process that listens on the socket.
-    #[cfg(target_os = "macos")]
-    let listener = getsockopt(&stream, sockopt::LocalPeerPid)?;
-    #[cfg(target_os = "linux")]
-    let listener = getsockopt(&stream, sockopt::PeerCredentials)?.pid();
+    let listener = peer_pid(&stream)?;
     if !is_ancestor(i64::from(listener)) {
         bail!(
             "the process listening on `{}` did not start this relay, so it was not signalled",
@@ -58,6 +55,14 @@ pub fn hand_over(socket: &Path) -> Result<()> {
     bail!(
         "the daemon (pid {listener}) is from a version before this one; it was asked to stop so that its job starts this one"
     )
+}
+
+pub(crate) fn peer_pid(stream: &UnixStream) -> Result<i32> {
+    #[cfg(target_os = "macos")]
+    let pid = getsockopt(stream, sockopt::LocalPeerPid)?;
+    #[cfg(target_os = "linux")]
+    let pid = getsockopt(stream, sockopt::PeerCredentials)?.pid();
+    Ok(pid)
 }
 
 /// Stopping before PID 1 also refuses a listener reported as 0, which Linux reports for a process

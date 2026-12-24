@@ -7,6 +7,7 @@
 //! operation that has a claim is never sent again, and one whose claimant is gone stays unknown.
 
 mod claim;
+pub(crate) use claim::unsettled;
 pub use claim::{Claimed, Winner, close_left, unclaimed};
 #[cfg(test)]
 pub(crate) mod tests;
@@ -81,7 +82,7 @@ pub enum Outcome {
 }
 
 /// What the owner's command prints about an operation.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum State {
     Confirmed {
@@ -191,8 +192,8 @@ impl Operation {
         Ok(())
     }
 
-    /// The operation's state by its files; `None` when it has none. An error when the owner's claim
-    /// holds another option than this answer's, whatever the intent says or is.
+    /// The operation's state by its files; `None` when it has none. A pending intent or
+    /// an owner claim for another option cannot confirm this answer.
     pub fn look(&self) -> Result<Option<Look>> {
         let look = |state, settled| Ok(Some(Look { state, settled }));
         let mut done = self.read::<Done>("done");
@@ -200,7 +201,10 @@ impl Operation {
         let Some(claim) = self.read::<Claim>("claim") else {
             return match (done, self.read::<Intent>("intent")) {
                 (None, None) => Ok(None),
-                (None, Some(Ok(_))) => look(State::Pending, false),
+                (None, Some(Ok(intent))) => {
+                    self.same_option(intent.option.as_deref())?;
+                    look(State::Pending, false)
+                }
                 _ => look(State::Unknown, true),
             };
         };

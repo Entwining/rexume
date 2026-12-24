@@ -35,7 +35,7 @@ const PIPE: Token = 2;
 const ADAPTER: Token = 3;
 const WAL: Token = 4;
 const SERVER_DIR: Token = 5;
-const WAITER_EXIT: Token = 6;
+const PROCESS_EXIT: Token = 1 << 32;
 const EXE: Token = 7;
 const STOP: Token = 8;
 const FIRST_FILE: Token = 1000;
@@ -94,6 +94,11 @@ pub fn run(options: &Options) -> Result<()> {
     }
     for (kind, id) in task::orphaned_sends(&mut store)? {
         log::warn!("{kind} {id}: left mid-send by the previous daemon, now unknown");
+    }
+    if std::env::var("REXUME_REMOTE").as_deref() == Ok("1")
+        && let Err(e) = task::remote::listen(&options.state_dir)
+    {
+        log::warn!("remote execution unavailable: {e:#}");
     }
     let socket = options.state_dir.join("daemon.sock");
     let _ = std::fs::remove_file(&socket);

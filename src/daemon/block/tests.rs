@@ -164,6 +164,14 @@ fn a_worker_still_blocked_with_another_message_stays_in_its_episode() -> Result<
         blocked_on("question", "Which branch?"),
         100,
     )?;
+    let tx = store.write()?;
+    super::set_status(
+        &tx,
+        "b",
+        Some(&json!({"state": "done", "updated_at": "1970-01-01T00:00:01Z"})),
+    )?;
+    tx.commit()?;
+    assert_eq!(status(&store)?.0.as_deref(), Some("blocked"));
     follow.pass(&mut store, None)?;
     assert_eq!(
         observed(&store)?,
@@ -225,6 +233,9 @@ fn only_another_foreground_process_keeps_a_released_workers_pane() -> Result<()>
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT, ANSWER])?;
     let mut store = task_world(dir.path(), transcript.path(), None)?;
+    store.conn().execute_batch(
+        "UPDATE occupant SET instance_id = 'i1', binding_id = 'w', pid_start = 1 WHERE block_lineage = 'b'",
+    )?;
     report(&mut store, "i1", "b", json!({ "state": "done" }), 100)?;
     Follow::default().pass(&mut store, None)?;
     assert_eq!(observed(&store)?.0, "completed");
@@ -233,9 +244,25 @@ fn only_another_foreground_process_keeps_a_released_workers_pane() -> Result<()>
         .execute_batch("UPDATE task_round SET acked_at = 1; UPDATE task SET released_at = 1;")?;
     let retired = [("t".to_owned(), "b".to_owned())];
     assert_eq!(retired_workers(store.conn(), store.dir())?, retired);
-    foreground(&mut store, Some(100), 6)?;
-    foreground(&mut store, Some(100), 7)?;
+    let tx = store.write()?;
+    let same = json!({"pid": 100});
+    for (generation, start) in [(Some(6), 1), (Some(7), 1), (Some(6), 2), (None, 1)] {
+        super::set_foreground(&tx, "b", Some(&same), generation, Some((10, start)))?;
+    }
+    tx.commit()?;
     assert_eq!(retired_workers(store.conn(), store.dir())?, retired);
+    let tx = store.write()?;
+    super::set_foreground(&tx, "b", Some(&same), None, Some((10, 2)))?;
+    assert!(retired_workers(&tx, dir.path())?.is_empty());
+    assert_eq!(
+        tx.query_row(
+            "SELECT fg_changes FROM block WHERE lineage = 'b'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    tx.rollback()?;
     foreground(&mut store, Some(300), 8)?;
     foreground(&mut store, Some(100), 9)?;
     assert!(retired_workers(store.conn(), store.dir())?.is_empty());

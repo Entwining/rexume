@@ -22,7 +22,8 @@ const PANE_WAIT: Duration = Duration::from_secs(30);
 const CLAIM_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) const OPEN_RESTORES: &str = "SELECT id, block_lineage, typed_at, created_at,
-    continuation_state IS NOT NULL FROM restore
+    continuation_state IS NOT NULL, EXISTS (SELECT 1 FROM block b
+      WHERE b.lineage = restore.block_lineage AND b.missing_since IS NOT NULL) FROM restore
   WHERE instance_id = ?1 AND (state IN ('planned', 'typed') OR continuation_state = 'pending')
   ORDER BY created_at";
 pub(crate) const FOREGROUND: &str = "SELECT fg_pid, fg_generation FROM block WHERE lineage = ?1";
@@ -33,6 +34,7 @@ struct Open {
     typed_at: Option<i64>,
     created_at: i64,
     continues: bool,
+    missing: bool,
 }
 
 pub struct Restorer {
@@ -138,6 +140,7 @@ impl Restorer {
                     typed_at: row.get(2)?,
                     created_at: row.get(3)?,
                     continues: row.get(4)?,
+                    missing: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -149,6 +152,11 @@ impl Restorer {
         self.starting
             .retain(|block, _| self.read.contains_key(block));
         for restore in open {
+            if restore.missing {
+                self.starting.remove(&restore.block);
+                self.read.remove(&restore.block);
+                continue;
+            }
             let result = match restore.typed_at {
                 _ if restore.continues => continue_opened(store, &restore),
                 Some(typed_at) => claim_wait(store, &restore, typed_at),
@@ -186,12 +194,12 @@ impl Restorer {
             return Ok(Some(until));
         }
         let Some((session, live)) = located(rex, store, instance, &restore.block)? else {
-            return skip(store, instance, restore, "the pane closed");
+            return self.absent(store, instance, restore, until);
         };
         let pane = pane::read(rex, &session, &live)?;
         let waiting = match &pane {
             Pane::Shell { .. } => None,
-            Pane::Gone => return skip(store, instance, restore, "the pane closed"),
+            Pane::Gone => return self.absent(store, instance, restore, until),
             Pane::Starting => Some(pane::STARTING),
             Pane::Busy(reason) => Some(reason.as_str()),
         };

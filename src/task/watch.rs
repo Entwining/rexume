@@ -33,7 +33,8 @@ pub(super) static WATCHED: LazyLock<String> = LazyLock::new(|| {
            AND (o.instance_id IS NULL OR o.instance_id = b.instance_id)
          LEFT JOIN task_round r ON r.task_id = t.id AND {OPEN}
          LEFT JOIN blocked_episode e ON e.task_id = t.id AND {OPEN_EPISODE}
-         WHERE t.result_file IS NULL AND t.released_at IS NULL AND t.pane_state != 'closed'"
+         WHERE t.result_file IS NULL AND t.released_at IS NULL AND t.pane_state != 'closed'
+           AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id=t.id)"
     )
 });
 

@@ -13,11 +13,14 @@ mod acp;
 mod blocked;
 mod cancel;
 mod detached;
+mod lifecycle;
 mod orchestration;
 mod question;
 mod queue;
 mod release;
+mod remote;
 mod run;
+mod scope;
 mod snapshot;
 mod start;
 

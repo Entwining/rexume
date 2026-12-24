@@ -11,6 +11,26 @@ use crate::store::Store;
 pub(super) const STARTING: &str = "the shell is in canonical mode";
 
 impl Restorer {
+    // A move or a hold can win the race with the read. Only reconciliation
+    // removes the block. Let its next event retry the read, even for the same PID.
+    pub(super) fn absent(
+        &mut self,
+        store: &mut Store,
+        instance: &str,
+        restore: &super::Open,
+        until: i64,
+    ) -> anyhow::Result<Option<i64>> {
+        self.read.remove(&restore.block);
+        if store.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM block WHERE lineage = ?1 AND instance_id = ?2)",
+            params![restore.block, instance],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok((crate::store::now_ms() < until).then_some(until));
+        }
+        super::skip(store, instance, restore, "the pane closed")
+    }
+
     pub(super) fn unchanged(
         &mut self,
         store: &Store,

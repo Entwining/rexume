@@ -1,15 +1,15 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::blocked::{self, EndReason};
+use super::blocked::{self, EndReason, OPEN_EPISODE};
 use super::queue::Queued;
 use super::{
     caller, finished, latest_finished, notice, outcome, owned, round_state, shown, snapshot, turns,
 };
-use crate::runtime::{Resolution, Tracker};
+use crate::runtime::{Resolution, Runtime, Tracker, Turn, control};
 use crate::store::{Store, now_ms};
 
 pub fn abandon(state_dir: &Path, id: &str, round: Option<i64>) -> Result<Value> {
@@ -24,6 +24,7 @@ pub fn abandon(state_dir: &Path, id: &str, round: Option<i64>) -> Result<Value> 
 }
 
 pub(super) fn abandon_round(tx: &Transaction, id: &str, round: Option<i64>) -> Result<i64> {
+    super::remote::local_only(tx, id)?;
     let (round, state) = round_state(tx, id, round)?;
     if finished(&state) {
         bail!("task {id} round {round} has already finished as {state}");
@@ -53,16 +54,96 @@ pub fn ack(state_dir: &Path, id: &str, round: Option<i64>) -> Result<Value> {
     shown(store.conn(), store.dir(), &caller.instance, id, Some(round))
 }
 
+pub fn protect(state_dir: &Path, id: &str) -> Result<Value> {
+    let mut store = Store::open(state_dir)?;
+    let owner = caller(&store)?;
+    let tx = store.write()?;
+    owned(&tx, id, &owner)?;
+    let changed = tx.execute(
+        "UPDATE task SET keep_pane = 1 WHERE id = ?1 AND pane_state = 'open'",
+        [id],
+    )?;
+    if changed == 0 {
+        bail!("cannot protect task {id} unless its pane is open");
+    }
+    tx.commit()?;
+    shown(store.conn(), store.dir(), &owner.instance, id, None)
+}
+
+pub(super) fn settled_controls(conn: &Connection, dir: &Path, task: &str) -> Result<()> {
+    let worker: Option<(Runtime, String)> = conn.query_row(
+        "SELECT t.worker_runtime, t.worker_native_id FROM task t JOIN scope_member m ON m.task_id = t.id
+         WHERE t.id = ?1 AND t.worker_runtime IS NOT NULL AND t.result_file IS NULL
+           AND t.released_at IS NULL",
+        [task], |r| Ok((r.get(0)?,r.get(1)?)),
+    ).optional()?;
+    if let Some((runtime, native_id)) = worker
+        && let Some(operation) = control::unsettled(&runtime.control_dir(dir, &native_id))?
+    {
+        bail!("task {task} has an unsettled control: {operation}");
+    }
+    Ok(())
+}
+
+pub(super) fn can_release(
+    conn: &Connection,
+    task: &str,
+    record: Option<&Tracker>,
+    explicit: bool,
+) -> Result<()> {
+    // A closed pane can leave its last turn open forever. A cancelled turn can leave a
+    // sent request without a receipt. Only task release can retire those records as-is.
+    let active = record
+        .is_some_and(|r| matches!(r.turn(), Turn::Open { .. }) || r.pending_request().is_some());
+    let reason: Option<String> = conn.query_row(
+        &format!("SELECT CASE
+          WHEN EXISTS (SELECT 1 FROM scope_member m LEFT JOIN task child ON child.id = m.task_id
+                       WHERE m.parent_task_id = t.id AND m.dismissed_at IS NULL AND (child.released_at IS NULL OR EXISTS
+                         (SELECT 1 FROM task_round WHERE task_id = child.id AND acked_at IS NULL)))
+            OR EXISTS (SELECT 1 FROM task child WHERE child.owner_runtime = t.worker_runtime
+                       AND child.owner_native_id = t.worker_native_id AND child.released_at IS NULL
+                       AND EXISTS (SELECT 1 FROM scope_member m WHERE m.task_id IN (t.id, child.id)))
+            OR EXISTS (SELECT 1 FROM work_scope s WHERE s.owner_runtime = t.worker_runtime
+                       AND s.owner_native_id = t.worker_native_id AND s.finished_at IS NULL)
+            THEN 'its worker still owns outstanding work'
+          WHEN NOT EXISTS (SELECT 1 FROM scope_member m WHERE m.task_id = t.id) THEN NULL
+          WHEN ?2 AND (NOT ?3 OR t.pane_state != 'closed') THEN 'the worker is still active'
+          WHEN t.result_file IS NOT NULL AND t.pane_state != 'closed'
+            AND EXISTS (SELECT 1 FROM task_round r WHERE r.task_id = t.id AND r.state = 'abandoned')
+            AND NOT EXISTS (SELECT 1 FROM block b WHERE b.lineage = t.worker_lineage
+                            AND (b.instance_id != t.worker_instance_id OR
+                                 (b.last_exit IS NOT NULL AND (b.fg_pid IS NULL OR b.fg_pid IS NOT t.worker_pid))))
+            THEN 'the abandoned run has not exited'
+          WHEN EXISTS (SELECT 1 FROM blocked_episode e WHERE e.task_id = t.id AND {OPEN_EPISODE})
+            THEN 'the worker is blocked'
+          WHEN EXISTS (SELECT 1 FROM request q JOIN task_round r ON r.task_id = q.task_id AND r.round = q.round
+                       WHERE q.task_id = t.id AND q.state NOT IN ('delivered','superseded')
+                         AND NOT (?3 AND r.finished_at IS NOT NULL AND q.state IN ('sent','accepted')))
+            THEN 'a request is unsettled'
+          WHEN EXISTS (SELECT 1 FROM notice WHERE task_id = t.id AND state = 'sending')
+            THEN 'a notice is being sent'
+         END FROM task t
+         WHERE t.id = ?1 AND t.released_at IS NULL"),
+        params![task, active, explicit], |r| r.get::<_, Option<String>>(0),
+    ).optional()?.flatten();
+    if let Some(reason) = reason {
+        bail!("cannot release task {task}: {reason}");
+    }
+    Ok(())
+}
+
 pub fn release(state_dir: &Path, id: &str) -> Result<Value> {
     let mut store = Store::open(state_dir)?;
     let caller = caller(&store)?;
     owned(store.conn(), id, &caller)?;
+    settled_controls(store.conn(), store.dir(), id)?;
     let turns = turns(store.conn(), store.dir(), id)?;
     let tx = store.write()?;
     let round = latest_finished(&tx, id)?;
     if let Some(count @ 1..) = turns.as_ref().map(Tracker::unread) {
         bail!("task {id} has unread turns ({count}); take them with `task next` first");
     }
+    can_release(&tx, id, turns.as_ref(), true)?;
     release_task(&tx, id, turns.as_ref().map_or(&[], Tracker::resolutions))?;
     tx.commit()?;
     snapshot::after(&mut store, id)?;

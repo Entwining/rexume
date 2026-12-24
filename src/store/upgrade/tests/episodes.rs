@@ -52,3 +52,30 @@ fn open_upgrades_the_episodes_and_notices_of_versions_12_to_15_as_they_were() ->
     }
     Ok(())
 }
+
+#[test]
+fn version_16_keeps_launches_and_snapshots_without_granting_a_close() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let conn = Connection::open(dir.path().join("state.db"))?;
+    conn.execute_batch(include_str!("../../../../tests/fixtures/schema-v16.sql"))?;
+    conn.execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at) VALUES ('claude', 'owner', 1, 0);
+         INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage, keep_pane, created_at)
+           VALUES ('t', 'x', 'claude', 'owner', 'b', 0, 0);
+         INSERT INTO task_start VALUES ('claude','owner','k','t');
+         INSERT INTO task_round (task_id, round, state, created_at, finished_at, result, result_ref)
+           VALUES ('t', 1, 'completed', 0, 1, 'answer', 'ref');
+         INSERT INTO snapshot VALUES ('t',1,'before','tree',NULL,0);
+         INSERT INTO notice (id, task_id, round, kind, state, created_at)
+           VALUES ('n','t',1,'finished','pending',1);",
+    )?;
+    drop(conn);
+    let store = Store::open(dir.path())?;
+    assert_eq!(definitions(store.conn())?, fresh()?);
+    let kept: String = store.conn().query_row(
+        "SELECT json_array(request_key, release_on_result, result, finished_binding_id, tree, n.state)
+         FROM task_start JOIN task_round USING(task_id) JOIN snapshot USING(task_id,round)
+         JOIN notice n USING(task_id,round)", [], |row| row.get(0))?;
+    assert_eq!(kept, r#"["k",0,"answer",null,"tree","pending"]"#);
+    Ok(())
+}

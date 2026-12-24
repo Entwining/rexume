@@ -34,9 +34,39 @@ fn a_report_before_the_plan_keeps_the_last_instances_process() -> Result<()> {
     assert_eq!(report("t", "i2", 400, "i1")?, None, "another conversation");
     assert_eq!(report("t", "i3", 500, "i2")?, Some(400));
     assert_eq!(
+        report("t", "i3", 501, "i2")?,
+        None,
+        "a replacement on the new instance"
+    );
+    assert_eq!(
         report("t", "i4", 600, "i4")?,
         None,
         "after the baseline moved the pane"
     );
+    Ok(())
+}
+
+#[test]
+fn a_new_agent_behind_the_same_launcher_starts_a_new_binding() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    let tx = store.write()?;
+    let report = parse(Runtime::Claude, &json!({"session_id": "s"}))?;
+    for (pid, start, position, expected) in [
+        (10, 2, 0, 0),
+        (10, 2, 9, 0),
+        (10, 3, 12, 12),
+        (11, 3, 15, 15),
+    ] {
+        let process = Process {
+            agent_pid: Some(pid),
+            agent_start: Some(start),
+            start_position: position,
+            ..process(100)
+        };
+        record(&tx, "b", Runtime::Claude, &report, &process)?;
+        let saved: i64 = tx.query_row("SELECT start_position FROM occupant", [], |r| r.get(0))?;
+        assert_eq!(saved, expected);
+    }
     Ok(())
 }

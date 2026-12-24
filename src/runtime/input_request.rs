@@ -66,7 +66,7 @@ pub enum Source {
 }
 
 /// How request `id` ended.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resolution {
     pub id: String,
     pub response: InputResponse,

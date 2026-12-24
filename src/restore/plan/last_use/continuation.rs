@@ -22,6 +22,9 @@ pub(super) fn continuation(
     if !server_gone {
         return agent("the server's end was not observed");
     }
+    if seen.missing {
+        return agent("the pane was missing when the server stopped");
+    }
     if occupant.runtime.resumes_turns() {
         return agent("the runtime goes on with a cut-off turn itself");
     }
