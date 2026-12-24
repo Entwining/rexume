@@ -6,7 +6,9 @@ The earliest version tested is agy 1.6.2. Start a turn after switching conversat
 
 ## Changed
 
-The daemon now installs what an agent needs when it starts, as it does after every upgrade: the Pi and omp extensions, the OpenCode and Antigravity CLI plugins, and the skill files, for each of those agents that is set up. An agent you set up later, or one a new version begins to support, no longer needs a second `rexume install`. A file of these that you deleted comes back; `rexume uninstall` removes them for good. Claude Code and Codex still need `rexume install` the first time, since their hooks live in your own settings.
+The daemon now sets up, once, an agent you began to use after `rexume install` or one a new version begins to support: Pi, omp, OpenCode, or Antigravity CLI, with the skill file it reads. Such an agent no longer needs a second `rexume install`. A file of these that you deleted still stays deleted. Claude Code and Codex still need `rexume install` the first time, since their hooks live in your own settings.
+
+`rexume uninstall --agent pi` removes Rexume from one agent and keeps it out across upgrades and later installs, while the daemon and the other agents go on; `rexume install --agent pi` sets it up again. The names are `claude`, `codex`, `pi`, `omp`, `opencode`, and `agy`. `rexume status` lists the disabled agents as `disabled_agents`.
 
 ## Fixed
 

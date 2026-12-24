@@ -144,7 +144,7 @@ fn install_writes_where_the_variables_point_and_nothing_in_the_home() -> anyhow:
     );
     assert_eq!(PI_EXTENSION.install(&dirs)?.0, "created");
     assert!(pi.join("extensions/rexume.ts").is_file());
-    let [(_, agents), (_, claude_skill)] = skill::install(&dirs)?;
+    let [(_, agents), (_, claude_skill)] = skill::install(&dirs, &|_| None)?;
     assert_eq!((agents.0, claude_skill.0), ("created", "created"));
     assert!(claude.join("skills/rexume/SKILL.md").is_file());
     for default in [".claude", ".pi", ".codex"] {
@@ -186,7 +186,7 @@ fn install_skips_a_runtime_whose_directory_it_cannot_resolve() -> anyhow::Result
     );
     assert_eq!(PI_EXTENSION.install(&dirs)?.0, "skipped");
     assert_eq!(claude_plugin::install(&dirs, "/nonexistent")?.0, "skipped");
-    let [(_, agents), (_, claude_skill)] = skill::install(&dirs)?;
+    let [(_, agents), (_, claude_skill)] = skill::install(&dirs, &|_| None)?;
     assert_eq!((agents.0, claude_skill.0), ("skipped", "skipped"));
     assert_eq!(
         std::fs::read_dir(home.path().join(".claude"))?.count()

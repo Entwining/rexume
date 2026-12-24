@@ -60,13 +60,28 @@ enum Command {
     ///
     /// `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `PI_CODING_AGENT_DIR`, when absolute, replace
     /// `~/.claude`, `~/.codex`, and `~/.pi/agent`, and the job passes them on to the daemon.
-    Install(Server),
+    Install {
+        #[command(flatten)]
+        server: Server,
+        /// Set up only AGENT, and enable it again after `uninstall --agent` (repeatable)
+        ///
+        /// The job and the other agents stay as they are.
+        #[arg(long = "agent", value_name = "AGENT")]
+        agents: Vec<install::Agent>,
+    },
     /// Remove what install wrote, keeping the state directory and this executable
     ///
     /// Removes the hooks, each extension and skill stub install wrote, and the job, which stops the
     /// daemon, then the Claude Code plugin, through the `claude` on `PATH`. `~/.local/state/rexume`
     /// keeps the recorded panes, conversations, and task results; delete it to remove them too.
-    Uninstall,
+    Uninstall {
+        /// Remove only AGENT's integration and keep it out (repeatable)
+        ///
+        /// The daemon keeps running and neither it nor a later `install` sets the agent up
+        /// again, until `install --agent AGENT`.
+        #[arg(long = "agent", value_name = "AGENT")]
+        agents: Vec<install::Agent>,
+    },
     /// Follow the Rex server and reopen the conversations of the panes it restores
     ///
     /// The job install writes runs this. It runs until stopped, logs to stderr, and exits at once
@@ -266,22 +281,30 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
     match command {
         Command::Worker { socket } => crate::task::worker(&socket).map(|()| None),
         Command::AcpAgent { command } => acp::exec(&command).map(|()| None),
-        Command::Install(server) => {
+        Command::Install { server, agents } => {
             server.warn_ignored();
             let dirs = install::Dirs::from_env(&home()?);
+            // Only the job takes these, which an install of named agents leaves as it is.
+            let (rex, address) = if agents.is_empty() {
+                (rex_path(server.rex)?, server_address(server.server)?)
+            } else {
+                Default::default()
+            };
             let options = install::Install {
                 exe: exe()?,
-                rex: rex_path(server.rex)?,
-                server: server_address(server.server)?,
+                rex,
+                server: address,
                 path: std::env::var("PATH").context("PATH is not set")?,
                 env: dirs.vars(),
             };
-            install::install(&dirs, &options).map(|value| Some((value, 0)))
+            install::install(&dirs, &options, &agents, &store::default_dir()?)
+                .map(|value| Some((value, 0)))
         }
-        Command::Uninstall => {
+        Command::Uninstall { agents } => {
             let path = std::env::var("PATH").context("PATH is not set")?;
             let dirs = install::Dirs::from_env(&home()?);
-            install::uninstall(&dirs, &path).map(|value| Some((value, 0)))
+            install::uninstall(&dirs, &path, &agents, &store::default_dir()?)
+                .map(|value| Some((value, 0)))
         }
         Command::Daemon { server, state } => {
             server.warn_ignored();

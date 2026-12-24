@@ -138,35 +138,12 @@ pub fn run(options: &Options) -> Result<()> {
 /// each runtime. A runtime missing one is no reason to stop restoring the others.
 fn refresh_integrations(options: &Options) {
     let dirs = &options.dirs;
-    for (extension, refreshed) in install::refresh_extensions(dirs)
-        .into_iter()
-        .chain([("agy plugin", install::refresh_agy(dirs))])
-    {
+    for (what, refreshed) in install::refresh_integrations(dirs, &options.state_dir) {
         match refreshed {
-            Ok(outcome @ ("created" | "updated")) => log::info!("{outcome} the {extension}"),
+            Ok(outcome @ ("created" | "updated")) => log::info!("{outcome} the {what}"),
             Ok(_) => {}
-            Err(e) => log::warn!("failed to refresh the {extension}: {e:#}"),
+            Err(e) => log::warn!("failed to refresh the {what}: {e:#}"),
         }
-    }
-    match install::refresh_claude_plugin(dirs) {
-        Ok("updated") => log::info!("updated the Claude Code plugin"),
-        Ok(_) => {}
-        Err(e) => log::warn!("failed to refresh the Claude Code plugin: {e:#}"),
-    }
-    match install::refresh_skills(dirs) {
-        Ok(refreshed) => {
-            for (key, outcome) in refreshed {
-                if matches!(outcome, "created" | "updated") {
-                    log::info!("{outcome} the skill stub ({key})");
-                }
-            }
-        }
-        Err(e) => log::warn!("failed to refresh the skill stubs: {e:#}"),
-    }
-    match install::refresh_claude_hooks(dirs) {
-        Ok("created") => log::info!("added the Claude Code turn hooks"),
-        Ok(_) => {}
-        Err(e) => log::warn!("failed to add the Claude Code turn hooks: {e:#}"),
     }
     let cli = &options.cli;
     let argv: Vec<String> = std::env::args_os()

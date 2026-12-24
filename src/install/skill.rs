@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 
 use super::dirs::Dir;
 use super::file::physical;
-use super::{Dirs, Outcome, remove_file_and_dir, write};
+use super::{Agent, Dirs, Outcome, remove_file_and_dir, write};
 use crate::skill::STUB;
 
 const WRITTEN_BY: &str = "<!-- Written by `rexume install`";
@@ -15,19 +15,25 @@ struct Target {
     /// Where the skills are, or why install leaves them alone.
     skills: fn(&Dirs) -> Result<PathBuf, String>,
     /// The runtimes that read these skills; the stub is written only when one is set up.
-    runtimes: fn(&Dirs) -> Vec<&Dir>,
+    runtimes: fn(&Dirs) -> Vec<(Agent, &Dir)>,
 }
 
 const TARGETS: [Target; 2] = [
     Target {
         key: "agents_skill",
         skills: |dirs| Ok(dirs.home.join(".agents/skills")),
-        runtimes: |dirs| vec![&dirs.codex, &dirs.pi, &dirs.opencode],
+        runtimes: |dirs| {
+            vec![
+                (Agent::Codex, &dirs.codex),
+                (Agent::Pi, &dirs.pi),
+                (Agent::Opencode, &dirs.opencode),
+            ]
+        },
     },
     Target {
         key: "claude_skill",
         skills: |dirs| dirs.claude.known().map(|claude| claude.join("skills")),
-        runtimes: |dirs| vec![&dirs.claude],
+        runtimes: |dirs| vec![(Agent::Claude, &dirs.claude)],
     },
 ];
 
@@ -68,44 +74,111 @@ fn each<T: Clone>(
     ])
 }
 
-pub(super) fn install(dirs: &Dirs) -> Result<[(&'static str, Outcome); 2]> {
+/// Writes the stub at `path` unless a skill install did not write is there.
+fn write_stub(path: &Path) -> Result<Outcome> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if !is_ours(&text) => {
+            return Ok(("kept", Some("not written by install".to_owned())));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(e).with_context(|| format!("failed to read `{}`", path.display()));
+        }
+    }
+    Ok((write(path, STUB.as_bytes())?, None))
+}
+
+/// `left` is why install leaves an agent alone, if it does. A stub is written when one of the
+/// others that read it is set up.
+pub(super) fn install(
+    dirs: &Dirs,
+    left: &dyn Fn(Agent) -> Option<String>,
+) -> Result<[(&'static str, Outcome); 2]> {
+    install_where(dirs, left, &|_| true)
+}
+
+/// `create` says whether a missing stub is written for the agents that read it.
+fn install_where(
+    dirs: &Dirs,
+    left: &dyn Fn(Agent) -> Option<String>,
+    create: &dyn Fn(&[Agent]) -> bool,
+) -> Result<[(&'static str, Outcome); 2]> {
     each(dirs, skipped, |targets, path| {
-        let runtimes: Vec<Result<&Path, String>> = targets
+        let readers = targets.iter().flat_map(|t| (t.runtimes)(dirs));
+        let readers: Vec<Agent> = readers.map(|(agent, _)| agent).collect();
+        if !path.exists() && !create(&readers) {
+            return Ok(("absent", None));
+        }
+        let mut notes = Vec::new();
+        let mut runtimes = Vec::new();
+        for (agent, dir) in targets.iter().flat_map(|t| (t.runtimes)(dirs)) {
+            match left(agent) {
+                Some(note) => notes.push(note),
+                None => runtimes.push(dir.usable()),
+            }
+        }
+        if runtimes.iter().flatten().any(|r| r.is_dir()) {
+            return write_stub(path);
+        }
+        let missing: Vec<String> = runtimes
             .iter()
-            .flat_map(|t| (t.runtimes)(dirs))
-            .map(Dir::usable)
+            .flatten()
+            .map(|r| format!("`{}`", dirs.show(r)))
             .collect();
-        if !runtimes.iter().flatten().any(|r| r.is_dir()) {
-            let missing: Vec<String> = runtimes
-                .iter()
-                .flatten()
-                .map(|r| format!("`{}`", dirs.show(r)))
-                .collect();
-            let notes = runtimes.iter().filter_map(|r| r.as_ref().err().cloned());
-            let missing = (!missing.is_empty()).then(|| format!("no {}", missing.join(" or ")));
-            let note: Vec<String> = missing.into_iter().chain(notes).collect();
-            return Ok(("skipped", Some(note.join("; "))));
-        }
-        match std::fs::read_to_string(path) {
-            Ok(text) if !is_ours(&text) => {
-                return Ok(("kept", Some("not written by install".to_owned())));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(e).with_context(|| format!("failed to read `{}`", path.display()));
-            }
-        }
-        Ok((write(path, STUB.as_bytes())?, None))
+        let missing = (!missing.is_empty()).then(|| format!("no {}", missing.join(" or ")));
+        let blocked = runtimes.iter().filter_map(|r| r.as_ref().err().cloned());
+        notes.dedup();
+        let note: Vec<String> = missing.into_iter().chain(blocked).chain(notes).collect();
+        Ok(("skipped", Some(note.join("; "))))
     })
 }
 
-pub(super) fn uninstall(dirs: &Dirs) -> Result<[(&'static str, Outcome); 2]> {
-    each(dirs, skipped, |_, path| remove_file_and_dir(path, is_ours))
+/// What an uninstall does to an agent that reads a stub.
+pub(super) enum Reader {
+    Removed,
+    Disabled,
+    Stays,
 }
 
-pub fn refresh_skills(dirs: &Dirs) -> Result<[(&'static str, &'static str); 2]> {
-    Ok(install(dirs)?.map(|(key, (outcome, _))| (key, outcome)))
+/// A stub goes when an agent that reads it is removed and no other that stays is set up.
+pub(super) fn uninstall(
+    dirs: &Dirs,
+    reader: &dyn Fn(Agent) -> Reader,
+) -> Result<[(&'static str, Outcome); 2]> {
+    each(dirs, skipped, |targets, path| {
+        let (mut removed, mut stays) = (false, None);
+        for (agent, dir) in targets.iter().flat_map(|t| (t.runtimes)(dirs)) {
+            match reader(agent) {
+                Reader::Removed => removed = true,
+                Reader::Disabled => {}
+                Reader::Stays => {
+                    if let Ok(dir) = dir.usable()
+                        && dir.is_dir()
+                    {
+                        stays = Some(dir);
+                    }
+                }
+            }
+        }
+        match (removed, stays) {
+            (false, _) => Ok(("kept", Some(super::NOT_SELECTED.to_owned()))),
+            (true, Some(dir)) => Ok(("kept", Some(format!("`{}` reads it", dirs.show(dir))))),
+            (true, None) => remove_file_and_dir(path, is_ours),
+        }
+    })
+}
+
+/// Replaces a stub install wrote, and writes a missing one only for an agent in `new`, which the
+/// daemon has just set up for the first time: any other missing stub is one the user removed.
+pub(super) fn refresh(
+    dirs: &Dirs,
+    enabled: &dyn Fn(Agent) -> bool,
+    new: &[Agent],
+) -> Result<[(&'static str, &'static str); 2]> {
+    let left = |agent| (!enabled(agent)).then(String::new);
+    let create = |readers: &[Agent]| readers.iter().any(|agent| new.contains(agent));
+    Ok(install_where(dirs, &left, &create)?.map(|(key, (outcome, _))| (key, outcome)))
 }
 
 #[cfg(test)]
@@ -125,21 +198,26 @@ mod tests {
         let values =
             |outcomes: [(&'static str, Outcome); 2]| outcomes.map(|(key, (v, _))| (key, v));
         assert_eq!(
-            values(install(&Dirs::new(home))?),
+            values(install(&Dirs::new(home), &|_| None)?),
             [("agents_skill", "created"), ("claude_skill", "created")]
         );
         assert_eq!(std::fs::read_to_string(stub(home, ".claude/skills"))?, STUB);
         assert_eq!(
-            values(install(&Dirs::new(home))?),
+            values(install(&Dirs::new(home), &|_| None)?),
             [("agents_skill", "unchanged"), ("claude_skill", "unchanged")]
         );
         assert_eq!(
-            values(uninstall(&Dirs::new(home))?),
+            values(uninstall(&Dirs::new(home), &|_| Reader::Removed)?),
             [("agents_skill", "removed"), ("claude_skill", "removed")]
         );
         assert!(!home.join(".agents/skills/rexume").exists());
         assert_eq!(
-            refresh_skills(&Dirs::new(home))?,
+            refresh(&Dirs::new(home), &|_| true, &[])?,
+            [("agents_skill", "absent"), ("claude_skill", "absent")],
+            "a removed stub is not written back"
+        );
+        assert_eq!(
+            refresh(&Dirs::new(home), &|_| true, &[Agent::Claude])?,
             [("agents_skill", "created"), ("claude_skill", "created")]
         );
         Ok(())
@@ -169,11 +247,11 @@ mod tests {
         let values =
             |outcomes: [(&'static str, Outcome); 2]| outcomes.map(|(key, (v, _))| (key, v));
         assert_eq!(
-            values(install(&Dirs::new(home))?),
+            values(install(&Dirs::new(home), &|_| None)?),
             [("agents_skill", "updated"), ("claude_skill", "created")]
         );
         assert_eq!(
-            values(uninstall(&Dirs::new(home))?),
+            values(uninstall(&Dirs::new(home), &|_| Reader::Removed)?),
             [("agents_skill", "removed"), ("claude_skill", "removed")]
         );
         for (link, target) in links {
@@ -195,10 +273,13 @@ mod tests {
         let link = home.join(".agents/skills/rexume");
         std::fs::create_dir_all(link.parent().unwrap())?;
         std::os::unix::fs::symlink(&target, &link)?;
-        assert_eq!(install(&Dirs::new(home))?[0].1.0, "updated");
+        assert_eq!(install(&Dirs::new(home), &|_| None)?[0].1.0, "updated");
         assert!(link.is_symlink());
         assert_eq!(std::fs::read_to_string(&file)?, STUB);
-        assert_eq!(uninstall(&Dirs::new(home))?[0].1.0, "removed");
+        assert_eq!(
+            uninstall(&Dirs::new(home), &|_| Reader::Removed)?[0].1.0,
+            "removed"
+        );
         assert!(link.is_symlink() && target.is_dir() && !file.exists());
         Ok(())
     }
@@ -208,7 +289,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let home = home.path();
         let (agents, claude) = (stub(home, ".agents/skills"), stub(home, ".claude/skills"));
-        let (outcome, note) = install(&Dirs::new(home))?[0].1.clone();
+        let (outcome, note) = install(&Dirs::new(home), &|_| None)?[0].1.clone();
         assert_eq!(
             (outcome, note.as_deref()),
             (
@@ -221,7 +302,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".pi/agent"))?;
         std::fs::create_dir_all(claude.parent().unwrap())?;
         std::fs::write(&claude, "the user's own skill\n")?;
-        let [(_, agents_outcome), (_, claude_outcome)] = install(&Dirs::new(home))?;
+        let [(_, agents_outcome), (_, claude_outcome)] = install(&Dirs::new(home), &|_| None)?;
         assert_eq!(agents_outcome.0, "created");
         assert_eq!(
             claude_outcome,
@@ -233,11 +314,12 @@ mod tests {
             format!("---\n---\n{WRITTEN_BY}, by an older version -->\n"),
         )?;
         assert_eq!(
-            refresh_skills(&Dirs::new(home))?,
+            refresh(&Dirs::new(home), &|_| true, &[])?,
             [("agents_skill", "updated"), ("claude_skill", "kept")]
         );
         assert_eq!(std::fs::read_to_string(&agents)?, STUB);
-        let [(_, agents_outcome), (_, claude_outcome)] = uninstall(&Dirs::new(home))?;
+        let [(_, agents_outcome), (_, claude_outcome)] =
+            uninstall(&Dirs::new(home), &|_| Reader::Removed)?;
         assert_eq!((agents_outcome.0, claude_outcome.0), ("removed", "kept"));
         assert_eq!(std::fs::read_to_string(&claude)?, "the user's own skill\n");
         Ok(())

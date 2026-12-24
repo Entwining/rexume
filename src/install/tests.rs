@@ -1,5 +1,8 @@
 use std::io::ErrorKind;
+use std::path::PathBuf;
 
+use super::claude_plugin::refresh as refresh_claude_plugin;
+use super::hook::refresh_claude_hooks;
 use super::*;
 
 fn read(path: &Path) -> Result<Value> {

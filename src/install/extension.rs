@@ -3,15 +3,16 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::dirs::Dir;
-use super::{Dirs, Outcome, refresh_file, remove_file, remove_file_and_dir, write};
+use super::{Agent, Dirs, Outcome, refresh_file, remove_file, remove_file_and_dir, write};
 use crate::runtime::{omp, opencode, pi};
 
 /// Every version of each extension starts with this, whatever follows it on the first line.
 const WRITTEN_BY: &str = "// Written by `rexume install`";
 
 pub(super) struct Extension {
-    name: &'static str,
-    agent: fn(&Dirs) -> &Dir,
+    pub(super) name: &'static str,
+    pub(super) agent: Agent,
+    dir: fn(&Dirs) -> &Dir,
     text: &'static str,
     /// The extension's path in the agent's directory.
     file: &'static str,
@@ -21,21 +22,24 @@ pub(super) struct Extension {
 
 pub(super) const PI_EXTENSION: Extension = Extension {
     name: "Pi extension",
-    agent: |dirs| &dirs.pi,
+    agent: Agent::Pi,
+    dir: |dirs| &dirs.pi,
     text: pi::EXTENSION,
     file: "extensions/rexume.ts",
     own_dir: false,
 };
 pub(super) const OMP_EXTENSION: Extension = Extension {
     name: "omp extension",
-    agent: |dirs| &dirs.omp,
+    agent: Agent::Omp,
+    dir: |dirs| &dirs.omp,
     text: omp::EXTENSION,
     file: "extensions/rexume.ts",
     own_dir: false,
 };
 pub(super) const OPENCODE_PLUGIN: Extension = Extension {
     name: "OpenCode plugin",
-    agent: |dirs| &dirs.opencode,
+    agent: Agent::Opencode,
+    dir: |dirs| &dirs.opencode,
     text: opencode::PLUGIN,
     file: "plugins/rexume/tui.ts",
     own_dir: true,
@@ -47,7 +51,7 @@ impl Extension {
     }
 
     pub(super) fn install(&self, dirs: &Dirs) -> Result<Outcome> {
-        let agent = match (self.agent)(dirs).usable() {
+        let agent = match (self.dir)(dirs).usable() {
             Ok(agent) => agent,
             Err(note) => return Ok(("skipped", Some(note))),
         };
@@ -63,7 +67,7 @@ impl Extension {
     /// Removes an extension an earlier install wrote, also from a directory install now leaves
     /// alone.
     pub(super) fn uninstall(&self, dirs: &Dirs) -> Result<Outcome> {
-        let agent = match (self.agent)(dirs).known() {
+        let agent = match (self.dir)(dirs).known() {
             Ok(agent) => agent,
             Err(note) => return Ok(("skipped", Some(note))),
         };
@@ -76,25 +80,23 @@ impl Extension {
         }
     }
 
-    /// Leaves a file install did not write, which `install` replaces.
-    fn refresh(&self, dirs: &Dirs) -> Result<&'static str> {
-        let Ok(agent) = (self.agent)(dirs).usable() else {
+    /// Leaves a file install did not write, which `install` replaces, and one that is missing
+    /// unless `create`.
+    pub(super) fn refresh(&self, dirs: &Dirs, create: bool) -> Result<&'static str> {
+        let Ok(agent) = (self.dir)(dirs).usable() else {
             return Ok("skipped");
         };
         let refreshed = refresh_file(&self.path(agent), self.text.as_bytes(), |text| {
             text.starts_with(WRITTEN_BY)
         })?;
-        if refreshed != "absent" {
+        if refreshed != "absent" || !create {
             return Ok(refreshed);
         }
         Ok(self.install(dirs)?.0)
     }
 }
 
-pub fn refresh_extensions(dirs: &Dirs) -> [(&'static str, Result<&'static str>); 3] {
-    [PI_EXTENSION, OMP_EXTENSION, OPENCODE_PLUGIN]
-        .map(|extension| (extension.name, extension.refresh(dirs)))
-}
+pub(super) const EXTENSIONS: [Extension; 3] = [PI_EXTENSION, OMP_EXTENSION, OPENCODE_PLUGIN];
 
 #[cfg(test)]
 mod tests {
@@ -103,17 +105,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_daemon_writes_an_extension_unless_the_user_has_one_in_its_place() -> Result<()> {
+    fn the_daemon_writes_a_missing_extension_only_when_asked_and_never_over_the_users() -> Result<()>
+    {
         let home = tempfile::tempdir()?;
         let dirs = Dirs::new(home.path());
         let refresh = || -> Result<Vec<&'static str>> {
-            refresh_extensions(&dirs)
-                .into_iter()
-                .map(|(_, r)| r)
-                .collect()
+            EXTENSIONS.iter().map(|e| e.refresh(&dirs, true)).collect()
         };
-        let path =
-            |extension: &Extension| extension.path((extension.agent)(&dirs).known().unwrap());
+        let path = |extension: &Extension| extension.path((extension.dir)(&dirs).known().unwrap());
         let pi_path = path(&PI_EXTENSION);
         let omp_path = path(&OMP_EXTENSION);
         assert_eq!(refresh()?, ["skipped", "skipped", "skipped"]);
@@ -139,6 +138,15 @@ mod tests {
             inode,
             "a current file is not replaced"
         );
+
+        std::fs::remove_file(&pi_path)?;
+        assert_eq!(
+            PI_EXTENSION.refresh(&dirs, false)?,
+            "absent",
+            "a removed extension is not written back"
+        );
+        assert!(!pi_path.exists());
+        assert_eq!(PI_EXTENSION.refresh(&dirs, true)?, "created");
 
         std::fs::write(&omp_path, "// the user's own extension\n")?;
         assert_eq!(refresh()?, ["unchanged", "kept", "skipped"]);

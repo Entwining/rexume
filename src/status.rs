@@ -47,12 +47,17 @@ pub fn run(state_dir: &Path, dirs: &install::Dirs) -> Result<Value> {
     let claude_hooks_missing = install::missing_claude_hooks(dirs)
         .inspect_err(|e| log::warn!("{e:#}"))
         .ok();
+    let disabled_agents = install::Record::load(state_dir)
+        .inspect_err(|e| log::warn!("{e:#}"))
+        .ok()
+        .map(|record| record.unwrap_or_default().disabled());
     Ok(json!({
         "version": 3,
         "restores": restores,
         "undelivered_notices": notices,
         "epoch_error": epoch_error,
         "claude_hooks_missing": claude_hooks_missing,
+        "disabled_agents": disabled_agents,
     }))
 }
 

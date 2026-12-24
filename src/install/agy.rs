@@ -60,7 +60,7 @@ pub(super) fn install(dirs: &Dirs) -> Result<Outcome> {
     let manifest = write(&dir.join("plugin.json"), MANIFEST.as_bytes())?;
     let result = if manifest == "created" {
         "created"
-    } else if hooks == "unchanged" && skill == "unchanged" {
+    } else if [manifest, hooks, skill] == ["unchanged"; 3] {
         "unchanged"
     } else {
         "updated"
@@ -68,7 +68,11 @@ pub(super) fn install(dirs: &Dirs) -> Result<Outcome> {
     Ok((result, None))
 }
 
-pub fn refresh(dirs: &Dirs) -> Result<&'static str> {
+/// Leaves a plugin that is missing unless `create`.
+pub(super) fn refresh(dirs: &Dirs, create: bool) -> Result<&'static str> {
+    if !create && !dirs.home.join(PLUGIN).join("plugin.json").exists() {
+        return Ok("absent");
+    }
     Ok(install(dirs)?.0)
 }
 
