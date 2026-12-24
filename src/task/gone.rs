@@ -23,6 +23,7 @@ pub(super) static WORKER_ROUNDS: LazyLock<String> = LazyLock::new(|| {
         "SELECT t.id, r.round FROM task t JOIN task_round r ON r.task_id = t.id
          LEFT JOIN conversation c ON c.runtime = t.worker_runtime AND c.native_id = t.worker_native_id
          WHERE t.worker_lineage = ?1 AND {OPEN}
+           AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id = t.id)
            AND (t.result_file IS NOT NULL
                 OR (c.transcript IS NULL
                     AND (t.worker_runtime IS NULL OR t.worker_runtime NOT IN ({recorded}))))"
@@ -32,7 +33,8 @@ pub(super) static WORKER_ROUNDS: LazyLock<String> = LazyLock::new(|| {
 static CUT_OFF_ROUNDS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.id, r.round FROM task t JOIN task_round r ON r.task_id = t.id
-         WHERE {OPEN} AND t.result_file IS NOT NULL AND t.worker_instance_id != ?1"
+         WHERE {OPEN} AND t.result_file IS NOT NULL AND t.worker_instance_id != ?1
+           AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id = t.id)"
     )
 });
 
@@ -50,6 +52,7 @@ static LEFT_TO_SERVER_ROUNDS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.id, r.round FROM task t JOIN task_round r ON r.task_id = t.id
          WHERE t.worker_lineage = ?1 AND {OPEN} AND t.worker_instance_id IS NOT ?2
+           AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id = t.id)
            AND r.created_at < (SELECT MIN(started_at) FROM epoch WHERE instance_id = ?2)
            AND NOT EXISTS (SELECT 1 FROM occupant o
                            WHERE o.instance_id = ?2
@@ -76,6 +79,7 @@ fn bind_reported(tx: &Transaction, lineage: &str) -> Result<()> {
            position = o.start_position
          FROM occupant o
          WHERE o.block_lineage = ?1 AND task.worker_lineage = ?1 AND task.worker_runtime IS NULL
+           AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id = task.id)
            AND o.reported_at >= task.created_at",
         params![lineage],
     )?;

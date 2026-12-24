@@ -10,7 +10,10 @@ use crate::task::Interest;
 
 pub(in crate::task) const SENT: &str = "SELECT n.id, n.state, c.runtime, c.native_id, c.transcript
   FROM notice n JOIN task t ON t.id = n.task_id
-  JOIN conversation c ON c.runtime = t.owner_runtime AND c.native_id = t.owner_native_id
+  LEFT JOIN scope_notice sn ON sn.notice_id = n.id
+  LEFT JOIN scope_transfer x ON x.id = sn.transfer_id
+  JOIN conversation c ON c.runtime = COALESCE(x.from_runtime, t.owner_runtime)
+    AND c.native_id = COALESCE(x.from_native_id, t.owner_native_id)
   WHERE n.state IN ('sent', 'accepted', 'unknown')";
 
 struct OwnerRecord {

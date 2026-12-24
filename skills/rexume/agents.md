@@ -14,7 +14,9 @@ When the agent asks for approval of ordinary work, such as reading a file or lis
 
 When collecting directly from a fullscreen agent, or when capture or stdout cannot return a long answer whole, give each requested turn a distinct absolute Markdown answer-file path in this task's temporary directory and ask for the complete answer there. Read it on the host that wrote it after the turn finishes; a missing or partial file leaves the result uncollected. For an existing session without an answer file, read the matching turn from its verified native session record.
 
-Read-only helpers may share a checkout; serialize writers unless the user asks for isolated worktrees. Commands that read a credential store or open a browser sign-in can each raise an approval or sign-in prompt, and parallel runs stack them on the user, so run them one process at a time across yourself and every helper; launching agents whose sign-in already works is not such a command. State both constraints in the helpers' tasks; they are not sandbox settings.
+Parallelize independent work. Serialize writes to the same checkout or use separate trees. Coordinate only the steps sharing a mutable output, a live desktop or a measurement that needs a quiet machine. A test can still depend on the executable it started. Before duplicating a run, check its owner, inputs and coverage. Keep required independent checks and intentional concurrency.
+
+Commands that read a credential store or open a browser sign-in can stack prompts on the user. Run them one at a time across all participants. Launching already signed-in agents is fine. Tell helpers which resources and approvals they share.
 
 ## Resolve the runtime, model, effort, and cache
 

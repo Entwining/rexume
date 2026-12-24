@@ -31,7 +31,10 @@ pub fn cancel(
 ) -> Result<(Value, State)> {
     let store = Store::open(state_dir)?;
     owned(store.conn(), id, &caller(&store)?)?;
-    let (turn, state) = cancel_turn(&store, id, turn, timeout)?;
+    let (turn, state) = match super::remote::cancel(&store, id, turn, timeout)? {
+        Some(remote) => remote,
+        None => cancel_turn(&store, id, turn, timeout)?,
+    };
     let printed = serde_json::to_value(Cancel {
         version: VERSION,
         task_id: id,
@@ -101,7 +104,10 @@ pub fn answer(
 ) -> Result<(Value, State)> {
     let store = Store::open(state_dir)?;
     owned(store.conn(), id, &caller(&store)?)?;
-    let state = answer_request(&store, id, (request, option), timeout)?;
+    let state = match super::remote::answer(&store, id, request, option, timeout)? {
+        Some(remote) => remote,
+        None => answer_request(&store, id, (request, option), timeout)?,
+    };
     let printed = serde_json::to_value(Answer {
         version: VERSION,
         task_id: id,
@@ -146,7 +152,7 @@ fn answer_request(
 }
 
 /// The request the task's open blocked episode shows its owner.
-fn shown_request(conn: &Connection, id: &str) -> Result<Option<InputRequest>> {
+pub(super) fn shown_request(conn: &Connection, id: &str) -> Result<Option<InputRequest>> {
     Ok(conn
         .query_row(
             &format!("SELECT e.input_request FROM blocked_episode e WHERE e.task_id = ?1 AND {OPEN_EPISODE}"),
@@ -214,7 +220,7 @@ fn carry_out(operation: &Operation, worker: Option<&Worker>, timeout: Duration) 
 const FILES: Token = 0;
 
 /// The operation's state once it is settled, or at `until`.
-fn settle(operation: &Operation, until: Instant) -> Result<State> {
+pub(super) fn settle(operation: &Operation, until: Instant) -> Result<State> {
     let mut queue = Queue::new()?;
     queue.file(operation.dir(), FILES)?;
     loop {

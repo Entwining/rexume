@@ -3,36 +3,16 @@ use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
 use crate::proc;
 use crate::rex::{Cli, require_str, str_at};
 use crate::runtime::{Runtime, agy, claude};
-use crate::store::{Store, ensure_lineage, now_ms};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Own,
-    Inner,
-    Unmarked,
-}
-
-pub struct Report {
-    pub native_id: String,
-    pub role: Role,
-    pub transcript: Option<String>,
-    pub resumable: bool,
-    /// A JSON merge patch (RFC 7396) over the recorded settings.
-    pub settings: Map<String, Value>,
-    /// Measured by the Pi and omp extensions and the OpenCode plugin, whose session goes on while the
-    /// report runs; a Claude Code or Codex hook holds the session until the report ends, so the
-    /// report measures it.
-    pub record_length: Option<u64>,
-}
+use crate::store::{Store, ensure_lineage, new_id, now_ms};
 
 mod parse;
-pub use parse::parse;
+pub use parse::{Report, Role, parse};
 
 pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     // The agent writes the whole input whether or not it is needed; reading it first keeps that
@@ -98,6 +78,7 @@ pub fn bind(
     start_position: u64,
     transport: Map<String, Value>,
 ) -> Result<()> {
+    let observed_at = now_ms();
     let rex = Cli::from_env()?;
     let process = rex.block_method(block, "process")?;
     let Some((foreground, program)) =
@@ -108,6 +89,10 @@ pub fn bind(
         );
     };
     report.settings.extend(runtime.launch_settings(program));
+    let pid = i64::from(foreground);
+    let agent_pid = (foreground != program).then_some(i64::from(program));
+    let pid_start = proc::start_key(pid);
+    let agent_start = agent_pid.and_then(proc::start_key);
     let instance = require_str(&rex.call("server.status", &json!({}))?, "/instance_id")?;
     let mut store = Store::open(state_dir)?;
     let tx = store.write()?;
@@ -120,8 +105,11 @@ pub fn bind(
         &Process {
             transport,
             instance,
-            pid: i64::from(foreground),
-            agent_pid: (foreground != program).then_some(i64::from(program)),
+            observed_at,
+            pid,
+            pid_start,
+            agent_pid,
+            agent_start,
             name: str_at(&process, "/foreground/name").map(str::to_owned),
             own_program: own_program(&process, program),
             start_position,
@@ -174,8 +162,11 @@ pub fn record_length(path: &Path) -> Result<u64> {
 pub struct Process {
     pub transport: Map<String, Value>,
     pub instance: String,
+    pub observed_at: i64,
     pub pid: i64,
+    pub pid_start: Option<i64>,
     pub agent_pid: Option<i64>,
+    pub agent_start: Option<i64>,
     pub name: Option<String>,
     pub own_program: bool,
     pub start_position: u64,
@@ -188,21 +179,82 @@ pub fn record(
     report: &Report,
     process: &Process,
 ) -> Result<()> {
-    let inner = match report.role {
-        Role::Own => false,
-        Role::Inner => true,
-        Role::Unmarked => tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM occupant
-               WHERE block_lineage = ?1 AND pid = ?2 AND (pid_name IS NULL OR pid_name = ?3)
-                 AND (instance_id IS NULL OR instance_id = ?4))",
-            params![lineage, process.pid, process.name, process.instance],
-            |row| row.get(0),
-        )?,
-    };
-    if inner {
+    if report.role == Role::Inner {
         return Ok(());
     }
-    let now = now_ms();
+    let now = process.observed_at;
+    let prior: Option<(bool, bool, bool, bool)> = tx
+        .query_row(
+            "SELECT reported_at > ?2,
+               (instance_id IS NULL OR instance_id = ?3) AND pid = ?4
+                 AND (pid_start IS NULL OR ?5 IS NULL OR pid_start = ?5)
+                 AND agent_pid IS ?6 AND (agent_start IS NULL OR ?7 IS NULL OR agent_start = ?7),
+               pid_name IS NULL OR pid_name IS ?8,
+               instance_id IS ?3 AND runtime = ?9 AND native_id = ?10
+             FROM occupant WHERE block_lineage = ?1",
+            params![
+                lineage,
+                now,
+                process.instance,
+                process.pid,
+                process.pid_start,
+                process.agent_pid,
+                process.agent_start,
+                process.name,
+                runtime.as_str(),
+                report.native_id
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let mut same = false;
+    if let Some((stale, execution, name, conversation)) = prior {
+        if report.role == Role::Unmarked && execution && name {
+            return Ok(());
+        }
+        same = execution && conversation;
+        if !same {
+            crate::task::occupant_changed(tx, lineage, &process.instance, now)?;
+        }
+        if stale {
+            // A delayed report can reveal a switch away and back between two identical reports.
+            // Keep the latest settings and recipient, but revoke the earlier binding's close.
+            if !same {
+                tx.execute(
+                    "UPDATE occupant SET binding_id = ?1, bound_at = reported_at, previous_pid = NULL
+                     WHERE block_lineage = ?2 AND instance_id = ?3 AND bound_at <= ?4",
+                    params![new_id(), lineage, process.instance, now],
+                )?;
+            }
+            return Ok(());
+        }
+    }
+    save(tx, lineage, runtime, report, process, same)
+}
+
+fn save(
+    tx: &Transaction,
+    lineage: &str,
+    runtime: Runtime,
+    report: &Report,
+    process: &Process,
+    same: bool,
+) -> Result<()> {
+    let now = process.observed_at;
+    // A new server can accept reports before the daemon notices the old one's end.
+    tx.execute(
+        "UPDATE block SET reopened_elsewhere = 1
+         WHERE instance_id != ?1 AND reopened_elsewhere = 0 AND lineage IN (
+             SELECT block_lineage FROM occupant WHERE runtime = ?2 AND native_id = ?3
+               AND block_lineage != ?4 AND reported_at <= ?5)",
+        params![
+            process.instance,
+            runtime.as_str(),
+            report.native_id,
+            lineage,
+            now
+        ],
+    )?;
     // The update patches with the report's own settings: `excluded.settings` is the inserted
     // value, which no longer holds the `null`s that remove a key.
     tx.execute(
@@ -210,7 +262,8 @@ pub fn record(
            VALUES (?1, ?2, ?3, ?4, json_patch('{}', ?5), ?6)
          ON CONFLICT (runtime, native_id) DO UPDATE SET
            transcript = COALESCE(excluded.transcript, transcript), resumable = excluded.resumable,
-           settings = json_patch(settings, ?5), reported_at = excluded.reported_at",
+           settings = json_patch(settings, ?5), reported_at = excluded.reported_at
+         WHERE reported_at <= excluded.reported_at",
         params![
             runtime.as_str(),
             report.native_id,
@@ -225,20 +278,23 @@ pub fn record(
         .transpose()?;
     tx.execute(
         "INSERT INTO occupant (block_lineage, runtime, native_id, instance_id, pid, pid_name,
-           agent_pid, own_program, transport, start_position, reported_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+           agent_pid, own_program, transport, start_position, reported_at, pid_start, agent_start,
+           binding_id, bound_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?11)
          ON CONFLICT (block_lineage) DO UPDATE SET
-           start_position = CASE
-             WHEN (runtime, native_id, pid) = (excluded.runtime, excluded.native_id, excluded.pid)
-               AND instance_id IS excluded.instance_id THEN start_position
-             ELSE excluded.start_position END,
-           left_fg_changes = CASE
-             WHEN (runtime, native_id, pid) = (excluded.runtime, excluded.native_id, excluded.pid)
-               AND instance_id IS excluded.instance_id THEN left_fg_changes END,
+           start_position = CASE WHEN ?15 THEN start_position ELSE excluded.start_position END,
+           left_fg_changes = CASE WHEN ?15 THEN left_fg_changes END,
+           binding_id = CASE WHEN ?15 AND pid_start IS excluded.pid_start
+             AND agent_start IS excluded.agent_start THEN COALESCE(binding_id, excluded.binding_id)
+             ELSE excluded.binding_id END,
+           bound_at = CASE WHEN ?15 THEN COALESCE(bound_at, reported_at) ELSE excluded.bound_at END,
+           pid_start = excluded.pid_start, agent_start = excluded.agent_start,
            previous_pid = CASE
              WHEN (runtime, native_id) != (excluded.runtime, excluded.native_id) THEN NULL
-             WHEN instance_id IS excluded.instance_id THEN previous_pid
-             WHEN instance_id = (SELECT instance_id FROM block WHERE lineage = ?1) THEN pid END,
+             WHEN ?15 THEN previous_pid
+             WHEN instance_id != excluded.instance_id AND EXISTS (
+               SELECT 1 FROM block WHERE lineage = ?1 AND block.instance_id = occupant.instance_id
+                 AND (fg_start IS NULL OR pid_start IS NULL OR fg_start = pid_start)) THEN pid END,
            runtime = excluded.runtime, native_id = excluded.native_id,
            instance_id = excluded.instance_id, pid = excluded.pid, pid_name = excluded.pid_name,
            agent_pid = excluded.agent_pid, own_program = excluded.own_program,
@@ -255,6 +311,10 @@ pub fn record(
             transport,
             i64::try_from(process.start_position)?,
             now,
+            process.pid_start,
+            process.agent_start,
+            new_id(),
+            same,
         ],
     )?;
     Ok(())

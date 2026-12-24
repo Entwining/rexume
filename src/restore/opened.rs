@@ -29,7 +29,8 @@ pub(crate) const OPENED_HERE: &str = "SELECT r.start, r.runtime FROM restore r J
 
 /// The conversation's process in the planned pane, and whether it can take a prompt now.
 pub(crate) const RECIPIENT: &str = "SELECT r.runtime, r.native_id, r.plan, r.note, o.transport,
-    o.native_id IS NOT NULL, b.instance_id = r.instance_id AND b.fg_pid = o.pid,
+    o.native_id IS NOT NULL, b.instance_id = r.instance_id AND b.fg_pid = o.pid
+      AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start),
     COALESCE(b.status IN ('working', 'blocked'), 0)
   FROM restore r
   LEFT JOIN occupant o ON o.block_lineage = r.block_lineage AND o.instance_id = r.instance_id

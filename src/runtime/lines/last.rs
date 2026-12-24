@@ -3,7 +3,21 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::super::{Runtime, Turn};
-use super::Lines;
+use super::{Lines, Taken, Tracker};
+
+impl Tracker {
+    /// A completed parent turn can still leave a subagent waiting for permission.
+    pub fn unused_since(runtime: Runtime, record: &Path, cursor: u64) -> Result<bool> {
+        let mut tracker = Self::new(runtime, record, cursor, Taken::default(), None);
+        tracker.update()?;
+        Ok(tracker.lines.identity.is_some()
+            && !tracker.lines.skipped
+            && !tracker.replaced()
+            && !tracker.stopped_at_request()
+            && tracker.chosen().is_none()
+            && tracker.turn() == Turn::None)
+    }
+}
 
 /// `None` when a whole line after `cursor` was not JSON: that line may be what ended the turn.
 pub fn last_turn(runtime: Runtime, transcript: &Path, cursor: u64) -> Result<Option<Turn>> {

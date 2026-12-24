@@ -52,17 +52,26 @@ CREATE INDEX IF NOT EXISTS epoch_instance ON epoch (instance_id, id);
 -- `last_exit` is the exit code of the program the terminal started (Rex's child_exited), which a
 -- pane reports once, or -1 when a signal ended it; it is attributed to a task by the pane having
 -- that program as its foreground when the task was registered. `fg_changes` counts the times the
--- daemon found the foreground process ID different from the one it had recorded, a foreground that
+-- daemon found a different foreground process, a foreground that
 -- appeared or went included, or the exit of an occupant's `agent_pid`, since the row came to its
 -- instance; a report about the same process, as when it changes directory or a client starts
 -- receiving the terminal's output, does not count.
 -- `fg_generation` is Rex's count of its process_changed events for the terminal, which moves on
 -- those reports too, so it serves only to drop a report older than the one recorded and to tell a
 -- waiting restore that the pane was reported again.
+-- `fg_start` distinguishes reuse of `fg_pid` on this instance. Process start keys are kernel
+-- start values (microseconds on macOS, ticks since boot on Linux), NULL when unavailable.
+-- `session_id` and `window_id` are the last observed placement, retained through a possible
+-- Undo. A known session with no window means detached. `child_pid` is the local process Rex
+-- started for the terminal, used to wake a check when a hidden session stops. `missing_since`
+-- and `missing_instance_id` record when and on which server a pane was first missing.
+-- That server can be newer than the last foreground recorded above. `reopened_elsewhere`
+-- means another pane reported this conversation on a later server before this pane returned.
 CREATE TABLE IF NOT EXISTS block (
   lineage        TEXT    PRIMARY KEY,
   instance_id    TEXT    NOT NULL,
   fg_pid         INTEGER,
+  fg_start       INTEGER,
   fg_generation  INTEGER,
   fg_changes     INTEGER NOT NULL DEFAULT 0,
   status         TEXT,
@@ -71,8 +80,15 @@ CREATE TABLE IF NOT EXISTS block (
   status_pid     INTEGER,
   status_name    TEXT,
   status_at      INTEGER,
-  last_exit      INTEGER
+  last_exit      INTEGER,
+  session_id     TEXT,
+  window_id      TEXT,
+  child_pid      INTEGER,
+  missing_since  INTEGER,
+  missing_instance_id TEXT,
+  reopened_elsewhere INTEGER NOT NULL DEFAULT 0 CHECK (reopened_elsewhere IN (0, 1))
 ) STRICT;
+CREATE INDEX IF NOT EXISTS block_session ON block (instance_id, session_id);
 
 -- Which live Rex ID stands for which lineage on one server instance, bound the first time the
 -- daemon, a hook, or a task command sees the ID there (store::ensure_lineage). A resource the
@@ -152,14 +168,22 @@ CREATE TABLE IF NOT EXISTS conversation (
 -- off `pid`, so that a count that has not moved since shows that no other process took the pane's
 -- foreground after it; NULL while the process has not left the foreground since it was recorded,
 -- and before version 11.
+-- `pid_start` and `agent_start` are the process start keys for `pid` and `agent_pid`.
+-- `binding_id` identifies one execution of one conversation here, including across repeated
+-- reports. `bound_at` dates its first report, `reported_at` the latest. Older rows have neither
+-- a binding ID nor a first report time.
 CREATE TABLE IF NOT EXISTS occupant (
   block_lineage     TEXT    PRIMARY KEY,
   runtime           TEXT    NOT NULL,
   native_id         TEXT    NOT NULL,
   instance_id       TEXT,
   pid               INTEGER NOT NULL,
+  pid_start         INTEGER,
   pid_name          TEXT,
   agent_pid         INTEGER,
+  agent_start       INTEGER,
+  binding_id        TEXT,
+  bound_at          INTEGER,
   previous_pid      INTEGER,
   own_program       INTEGER CHECK (own_program IN (0, 1)),
   transport         TEXT    CHECK (transport IS NULL OR json_type(transport) = 'object'),
@@ -338,6 +362,8 @@ CREATE INDEX IF NOT EXISTS task_worker_conversation ON task (worker_runtime, wor
 -- `finished_fg_changes` is NULL when the pane was not recorded, and for a round finished before
 -- version 10 unless its pane's `fg_generation` was recorded then and has not moved since: whether
 -- a program ran there is unknown.
+-- `finished_binding_id` records the worker conversation's binding when the round ended. NULL
+-- for older rounds and when no matching execution was known. Neither authorizes disposal.
 -- `acked_at`: when the owner acknowledged the result. `result_ref` is the record ID of an
 -- interactive worker's answer (for Claude Code, agy and omp, the ID of the `stop` or `end` line that
 -- ends its turn in their record; for OpenCode, its message ID; for `acp`, the turn's number), or a
@@ -355,6 +381,7 @@ CREATE TABLE IF NOT EXISTS task_round (
   finished_instance_id TEXT,
   finished_status_at   INTEGER,
   finished_fg_changes  INTEGER,
+  finished_binding_id  TEXT,
   acked_at             INTEGER,
   created_at           INTEGER NOT NULL,
   turn_start           INTEGER,
@@ -608,14 +635,126 @@ CREATE TABLE IF NOT EXISTS archive (
 -- A caller reserves its request key before asking Rex to create a worker. Keep the original
 -- identity across handoff and the reservation across archival. A missing task can mean the
 -- launcher died before binding a pane. Reusing the key must never run the program again.
+-- A detached file run with release_on_result releases on successful collection. Its answer
+-- and finished notice still belong to the owner until acknowledged.
 CREATE TABLE IF NOT EXISTS task_start (
   owner_runtime   TEXT NOT NULL,
   owner_native_id TEXT NOT NULL,
   request_key     TEXT NOT NULL CHECK (length(CAST(request_key AS BLOB)) BETWEEN 1 AND 128),
   task_id         TEXT NOT NULL UNIQUE,
+  release_on_result INTEGER NOT NULL DEFAULT 0 CHECK (release_on_result IN (0, 1)),
   PRIMARY KEY (owner_runtime, owner_native_id, request_key)
 ) STRICT;
 
+-- A named coordinator owns the work and its direct tasks. Each accepted replacement
+-- increments generation. Only explicit finish seals the scope against new work.
+CREATE TABLE IF NOT EXISTS work_scope (
+  id              TEXT PRIMARY KEY,
+  goal            TEXT NOT NULL,
+  coordinator     TEXT NOT NULL,
+  owner_runtime   TEXT NOT NULL,
+  owner_native_id TEXT NOT NULL,
+  generation      INTEGER NOT NULL DEFAULT 1 CHECK (generation > 0),
+  finished_at     INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS work_scope_owner ON work_scope (owner_runtime, owner_native_id);
+
+-- Membership starts at reservation for a launch and survives task archival. A parent
+-- attributes a delegation without granting its own owner control over the child.
+-- dismissed_at retires only an unregistered reservation, never its deduplication key.
+CREATE TABLE IF NOT EXISTS scope_member (
+  task_id        TEXT PRIMARY KEY,
+  scope_id       TEXT NOT NULL REFERENCES work_scope (id),
+  parent_task_id TEXT REFERENCES scope_member (task_id),
+  dismissed_at   INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS scope_members ON scope_member (scope_id, parent_task_id);
+CREATE INDEX IF NOT EXISTS scope_children ON scope_member (parent_task_id);
+
+-- The latest revision of an item names the coordinator's next action, a trigger to
+-- check, or an explicit outcome. Keep prior evidence and the responsible generation.
+CREATE TABLE IF NOT EXISTS scope_item (
+  scope_id   TEXT NOT NULL REFERENCES work_scope (id),
+  item       TEXT NOT NULL,
+  revision   INTEGER NOT NULL,
+  generation INTEGER NOT NULL,
+  state      TEXT NOT NULL CHECK (state IN ('open', 'waiting', 'resolved')),
+  detail     TEXT NOT NULL,
+  evidence   TEXT,
+  PRIMARY KEY (scope_id, item, revision)
+) STRICT;
+
+-- A prepared offer freezes dispatch. The recipient must accept from the named local
+-- conversation in the verified pane. Keep the receipt after either side ends the offer.
+-- incoming records assignments the outgoing coordinator owes to other owners. Those
+-- owners retain their rights and no such assignment moves with this scope.
+CREATE TABLE IF NOT EXISTS scope_transfer (
+  id                TEXT PRIMARY KEY,
+  scope_id          TEXT NOT NULL REFERENCES work_scope (id),
+  generation        INTEGER NOT NULL,
+  from_runtime      TEXT NOT NULL,
+  from_native_id    TEXT NOT NULL,
+  from_name         TEXT NOT NULL,
+  to_runtime        TEXT NOT NULL,
+  to_native_id      TEXT NOT NULL,
+  to_lineage        TEXT NOT NULL,
+  to_name           TEXT NOT NULL,
+  context           TEXT NOT NULL,
+  incoming          TEXT NOT NULL DEFAULT '[]' CHECK (json_type(incoming) = 'array'),
+  state             TEXT NOT NULL DEFAULT 'prepared' CHECK (state IN ('prepared', 'accepted', 'aborted')),
+  decided_at        INTEGER,
+  CHECK ((state = 'prepared') = (decided_at IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS scope_offer ON scope_transfer (scope_id) WHERE state = 'prepared';
+
+-- Test the same fence when a command, the queue or the sender claims work.
+CREATE VIEW IF NOT EXISTS frozen_task AS
+  SELECT m.task_id FROM scope_member m JOIN scope_transfer x ON x.scope_id = m.scope_id
+  WHERE x.state = 'prepared';
+
+-- A notice already sent still needs a receipt from the original conversation.
+CREATE TABLE IF NOT EXISTS scope_notice (
+  notice_id   TEXT PRIMARY KEY REFERENCES notice (id) ON DELETE CASCADE,
+  transfer_id TEXT NOT NULL REFERENCES scope_transfer (id)
+) STRICT;
+
+-- The layout host's single-round worker. The route names the executor's immutable
+-- binding and paired label. Only the session carrying the socket can change.
+-- cursor is the last applied receipt. A note suspends the channel after a disconnect.
+-- The conversation and current turn are scoped to that host, never local foreign keys.
+CREATE TABLE IF NOT EXISTS remote_task (
+  task_id    TEXT PRIMARY KEY REFERENCES task (id) ON DELETE CASCADE,
+  route      TEXT NOT NULL CHECK (json_type(route) = 'object'),
+  cursor     INTEGER NOT NULL DEFAULT 0 CHECK (cursor >= 0),
+  note       TEXT,
+  native_id  TEXT,
+  turn       TEXT
+) STRICT;
+
+-- Executor's immutable launch claim, including the two Rex instances, operation,
+-- process birth, local block, directory, revision and program. No argv or transcript.
+-- Only unfinished claims are observed. An operation survives result collection.
+CREATE TABLE IF NOT EXISTS remote_execution (
+  operation TEXT PRIMARY KEY,
+  task_id   TEXT NOT NULL UNIQUE,
+  lineage   TEXT NOT NULL,
+  binding   TEXT NOT NULL CHECK (json_type(binding) = 'object'),
+  file      TEXT,
+  ended_at  INTEGER
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS remote_execution_open
+  ON remote_execution (lineage) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS remote_execution_file
+  ON remote_execution (file) WHERE ended_at IS NULL;
+
+-- Ordered executor evidence. The terminal event and ended_at commit together.
+CREATE TABLE IF NOT EXISTS remote_receipt (
+  operation TEXT NOT NULL REFERENCES remote_execution (operation),
+  sequence  INTEGER NOT NULL CHECK (sequence > 0),
+  event     TEXT NOT NULL CHECK (json_valid(event)),
+  PRIMARY KEY (operation, sequence)
+) STRICT, WITHOUT ROWID;
+
 -- 'rexu' in ASCII, which Store::open checks before it uses a database.
 PRAGMA application_id = 0x72657875;
-PRAGMA user_version = 16;
+PRAGMA user_version = 17;

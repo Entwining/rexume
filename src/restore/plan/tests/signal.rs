@@ -40,6 +40,21 @@ fn planned(store: &Store) -> Result<Candidate> {
 }
 
 #[test]
+fn a_reused_foreground_pid_cannot_continue_the_old_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = cancelled(dir.path(), Some(6))?;
+    store
+        .conn()
+        .execute_batch("UPDATE occupant SET pid_start = 1; UPDATE block SET fg_start = 1")?;
+    assert_eq!(planned(&store)?.start, Start::Continue);
+    store
+        .conn()
+        .execute_batch("UPDATE block SET fg_start = 2")?;
+    assert_eq!(planned(&store)?.start, Start::Shell);
+    Ok(())
+}
+
+#[test]
 fn a_turn_the_ending_signal_cancelled_continues() -> Result<()> {
     // No signal's end, one before the turn's `working` status, and one after it.
     for (signal_at, start) in [

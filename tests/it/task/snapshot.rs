@@ -29,7 +29,7 @@ fn git_command(dir: &Path) -> Command {
     git
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = git_command(dir).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}");
     String::from_utf8(output.stdout)

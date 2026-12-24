@@ -19,6 +19,14 @@ fn blocked(worker: &Worker) -> String {
         { "id": "no", "name": "Reject", "kind": "reject_once" }
     ]);
     assert_eq!(request["options"], options);
+    // The permission can arrive before Rex's first foreground report.
+    wait_until("Rex to report the ACP host in the foreground", WAIT, || {
+        query::<i64>(
+            &worker.world.state,
+            "SELECT b.fg_pid FROM block b JOIN occupant o ON o.block_lineage = b.lineage
+             WHERE o.runtime = 'acp' AND b.fg_pid = o.pid",
+        )
+    });
     request["id"].as_str().unwrap().to_owned()
 }
 

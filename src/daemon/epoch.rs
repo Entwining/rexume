@@ -7,7 +7,7 @@ use rusqlite::params;
 use serde_json::json;
 
 use super::view::View;
-use super::{ADAPTER, Daemon, Exit, FIRST_FILE, PIPE, WAITER_EXIT, WAL};
+use super::{ADAPTER, Daemon, Exit, FIRST_FILE, PIPE, PROCESS_EXIT, WAL};
 use crate::restore::Restorer;
 use crate::rex::{Pipe, Rex, str_at};
 use crate::runtime::Runtime;
@@ -94,6 +94,44 @@ impl Daemon<'_> {
         Ok(())
     }
 
+    // Calls made while listing a session can themselves buffer a close or Undo.
+    // Drain those events before the restores and task pass act on the view.
+    fn sync_view(
+        &mut self,
+        rex: &mut Rex,
+        view: &mut View,
+        follow: &mut Follow,
+    ) -> Result<Option<bool>> {
+        let mut recorded = false;
+        loop {
+            let (events, ended) = pipe_of(rex).events();
+            let mut exited = std::mem::take(&mut view.exited);
+            for event in &events {
+                match str_at(event, "/event") {
+                    Some("child_exited") => exited = true,
+                    Some("session_view_changed") => follow.view_changed(),
+                    _ => {}
+                }
+                recorded |= view.handle(&mut self.store, event)?;
+            }
+            if ended {
+                return Ok(None);
+            }
+            // The baseline or the previous flush may have seen an exit just
+            // before a close. Collect the result before forgetting the terminal.
+            if exited {
+                follow.evaluate_open(&mut self.store, &mut Interest::default())?;
+            }
+            if view.flush(rex, &mut self.store)? {
+                follow.view_changed();
+                recorded = true;
+            }
+            if !pipe_of(rex).pending() {
+                return Ok(Some(recorded));
+            }
+        }
+    }
+
     fn observe_epoch(&mut self, rex: &mut Rex, instance: &str) -> Result<()> {
         let gate = vec![
             self.options.exe.to_string_lossy().into_owned(),
@@ -101,12 +139,12 @@ impl Daemon<'_> {
             "--state-dir".to_owned(),
             self.options.state_dir.to_string_lossy().into_owned(),
         ];
-        let mut follow = Follow::default();
+        let mut follow = Follow::new(self.options.cli.clone());
         follow.instance_started(&mut self.store, instance)?;
         let mut restorer = Restorer::new(gate);
-        restorer.start(rex, &mut self.store, instance)?;
+        let handled = restorer.start(rex, &mut self.store, instance)?;
         let mut view = View::new(instance);
-        view.baseline(rex, &mut self.store)?;
+        view.baseline(rex, &mut self.store, handled)?;
         {
             let tx = self.store.write()?;
             store::sweep(&tx, instance)?;
@@ -115,6 +153,9 @@ impl Daemon<'_> {
         // Taken before the first restores read the state, so that a hook's commit between that read
         // and the loop, such as the report of a conversation Rex resumed, still wakes them.
         let mut version = self.store.data_version()?;
+        if self.sync_view(rex, &mut view, &mut follow)?.is_none() {
+            return Ok(());
+        }
         restorer.reconcile(rex, &mut self.store, instance);
         // After the first restores so as not to delay them; the next epoch retries what fails here.
         if let Err(e) = archive::sweep(&mut self.store, instance, now_ms()) {
@@ -128,25 +169,11 @@ impl Daemon<'_> {
         }
         let mut follow_due = true;
         loop {
-            let (events, ended) = pipe_of(rex).events();
             // `data_version` misses this connection's own commits, so `recorded` wakes the
             // restores for a pane change recorded here.
-            let mut recorded = false;
-            for event in &events {
-                if str_at(event, "/event") == Some("session_view_changed") {
-                    follow.view_changed();
-                }
-                match view.handle(&mut self.store, event) {
-                    Ok(changed) => recorded |= changed,
-                    Err(e) => log::error!(
-                        "event {}: {e:#}",
-                        str_at(event, "/event").unwrap_or("an unnamed event")
-                    ),
-                }
-            }
-            if ended {
+            let Some(recorded) = self.sync_view(rex, &mut view, &mut follow)? else {
                 return Ok(());
-            }
+            };
             follow_due |= recorded;
             let now = Instant::now();
             let changed = self.store.data_version()?;
@@ -156,14 +183,19 @@ impl Daemon<'_> {
                 || changed != version
             {
                 version = changed;
+                if std::mem::take(&mut view.planned) {
+                    restorer.wake();
+                }
                 restorer.reconcile(rex, &mut self.store, instance);
                 follow_due = true;
             }
-            view.flush(rex, &mut self.store)?;
             if follow_due || follow.deadline().is_some_and(|at| at <= now) {
                 follow_due = false;
                 match follow.pass(&mut self.store, Some((rex, instance))) {
-                    Ok(interest) => follow_due = self.register(interest)?,
+                    Ok(mut interest) => {
+                        interest.pids.extend(view.children());
+                        follow_due = self.register(interest, &mut view)?;
+                    }
                     Err(e) => log::error!("task pass failed: {e:#}"),
                 }
             }
@@ -174,18 +206,19 @@ impl Daemon<'_> {
                 restorer.deadline(),
                 restorer.probe_deadline(),
                 follow.deadline(),
+                view.deadline(),
             ]
             .into_iter()
             .flatten()
             .min();
-            match self.sleep_until(deadline)? {
+            match self.sleep_until(deadline, &mut view)? {
                 Some(woken) => follow_due = woken,
                 None => return Ok(()),
             }
         }
     }
 
-    fn sleep_until(&mut self, deadline: Option<Instant>) -> Result<Option<bool>> {
+    fn sleep_until(&mut self, deadline: Option<Instant>, view: &mut View) -> Result<Option<bool>> {
         let mut follow_due = false;
         for fired in self.wait(deadline.map(|at| at.saturating_duration_since(Instant::now())))? {
             match fired.token {
@@ -194,14 +227,18 @@ impl Daemon<'_> {
                     return Ok(None);
                 }
                 WAL => self.store.settle()?,
-                token if token == WAITER_EXIT || token >= FIRST_FILE => follow_due = true,
+                token if token >= PROCESS_EXIT => {
+                    view.child_exited(i64::try_from(token - PROCESS_EXIT)?);
+                    follow_due = true;
+                }
+                token if token >= FIRST_FILE => follow_due = true,
                 _ => {}
             }
         }
         Ok(Some(follow_due))
     }
 
-    fn register(&mut self, interest: Interest) -> Result<bool> {
+    fn register(&mut self, interest: Interest, view: &mut View) -> Result<bool> {
         let mut again = false;
         self.files.retain(|path, token| {
             let keep = interest.files.contains(path);
@@ -237,7 +274,10 @@ impl Daemon<'_> {
             self.queue.forget_exit(*pid);
         }
         for pid in &interest.pids {
-            if !self.pids.contains(pid) && !self.queue.exit(*pid, WAITER_EXIT)? {
+            if !self.pids.contains(pid)
+                && !self.queue.exit(*pid, PROCESS_EXIT + u64::try_from(*pid)?)?
+            {
+                view.child_exited(*pid);
                 again = true;
             }
         }

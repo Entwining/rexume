@@ -26,29 +26,30 @@ pub(super) fn from(tx: &Transaction, version: i64) -> Result<()> {
     } else {
         Vec::new()
     };
-    if version < 7 {
-        to_v7(tx, version)?;
+    if version < 5 {
+        blocked_episodes(tx)?;
     }
-    // From version 10 on, rebuilding `task_round` would cascade into the recorded episodes.
-    // Version 11 changed `occupant`, version 12 `notice` and `blocked_episode`, dropping the
-    // episode's `round`, which its notice also records, versions 13 and 14 `occupant`, version 14
-    // the states and columns of `restore`, and version 16 `blocked_episode`, which `notice`
-    // references.
-    let changed: &[&str] = match version {
-        ..10 => &[
-            "restore",
-            "notice",
-            "request",
-            "task_round",
-            "task",
-            "epoch",
-            "block",
-            "occupant",
-        ],
-        10..14 => &["restore", "notice", "blocked_episode", "occupant"],
-        _ => &["notice", "blocked_episode"],
-    };
-    rebuild(tx, changed)?;
+    if version < 7 {
+        tx.execute_batch("DROP TABLE restore_slot; DROP TABLE restore_op; DROP TABLE session;")?;
+    }
+    rebuild(tx, version)?;
+    if version < 3 {
+        date_instances(tx)?;
+    }
+    // If the other pane is gone, only a report after the observed shutdown proves a takeover.
+    tx.execute_batch(
+        "UPDATE block SET reopened_elsewhere = 1
+         WHERE EXISTS (
+           SELECT 1 FROM occupant o JOIN conversation c USING (runtime, native_id)
+           WHERE o.block_lineage = block.lineage AND (
+             EXISTS (SELECT 1 FROM occupant other
+                     WHERE other.runtime = o.runtime AND other.native_id = o.native_id
+                       AND other.block_lineage != o.block_lineage AND other.instance_id != block.instance_id
+                       AND other.reported_at >= o.reported_at)
+             OR (c.reported_at > o.reported_at AND c.reported_at > (
+                   SELECT CASE WHEN end_reason = 'server_gone' THEN ended_at END
+                   FROM epoch WHERE instance_id = block.instance_id ORDER BY id DESC LIMIT 1))))",
+    )?;
     for (task, round, started_at) in blocked {
         carry_episode(tx, &task, round, started_at)?;
     }
@@ -66,32 +67,7 @@ pub(super) fn from(tx: &Transaction, version: i64) -> Result<()> {
     Ok(())
 }
 
-fn to_v7(tx: &Transaction, version: i64) -> Result<()> {
-    if version < 5 {
-        blocked_episodes(tx)?;
-    }
-    tx.execute_batch("DROP TABLE restore_slot; DROP TABLE restore_op; DROP TABLE session;")?;
-    match version {
-        1 => from_v1(tx)?,
-        2 => rebuild(tx, &["notice", "request", "task_round", "task"])?,
-        3 => {
-            return rebuild(
-                tx,
-                &[
-                    "notice",
-                    "request",
-                    "task_round",
-                    "occupant",
-                    "epoch",
-                    "block",
-                ],
-            );
-        }
-        4 => return rebuild(tx, &["notice", "request", "task_round", "epoch", "block"]),
-        5 => return rebuild(tx, &["epoch", "block"]),
-        _ => return rebuild(tx, &["block"]),
-    }
-    rebuild(tx, &["occupant", "epoch", "block"])?;
+fn date_instances(tx: &Transaction) -> Result<()> {
     // A row from before version 3 takes the instance an epoch was observing at the time, which is
     // the server `task add` or the report reached. Only an epoch whose end is known dates it: one
     // the server's end closed, or one the next epoch, on the same instance, followed. A daemon that
@@ -115,24 +91,43 @@ fn to_v7(tx: &Transaction, version: i64) -> Result<()> {
     Ok(())
 }
 
-/// `tables` lists each table before the tables it references: dropping a referenced table first
-/// would cascade into the rows that reference it.
-fn rebuild(tx: &Transaction, tables: &[&str]) -> Result<()> {
-    for table in tables {
+// Copy each changed table once, children before parents so a drop cannot cascade.
+fn rebuild(tx: &Transaction, version: i64) -> Result<()> {
+    let mut tables = vec!["block", "occupant", "notice"];
+    if version >= 2 {
+        tables.push("request");
+    }
+    if version >= 10 {
+        tables.extend(["snapshot", "blocked_episode"]);
+    }
+    tables.push("task_round");
+    if version < 10 {
+        tables.extend(["task", "epoch"]);
+    }
+    if (7..14).contains(&version) {
+        tables.push("restore");
+    }
+    if version >= 15 {
+        tables.push("task_start");
+    }
+    for table in &tables {
         tx.execute_batch(&format!(
             "CREATE TEMP TABLE old_{table} AS SELECT * FROM main.{table}; DROP TABLE main.{table};"
         ))?;
     }
     tx.execute_batch(SCHEMA)?;
-    for table in tables.iter().rev() {
-        let columns: Vec<String> = tx
-            .prepare(&format!(
-                "SELECT name FROM pragma_table_info('old_{table}', 'temp')
-                 WHERE name IN (SELECT name FROM pragma_table_info('{table}', 'main'))"
-            ))?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let columns = columns.join(", ");
+    for table in tables.into_iter().rev() {
+        if version == 1 && table == "task" {
+            from_v1(tx)?;
+            continue;
+        }
+        let columns: String = tx.query_row(
+            "SELECT group_concat(name, ', ') FROM pragma_table_info('old_' || ?1, 'temp')
+             WHERE name IN (SELECT name FROM pragma_table_info(?1, 'main'))
+               AND NOT (?2 = 1 AND ?1 = 'notice' AND name IN ('sent_at', 'delivered_at'))",
+            params![table, version],
+            |row| row.get(0),
+        )?;
         tx.execute_batch(&format!(
             "INSERT INTO main.{table} ({columns}) SELECT {columns} FROM temp.old_{table};
              DROP TABLE temp.old_{table};"
@@ -144,17 +139,7 @@ fn rebuild(tx: &Transaction, tables: &[&str]) -> Result<()> {
 /// A task whose latest version 1 round is unbound binds the conversation that reports next and
 /// reads its record from the start, where the answers earlier rounds took stay taken. Acknowledging
 /// the latest round released only a disposable worker; a `--keep-pane` worker took further rounds.
-/// Children are dropped before their parents so that no foreign key cascades.
 fn from_v1(tx: &Transaction) -> Result<()> {
-    tx.execute_batch(
-        "CREATE TEMP TABLE v1_task AS SELECT * FROM main.task;
-         CREATE TEMP TABLE v1_round AS SELECT * FROM main.task_round;
-         CREATE TEMP TABLE v1_notice AS SELECT * FROM main.notice;
-         DROP TABLE main.notice;
-         DROP TABLE main.task_round;
-         DROP TABLE main.task;",
-    )?;
-    tx.execute_batch(SCHEMA)?;
     tx.execute_batch(
         "INSERT INTO main.task (id, title, owner_runtime, owner_native_id, worker_lineage,
            worker_pid, result_file, keep_pane, worker_runtime, worker_native_id, position,
@@ -164,19 +149,10 @@ fn from_v1(tx: &Transaction) -> Result<()> {
            CASE WHEN l.worker_runtime IS NULL THEN 0 ELSE l.cursor END,
            CASE WHEN t.keep_pane = 0 THEN l.acked_at END,
            t.pane_state, t.pane_note, t.pane_closed_at, t.created_at
-         FROM v1_task t
-         LEFT JOIN v1_round l ON l.task_id = t.id
-           AND l.round = (SELECT MAX(round) FROM v1_round WHERE task_id = t.id);
-         INSERT INTO main.task_round (task_id, round, waiter_pid, state, note, finished_at,
-           finished_status_at, finished_fg_changes, acked_at, created_at, result_ref, result)
-         SELECT task_id, round, waiter_pid, state, note, finished_at, finished_status_at,
-           finished_fg_changes, acked_at, created_at, result_ref, result
-         FROM v1_round;
-         INSERT INTO main.notice (id, task_id, round, kind, state, note, created_at)
-         SELECT id, task_id, round, kind, state, note, created_at FROM v1_notice;
-         DROP TABLE temp.v1_notice;
-         DROP TABLE temp.v1_round;
-         DROP TABLE temp.v1_task;",
+         FROM old_task t
+         LEFT JOIN old_task_round l ON l.task_id = t.id
+           AND l.round = (SELECT MAX(round) FROM old_task_round WHERE task_id = t.id);
+         DROP TABLE temp.old_task;",
     )?;
     Ok(())
 }

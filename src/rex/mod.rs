@@ -91,11 +91,23 @@ impl Rex {
     }
 
     pub fn block_session(&mut self, block: &str) -> Result<Option<String>> {
-        let reply = self.call(
+        resolved_session(&self.resolve_block(block)?, block)
+    }
+
+    pub fn resolve_block(&mut self, block: &str) -> Result<Value, CallError> {
+        self.call(
             "target.resolve",
             &json!({ "kinds": ["block"], "queries": [block] }),
-        )?;
-        resolved_session(&reply, block)
+        )
+    }
+
+    pub fn listed_block(&mut self, session: &str, block: &str) -> Result<Value> {
+        let list = self.call("session.list_blocks", &json!({ "session_id": session }))?;
+        items(&list, "/blocks")
+            .iter()
+            .find(|entry| str_at(entry, "/block_id") == Some(block))
+            .cloned()
+            .ok_or_else(|| anyhow!("Rex did not list {block} in {session}"))
     }
 }
 
@@ -128,7 +140,7 @@ impl Cli {
         })
     }
 
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut command = Command::new(&self.bin);
         command
             .arg("--autostart=false")
@@ -235,11 +247,10 @@ pub fn items<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
 }
 
 /// `session.list_blocks` lists detached blocks too, which `session.view` leaves out.
-pub fn listed_blocks(list: &Value) -> Vec<String> {
+pub fn listed_blocks(list: &Value) -> impl Iterator<Item = (&str, Option<&str>)> {
     items(list, "/blocks")
         .iter()
-        .filter_map(|block| str_at(block, "/block_id").map(str::to_owned))
-        .collect()
+        .filter_map(|block| Some((str_at(block, "/block_id")?, str_at(block, "/window_id"))))
 }
 
 pub fn root_status(status: &Value) -> Option<&Value> {

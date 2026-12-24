@@ -18,7 +18,8 @@ pub(super) static PENDING: LazyLock<String> = LazyLock::new(|| {
 });
 
 pub(super) const WORKER: &str = "SELECT t.worker_runtime, t.worker_native_id, o.transport,
-    e.ended_at IS NULL AND e.instance_id = b.instance_id AND b.fg_pid = o.pid
+    e.ended_at IS NULL AND e.instance_id = b.instance_id AND b.missing_since IS NULL AND b.fg_pid = o.pid
+           AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start)
       AND (o.instance_id IS NULL OR o.instance_id = b.instance_id),
     b.status IN ('working', 'blocked'), o.start_position, l.live_id, COALESCE(o.agent_pid, o.pid)
   FROM task t
@@ -33,6 +34,7 @@ pub(super) static CLAIM: LazyLock<String> = LazyLock::new(|| {
     format!(
         "UPDATE request SET state = 'sending', sent_at = ?2, attempts = attempts + 1
          WHERE id = ?1 AND state = 'pending'
+           AND NOT EXISTS (SELECT 1 FROM frozen_task f WHERE f.task_id = request.task_id)
            AND EXISTS (SELECT 1 FROM task_round r
                        WHERE r.task_id = request.task_id AND r.round = request.round AND {OPEN})"
     )

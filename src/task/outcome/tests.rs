@@ -8,7 +8,7 @@ use crate::task::follow::Follow;
 use crate::task::gone::block_gone;
 use crate::task::register::{Kind, Started, start_round};
 use crate::task::tests::{ANSWER, ANSWER_2, PROMPT, PROMPT_2, record, task_world};
-use crate::task::unread;
+use crate::task::{shown, unread};
 
 const ANSWER_3: &str = r#"{"event":"stop","prompt_id":"p3","id":"m3","answer":"Sent."}"#;
 
@@ -92,6 +92,7 @@ fn a_request_round_takes_only_the_turn_that_took_its_request_in() -> Result<()> 
     transcript.flush()?;
     follow.pass(&mut store, None)?;
     assert_eq!(rounds(&store)?[1].0, "running");
+    assert!(shown(store.conn(), dir.path(), "i1", "t", None)?["latest_turn_round"].is_null());
     let id: String = store.conn().query_row(
         "UPDATE request SET state = 'sent' RETURNING id",
         [],
@@ -111,6 +112,13 @@ fn a_request_round_takes_only_the_turn_that_took_its_request_in() -> Result<()> 
     start(&mut store, &NEXT)?;
     follow.pass(&mut store, None)?;
     assert_eq!(rounds(&store)?[2], completed("Again."));
+    // Round three collected a turn that predates the answer to the request.
+    let late = shown(store.conn(), dir.path(), "i1", "t", None)?;
+    assert_eq!(late["round"], 3);
+    assert_eq!(late["latest_turn_round"], 2);
+    let newer = shown(store.conn(), dir.path(), "i1", "t", Some(2))?;
+    assert_eq!(newer["result"], "Sent.");
+    assert_eq!(newer["latest_turn_round"], 2);
     let position: i64 = store
         .conn()
         .query_row("SELECT position FROM task", [], |row| row.get(0))?;

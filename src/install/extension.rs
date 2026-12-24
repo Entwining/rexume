@@ -46,6 +46,11 @@ pub(super) const OPENCODE_PLUGIN: Extension = Extension {
 };
 
 impl Extension {
+    pub(super) fn installed(&self, dirs: &Dirs) -> Result<bool> {
+        let dir = (self.dir)(dirs).usable().map_err(anyhow::Error::msg)?;
+        Ok(std::fs::read(self.path(dir))? == self.text.as_bytes())
+    }
+
     fn path(&self, agent: &Path) -> PathBuf {
         agent.join(self.file)
     }

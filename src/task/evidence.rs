@@ -29,7 +29,8 @@ pub(super) const AGY_IDLE: &str =
      LEFT JOIN restore r ON r.block_lineage = b.lineage AND r.instance_id = b.instance_id
        AND r.runtime = o.runtime AND r.native_id = o.native_id
      WHERE t.id = ?1 AND b.status = 'idle' AND b.status_at IS NOT NULL
-       AND b.status_pid = o.pid AND b.fg_pid = o.pid";
+       AND b.status_pid = o.pid AND b.fg_pid = o.pid
+           AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start)";
 
 pub(super) fn update(
     conn: &Connection,

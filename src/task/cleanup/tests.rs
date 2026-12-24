@@ -1,16 +1,21 @@
 use std::io::Write as _;
 
 use super::*;
+use crate::runtime::Runtime;
 use crate::runtime::claude;
 use crate::task::tests::{ANSWER, PROMPT, record, task_world, turn_record};
+
+mod binding;
 
 fn released_worker(dir: &Path, transcript: &Path) -> Result<Store> {
     let store = task_world(dir, transcript, None)?;
     let position = i64::try_from(std::fs::metadata(transcript)?.len())?;
     store.conn().execute_batch(
         "UPDATE block SET status = 'idle', status_at = 90 WHERE lineage = 'b';
+         UPDATE occupant SET instance_id = 'i1', binding_id = 'w', pid_start = 1 WHERE block_lineage = 'b';
          UPDATE task_round SET state = 'completed', result = 'Done.', result_ref = 'm1', finished_at = 100,
            finished_instance_id = 'i1', finished_status_at = 90, finished_fg_changes = 0, turn_start = 0,
+           finished_binding_id = 'w',
            acked_at = 120;",
     )?;
     store.conn().execute(
@@ -29,6 +34,43 @@ fn released_run(dir: &Path) -> Result<Store> {
          UPDATE task SET released_at = 120;",
     )?;
     Ok(store)
+}
+
+#[test]
+fn a_hold_suspends_both_selection_and_a_close_already_selected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = released_run(dir.path())?;
+    assert_eq!(due(store.conn())?, ["t"]);
+    store.conn().execute(
+        "UPDATE block SET missing_since = 200 WHERE lineage = 'b'",
+        [],
+    )?;
+    assert!(due(store.conn())?.is_empty());
+    assert!(!hold(&mut store, "t")?);
+    store.conn().execute(
+        "UPDATE block SET missing_since = NULL WHERE lineage = 'b'",
+        [],
+    )?;
+    assert!(hold(&mut store, "t")?);
+    Ok(())
+}
+
+#[test]
+fn a_remote_result_can_arrive_before_rex_reports_the_exit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = released_run(dir.path())?;
+    store.conn().execute_batch(
+        "INSERT INTO remote_task (task_id, route) VALUES ('t', '{}');
+         UPDATE block SET last_exit = NULL WHERE lineage = 'b';",
+    )?;
+    assert!(due(store.conn())?.is_empty());
+    assert!(!hold(&mut store, "t")?);
+    store
+        .conn()
+        .execute("UPDATE block SET last_exit = 0 WHERE lineage = 'b'", [])?;
+    assert_eq!(due(store.conn())?, ["t"]);
+    assert!(hold(&mut store, "t")?);
+    Ok(())
 }
 
 #[test]

@@ -24,7 +24,8 @@ pub(super) const REPORTED: &str = "its turns were taken or reported before it wa
 pub(in crate::task) static PENDING: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT n.id, n.kind, t.id, t.title, n.round, nr.state, nr.note, w.waiter_pid, n.created_at,
-           l.live_id, q.state, r.round, ep.kind, t.result_file IS NULL, ep.input_request
+           l.live_id, q.state, r.round, ep.kind, t.result_file IS NULL
+             AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id=t.id), ep.input_request
          FROM notice n JOIN task t ON t.id = n.task_id
          LEFT JOIN task_round nr ON nr.task_id = n.task_id AND nr.round = n.round
          LEFT JOIN task_round r ON r.task_id = n.task_id AND {OPEN}
@@ -99,11 +100,15 @@ pub(in crate::task) fn send_due(
             interest.pids.insert(pid);
             continue;
         }
-        let Some(owner) = ready_owner(store.conn(), &due.task)? else {
+        if ready_owner(store.conn(), &due.task)?.is_none() {
             continue;
-        };
+        }
         let composed = compose(store, &due)?;
         let tx = store.write()?;
+        // An unsent notice may have moved to a new coordinator during composition.
+        let Some(owner) = ready_owner(&tx, &due.task)? else {
+            continue;
+        };
         let claimed = match &composed {
             Some((_, unread_end)) => {
                 claim(&tx, &due.notice, due.waiter, *unread_end, due.open_round)?
@@ -252,10 +257,14 @@ pub(in crate::task) const READY_OWNER: &str =
   JOIN block b ON b.lineage = o.block_lineage
   JOIN epoch e ON e.id = (SELECT MAX(id) FROM epoch)
   WHERE t.id = ?1 AND e.ended_at IS NULL AND e.instance_id = b.instance_id AND b.fg_pid = o.pid
+           AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start)
+    AND b.missing_since IS NULL
     AND (o.instance_id IS NULL OR o.instance_id = b.instance_id)
+    AND NOT EXISTS (SELECT 1 FROM frozen_task WHERE task_id = t.id)
     AND (b.status IS NULL OR b.status NOT IN ('working', 'blocked'))
     AND NOT EXISTS (SELECT 1 FROM task s JOIN notice n ON n.task_id = s.id
                     WHERE s.owner_runtime = o.runtime AND s.owner_native_id = o.native_id
+                      AND NOT EXISTS (SELECT 1 FROM scope_notice sn WHERE sn.notice_id = n.id)
                       AND n.state IN ('sending', 'sent', 'accepted') AND n.sent_at > b.status_at)
   ORDER BY o.reported_at DESC LIMIT 1";
 

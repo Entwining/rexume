@@ -11,10 +11,11 @@ use super::{caller, finished, latest_finished, owned, round_state, shown, snapsh
 use super::{notice, queue};
 use crate::store::{Store, ensure_lineage, new_id, now_ms};
 
-mod worker;
-use worker::{occupant_of, refuse_shared_result, refuse_taken};
+pub(super) mod worker;
+use worker::{Pane, refuse_shared_result, refuse_taken};
 
 pub struct NewTask<'a> {
+    pub scope: Option<&'a str>,
     pub worker: &'a str,
     pub title: &'a str,
     pub result_file: Option<&'a Path>,
@@ -29,14 +30,7 @@ pub fn add(state_dir: &Path, id: &str, new: &NewTask) -> Result<Value> {
     shown(store.conn(), store.dir(), &caller.instance, id, None)
 }
 
-pub(super) fn register(
-    store: &mut Store,
-    caller: &mut super::caller::Caller,
-    new: &NewTask,
-    id: &str,
-    gate_pid: Option<i64>,
-) -> Result<()> {
-    let process = caller.local_process(new.worker)?;
+fn check_foreground(new: &NewTask, process: &Value, gate_pid: Option<i64>) -> Result<Option<i64>> {
     let foreground = process.pointer("/foreground/pid").and_then(Value::as_i64);
     if new.result_file.is_some()
         && foreground.is_none()
@@ -58,6 +52,29 @@ pub(super) fn register(
             new.worker
         );
     }
+    Ok(foreground)
+}
+
+pub(super) fn register(
+    store: &mut Store,
+    caller: &mut super::caller::Caller,
+    new: &NewTask,
+    id: &str,
+    gate: Option<(i64, &str, Option<&str>)>,
+) -> Result<()> {
+    let (process, window) = caller.local_pane(new.worker)?;
+    let gate_pid = gate.map(|(pid, ..)| pid);
+    let (session, expected) = match gate {
+        Some((_, session, expected)) => (session.to_owned(), expected),
+        None => (
+            caller
+                .rex
+                .block_session(new.worker)?
+                .ok_or_else(|| anyhow::anyhow!("worker left its session"))?,
+            window.as_deref(),
+        ),
+    };
+    let foreground = check_foreground(new, &process, gate_pid)?;
     let (worktree, worktree_note) = snapshot::worktree(&process);
     let before = worktree
         .as_deref()
@@ -74,40 +91,28 @@ pub(super) fn register(
         refuse_taken(&tx, &worker, new.worker)?;
         refuse_shared_result(&tx, new.result_file)?;
         refuse_stopped(&tx, &caller.instance, caller.asked_at)?;
-        let bound = match foreground {
-            Some(pid) => occupant_of(&tx, &worker, &caller.instance, pid)?,
-            None => None,
-        };
-        let (runtime, native_id, position) = match bound {
-            Some((runtime, native_id, position)) => {
-                (Some(runtime.as_str()), Some(native_id), position)
-            }
-            None => (None, None, 0),
-        };
-        tx.execute(
-            "INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage,
-               worker_pid, worker_instance_id, result_file, keep_pane, worker_runtime,
-               worker_native_id, position, created_at, meta, worktree, worktree_note)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            params![
-                id,
-                new.title,
-                caller.runtime.as_str(),
-                caller.native_id,
-                worker,
+        worker::insert(
+            &tx,
+            caller,
+            id,
+            now,
+            new,
+            Pane {
+                lineage: &worker,
+                session: &session,
+                windows: (expected, window.as_deref()),
                 foreground,
-                caller.instance,
-                new.result_file.map(|f| f.to_string_lossy().into_owned()),
-                new.keep_pane,
-                runtime,
-                native_id,
-                position,
-                now,
-                new.meta,
+                child: process
+                    .pointer("/child/pid")
+                    .and_then(Value::as_i64)
+                    .filter(|pid| *pid > 0),
                 worktree,
                 worktree_note,
-            ],
+            },
         )?;
+        if gate_pid.is_none() {
+            super::scope::attach(&tx, caller, new.scope, id)?;
+        }
         insert_round(&tx, id, 1, now)?;
         if let Some(before) = &before {
             snapshot::record_before(&tx, id, 1, before)?;
@@ -141,7 +146,7 @@ pub(super) fn refuse_stopped(conn: &Connection, instance: &str, asked_at: i64) -
     Ok(())
 }
 
-fn insert_round(tx: &Transaction, id: &str, round: i64, now: i64) -> Result<()> {
+pub(super) fn insert_round(tx: &Transaction, id: &str, round: i64, now: i64) -> Result<()> {
     tx.execute(
         &format!(
             "INSERT INTO task_round (task_id, round, state, created_at)
@@ -217,6 +222,7 @@ pub(super) fn start_round(
     kind: &Kind,
     taken: Option<&snapshot::Taken>,
 ) -> Result<Started> {
+    super::remote::local_only(tx, id)?;
     let (interactive, released, closed, closing): (bool, bool, bool, bool) = tx.query_row(
         "SELECT t.result_file IS NULL, t.released_at IS NOT NULL, t.pane_state = 'closed',
            EXISTS (SELECT 1 FROM task o WHERE o.worker_lineage = t.worker_lineage

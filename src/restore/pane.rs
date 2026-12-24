@@ -6,11 +6,43 @@ use unicode_width::UnicodeWidthChar;
 
 use super::{FOREGROUND, Foreground, Restorer};
 use crate::rex::{CallError, Rex, items, str_at};
-use crate::store::Store;
+use crate::store::{Store, live_of};
 
 pub(super) const STARTING: &str = "the shell is in canonical mode";
 
+pub(super) fn located(
+    rex: &mut Rex,
+    store: &Store,
+    instance: &str,
+    block: &str,
+) -> anyhow::Result<Option<(String, String)>> {
+    Ok(match live_of(store.conn(), instance, block)? {
+        Some(live) => rex.block_session(&live)?.map(|session| (session, live)),
+        None => None,
+    })
+}
+
 impl Restorer {
+    // A move or a hold can win the race with the read. Only reconciliation
+    // removes the block. Let its next event retry the read, even for the same PID.
+    pub(super) fn absent(
+        &mut self,
+        store: &mut Store,
+        instance: &str,
+        restore: &super::Open,
+        until: i64,
+    ) -> anyhow::Result<Option<i64>> {
+        self.read.remove(&restore.block);
+        if store.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM block WHERE lineage = ?1 AND instance_id = ?2)",
+            params![restore.block, instance],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok((crate::store::now_ms() < until).then_some(until));
+        }
+        super::skip(store, instance, restore, "the pane closed")
+    }
+
     pub(super) fn unchanged(
         &mut self,
         store: &Store,

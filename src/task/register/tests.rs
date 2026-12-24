@@ -61,14 +61,14 @@ fn a_queued_round_started_on_a_later_instance_ends_with_its_pane() -> Result<()>
 fn a_pane_takes_no_second_task_until_its_task_is_released() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT])?;
-    let store = task_world(dir.path(), transcript.path(), None)?;
-    let refusal = |store: &Store| {
-        refuse_taken(store.conn(), "b", "block:b")
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    let refusal = |store: &mut Store| {
+        refuse_taken(&store.write().unwrap(), "b", "block:b")
             .err()
             .map(|e| e.to_string())
     };
     assert_eq!(
-        refusal(&store),
+        refusal(&mut store),
         Some(
             "pane block:b is the worker of task t, which is not released; send that task another \
              round, or release it first"
@@ -79,12 +79,16 @@ fn a_pane_takes_no_second_task_until_its_task_is_released() -> Result<()> {
         .conn()
         .execute_batch("UPDATE task SET released_at = 1, pane_state = 'closing'")?;
     assert_eq!(
-        refusal(&store),
+        refusal(&mut store),
         Some("rexume is closing pane block:b".into())
     );
     store
         .conn()
         .execute_batch("UPDATE task SET pane_state = 'open'")?;
-    assert_eq!(refusal(&store), None);
+    let tx = store.write()?;
+    refuse_taken(&tx, "b", "block:b")?;
+    let state: String =
+        tx.query_row("SELECT pane_state FROM task WHERE id='t'", [], |r| r.get(0))?;
+    assert_eq!(state, "kept");
     Ok(())
 }

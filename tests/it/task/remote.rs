@@ -1,0 +1,228 @@
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::{Orchestration, WAIT, snapshot::git, task_command};
+use crate::common::{Daemon, REXUME, Server, query, rex_bin, wait_until};
+
+enum Scenario {
+    Conflict,
+    Disconnect,
+    RevisionChange,
+}
+
+#[test]
+#[ignore = "needs two isolated Rex servers with forwarding"]
+fn a_remote_result_path_conflict_leaves_both_sessions_intact_and_the_scope_finishable() {
+    file_run(Scenario::Conflict);
+}
+
+#[test]
+#[ignore = "needs two isolated Rex servers with forwarding"]
+fn a_result_saved_during_a_disconnect_arrives_without_repeating_the_command() {
+    file_run(Scenario::Disconnect);
+}
+
+#[test]
+#[ignore = "needs two isolated Rex servers with forwarding"]
+fn a_changed_revision_fails_the_registered_round_without_starting_the_command() {
+    file_run(Scenario::RevisionChange);
+}
+
+fn start_executor(target: &Server, state: &Path) -> Daemon {
+    let previous = query::<i64>(state, "SELECT id FROM epoch ORDER BY id DESC LIMIT 1");
+    let daemon = Daemon::start_with(target, state, &[("REXUME_REMOTE", "1")]);
+    wait_until("executor listening", WAIT, || {
+        state.join("remote.sock").exists().then_some(())?;
+        query::<i64>(state, "SELECT id FROM epoch WHERE ended_at IS NULL")
+            .filter(|id| Some(*id) != previous)
+    });
+    daemon
+}
+
+fn invoke(w: &Orchestration, args: &[&str]) -> std::process::Output {
+    task_command(&w.server, &w.state, &w.owner, args)
+        .env("HOME", w.server.dir.join("home"))
+        .output()
+        .unwrap()
+}
+
+fn run_task(w: &Orchestration, args: &[&str]) -> Value {
+    let output = invoke(w, args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()
+}
+
+fn reject_duplicate(w: &Orchestration, scope: &str, spec: &[&str]) {
+    let mut args = vec!["start", "--key", "duplicate"];
+    args.extend_from_slice(spec);
+    let output = invoke(w, &args);
+    let (status, error) = super::failure(&output);
+    assert_eq!(status, Some(1), "{error}");
+    assert!(error.contains("still uses this result file"), "{error}");
+    let lookup = run_task(w, &["lookup", "--key", "duplicate"]);
+    let id = lookup["id"].as_str().unwrap();
+    run_task(w, &["scope", "dismiss", scope, id]);
+}
+
+fn reject_changed_revision(w: &Orchestration, scope: &str, args: &[&str], repo: &Path) {
+    assert!(!invoke(w, args).status.success());
+    let lookup = run_task(w, &["lookup", "--key", "run"]);
+    let id = lookup["id"].as_str().unwrap();
+    let result = run_task(w, &["wait", id, "--timeout", "15"]);
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["note"]
+            .as_str()
+            .unwrap()
+            .contains("wrong Git revision")
+    );
+    assert!(!repo.join("starts").exists());
+    run_task(w, &["ack", id]);
+    run_task(w, &["release", id]);
+    assert!(run_task(w, &["scope", "finish", scope])["finished_at"].is_i64());
+}
+
+fn checkout(repo: &Path, bin: &Path, scenario: &Scenario) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::create_dir(repo).unwrap();
+    git(repo, &["init", "-q"]);
+    git(repo, &["commit", "--allow-empty", "-qm", "base"]);
+    if matches!(scenario, Scenario::RevisionChange) {
+        git(repo, &["tag", "base"]);
+        git(repo, &["commit", "--allow-empty", "-qm", "launch"]);
+        // The first verification reads the requested revision. Move HEAD
+        // before returning that answer, so only the second check can fail.
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+/usr/bin/git "$@" || exit 1
+case "$*" in
+    *'HEAD^{commit}') exec /usr/bin/git update-ref HEAD refs/tags/base ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+fn file_run(scenario: Scenario) {
+    let w = Orchestration::start();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(REXUME, bin.join("rexume")).unwrap();
+    std::os::unix::fs::symlink(rex_bin(), bin.join("rex")).unwrap();
+    let target = Server::start(&root, Some(&bin));
+    let state = root.join("home/.local/state/rexume");
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let mut daemon = start_executor(&target, &state);
+    let host = target.call("server.status", &json!({}))["host_id"].clone();
+    let session = target.call("session.create", &json!({"label":"transport"}));
+    let label = "Build host";
+    w.server.call(
+        "hosts.put",
+        &json!({"host":{"id":format!("host:{}", uuid::Uuid::now_v7()),"endpoints":[target.endpoint()],"label":label}}),
+    );
+    let repo = root.join("repo");
+    let revision = checkout(&repo, &bin, &scenario);
+    let file = repo.join("answer");
+    let call = |args: &[&str]| run_task(&w, args);
+    let created = call(&["scope", "create", "--name", "Build", "--goal", "test"]);
+    let scope = created["id"].as_str().unwrap();
+    let spec = [
+        "--scope",
+        scope,
+        "--title",
+        "build",
+        "--host",
+        label,
+        "--cwd",
+        repo.to_str().unwrap(),
+        "--revision",
+        &revision,
+        "--channel-session",
+        session["session_id"].as_str().unwrap(),
+        "--once",
+        "--result-file",
+        file.to_str().unwrap(),
+        "--",
+        "sh",
+        "-c",
+        r#"printf x >> starts
+           while [ ! -f ready ]; do sleep 0.05; done
+           printf '%s' "$REX_BLOCK" > answer"#,
+    ];
+    let mut args = vec!["start", "--key", "run"];
+    args.extend_from_slice(&spec);
+    if matches!(scenario, Scenario::RevisionChange) {
+        return reject_changed_revision(&w, scope, &args, &repo);
+    }
+    let run = call(&args);
+    let id = run["id"].as_str().unwrap();
+    let disconnect = matches!(scenario, Scenario::Disconnect);
+    if disconnect {
+        wait_until("receipt and running command", WAIT, || {
+            (repo.join("starts").exists() && call(&["show", id])["remote"]["cursor"] == 1)
+                .then_some(())
+        });
+        daemon.stop();
+        wait_until("disconnected forward", WAIT, || {
+            call(&["show", id])["remote"]["note"]
+                .is_string()
+                .then_some(())
+        });
+    } else {
+        reject_duplicate(&w, scope, &spec);
+    }
+    std::fs::write(repo.join("ready"), "").unwrap();
+    let _restarted = disconnect.then(|| {
+        wait_until("durable result without a receiver", WAIT, || {
+            query::<i64>(
+                &state,
+                "SELECT ended_at FROM remote_execution WHERE ended_at IS NOT NULL",
+            )
+        });
+        let daemon = start_executor(&target, &state);
+        call(&["reconnect", id]);
+        daemon
+    });
+    let result = call(&["wait", id, "--timeout", "15"]);
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(std::fs::read(repo.join("starts")).unwrap(), b"x");
+    assert_eq!(result["remote"]["host_id"], host);
+    assert_eq!(result["result"], result["remote"]["block"]);
+    assert_ne!(result["result"], run["worker"]);
+    assert!(result["released_at"].is_i64());
+    assert!(result["acked_at"].is_null());
+    call(&["ack", id]);
+    assert!(call(&["scope", "finish", scope])["finished_at"].is_i64());
+    check_sessions(&w, &target, &session, id);
+}
+
+fn check_sessions(w: &Orchestration, target: &Server, session: &Value, id: &str) {
+    let sessions = |s: &Server| {
+        s.call("session.list", &json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(sessions(&w.server).len(), 1);
+    wait_until("released proxy to close", WAIT, || {
+        let state = run_task(w, &["show", id]);
+        (state["pane"]["state"] == "closed").then_some(())
+    });
+    wait_until("remote pane removed", WAIT, || {
+        let remaining = sessions(target);
+        (remaining.len() == 1 && remaining[0]["session_id"] == session["session_id"]).then_some(())
+    });
+}

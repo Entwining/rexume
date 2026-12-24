@@ -35,6 +35,10 @@ impl EntityType {
             // pane closes.
             Self::Task => {
                 "(result_file IS NOT NULL OR released_at IS NOT NULL OR pane_state = 'closed')
+                 AND NOT EXISTS (SELECT 1 FROM block b
+                                 WHERE b.lineage = task.worker_lineage AND b.missing_since IS NOT NULL)
+                 AND NOT EXISTS (SELECT 1 FROM scope_member m JOIN work_scope s ON s.id = m.scope_id
+                                 WHERE m.task_id = task.id AND s.finished_at IS NULL)
                  AND (SELECT COUNT(finished_at) = COUNT(*) AND MAX(COALESCE(acked_at, finished_at)) < ?2
                       FROM task_round WHERE task_id = task.id)"
             }
@@ -60,6 +64,10 @@ pub fn document(conn: &Connection, entity_type: EntityType, id: &str) -> Result<
         ] {
             let sql = format!("SELECT * FROM {child} WHERE task_id = ?1 ORDER BY {key}");
             document.insert(child.to_owned(), Value::Array(rows(conn, &sql, id)?));
+        }
+        if let Some(route) = rows(conn, "SELECT task_id, json_remove(route, '$.binding.grant_id') AS route, cursor, note, native_id, turn
+             FROM remote_task WHERE task_id=?1", id)?.pop() {
+            document.insert("remote_task".to_owned(), route);
         }
         let worker = "SELECT c.* FROM conversation c JOIN task t
              ON c.runtime = t.worker_runtime AND c.native_id = t.worker_native_id
@@ -132,6 +140,14 @@ pub fn sweep(store: &mut Store, instance: &str, now: i64) -> Result<()> {
             AND NOT EXISTS (SELECT 1 FROM task t
                             WHERE t.owner_runtime = conversation.runtime
                               AND t.owner_native_id = conversation.native_id)
+            AND NOT EXISTS (SELECT 1 FROM work_scope s
+                            WHERE s.owner_runtime = conversation.runtime
+                              AND s.owner_native_id = conversation.native_id AND s.finished_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM scope_notice sn
+                            JOIN scope_transfer x ON x.id = sn.transfer_id
+                            JOIN notice n ON n.id = sn.notice_id
+                            WHERE x.from_runtime = conversation.runtime
+                              AND x.from_native_id = conversation.native_id AND n.state != 'delivered')
             AND NOT EXISTS (SELECT 1 FROM restore r
                             WHERE r.runtime = conversation.runtime
                               AND r.native_id = conversation.native_id)

@@ -1,7 +1,26 @@
-use super::{Report, Role};
 use crate::runtime::{Runtime, claude, pi};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Own,
+    Inner,
+    Unmarked,
+}
+
+pub struct Report {
+    pub native_id: String,
+    pub role: Role,
+    pub transcript: Option<String>,
+    pub resumable: bool,
+    /// A JSON merge patch (RFC 7396) over the recorded settings.
+    pub settings: Map<String, Value>,
+    /// Measured by the Pi and omp extensions and the OpenCode plugin, whose session goes on while the
+    /// report runs; a Claude Code or Codex hook holds the session until the report ends, so the
+    /// report measures it.
+    pub record_length: Option<u64>,
+}
 
 pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
     let text = |key: &str| {

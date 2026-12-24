@@ -2,10 +2,11 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Map;
 
+use crate::event::Queue;
 use crate::report::{self, Process, Report, Role};
 use crate::restore::{self, Plan, Start};
 use crate::runtime::Runtime;
@@ -70,6 +71,29 @@ fn claim_here(state_dir: &Path, id: &str) -> Result<(Start, Plan)> {
 }
 
 fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, Plan)> {
+    if let Some(claimed) = try_claim(store, id, block, pid)? {
+        return Ok(claimed);
+    }
+    // Rex can hide the pane between typing the line and the shell running it.
+    // Keep this gate until Undo or closure. The write lock in try_claim settles
+    // the WAL after installing the watch and after every wake.
+    let mut queue = Queue::new()?;
+    ensure!(
+        queue.file(&store.dir().join("state.db-wal"), 1)?,
+        "no restore log"
+    );
+    loop {
+        if let Some(claimed) = try_claim(store, id, block, pid)? {
+            return Ok(claimed);
+        }
+        ensure!(
+            !queue.wait(None)?.iter().any(|f| f.gone),
+            "restore log removed"
+        );
+    }
+}
+
+fn try_claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<Option<(Start, Plan)>> {
     type Row = (String, String, String, String, String, String);
     let (start, runtime, plan, instance, lineage, native_id): Row = store
         .conn()
@@ -106,16 +130,28 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
         Some(path) => report::record_length(path)?,
         None => 0,
     };
+    let pid_start = crate::proc::start_key(i64::from(pid));
     let tx = store.write()?;
     if restore::opened_elsewhere(&tx, id)? {
         started = Start::Shell;
     }
     let claimed = tx.execute(
         "UPDATE restore SET state = 'claimed', claimed_at = ?1, started = ?2, pid = ?3, note = NULL
-         WHERE id = ?4 AND state IN ('typed', 'unknown')",
+         WHERE id = ?4 AND state IN ('typed', 'unknown')
+           AND EXISTS (SELECT 1 FROM block WHERE lineage = restore.block_lineage
+                       AND missing_since IS NULL)",
         params![now_ms(), started.as_str(), pid, id],
     )?;
     if claimed == 0 {
+        let hidden: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM restore r JOIN block b ON b.lineage = r.block_lineage
+             WHERE r.id = ?1 AND r.state IN ('typed', 'unknown') AND b.missing_since IS NOT NULL)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if hidden {
+            return Ok(None);
+        }
         drop(tx);
         if started == Start::Continue && withheld() {
             started = Start::Agent;
@@ -130,7 +166,7 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
             &instance,
             (runtime, native_id),
             &plan,
-            pid,
+            (pid, pid_start),
             start_position,
         )?;
     }
@@ -148,7 +184,7 @@ fn claim(store: &mut Store, id: &str, block: &str, pid: u32) -> Result<(Start, P
         plan.argv
             .extend(runtime.continuation_flag().map(str::to_owned));
     }
-    Ok((started, plan))
+    Ok(Some((started, plan)))
 }
 
 fn record_started(store: &mut Store, id: &str, started: Start) -> Result<()> {
@@ -200,7 +236,7 @@ fn occupy(
     instance: &str,
     (runtime, native_id): (Runtime, String),
     plan: &Plan,
-    pid: u32,
+    (pid, pid_start): (u32, Option<i64>),
     start_position: u64,
 ) -> Result<()> {
     let report = Report {
@@ -214,8 +250,11 @@ fn occupy(
     let process = Process {
         transport: Map::new(),
         instance: instance.to_owned(),
+        observed_at: now_ms(),
         pid: i64::from(pid),
+        pid_start,
         agent_pid: None,
+        agent_start: None,
         name: None,
         own_program: false,
         start_position,

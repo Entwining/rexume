@@ -45,13 +45,15 @@ pub(super) fn worker(
          JOIN occupant parent ON parent.block_lineage = a.lineage AND parent.instance_id = ?3
            AND parent.runtime = t.owner_runtime AND parent.native_id = t.owner_native_id
          JOIN block caller ON caller.lineage = a.lineage AND caller.instance_id = ?3
-           AND caller.fg_pid = parent.pid
+           AND caller.fg_pid = parent.pid AND (caller.fg_start IS NULL OR parent.pid_start IS NULL OR caller.fg_start = parent.pid_start)
          LEFT JOIN request q ON q.task_id = t.id AND q.round = r.round
          WHERE t.id = ?1 AND r.round = ?2 AND r.state = 'running'
            AND (q.id IS NULL OR q.state = 'delivered')
-           AND t.result_file IS NULL AND t.released_at IS NULL AND t.pane_state = 'open'
+           AND t.result_file IS NULL AND t.released_at IS NULL AND t.pane_state IN ('open', 'kept')
+           AND b.missing_since IS NULL AND caller.missing_since IS NULL
            AND o.runtime = 'codex' AND c.transcript IS NOT NULL
-           AND b.status = 'working' AND b.fg_pid = o.pid AND b.status_pid IN (o.pid, o.agent_pid)",
+           AND b.status = 'working' AND b.fg_pid = o.pid
+           AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start) AND b.status_pid IN (o.pid, o.agent_pid)",
         )?
         .query_row(params![id, round, instance, owner], |row| {
             Ok(Worker {

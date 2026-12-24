@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::super::{Plan, Start};
 use super::{LastSeen, Occupant, because};
@@ -16,11 +16,18 @@ pub(super) fn continuation(
     block: &str,
     occupant: &Occupant,
     seen: &LastSeen,
-    server_gone: bool,
 ) -> Result<(Start, Plan)> {
     let agent = |reason: &str| Ok((Start::Agent, because(reason)));
-    if !server_gone {
+    let stopped = conn.query_row(
+        "SELECT end_reason IS 'server_gone' FROM epoch WHERE instance_id = ?1 ORDER BY id DESC LIMIT 1",
+        [&seen.instance_id],
+        |row| row.get::<_, bool>(0),
+    ).optional()?;
+    if stopped != Some(true) {
         return agent("the server's end was not observed");
+    }
+    if seen.missing {
+        return agent("the pane was missing when the server stopped");
     }
     if occupant.runtime.resumes_turns() {
         return agent("the runtime goes on with a cut-off turn itself");

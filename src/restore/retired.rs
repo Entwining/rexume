@@ -63,6 +63,17 @@ impl Restorer {
         instance: &str,
         retired: &Retired,
     ) -> Result<bool> {
+        let eligible: bool = store.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM task WHERE id = ?1 AND pane_state = 'closing'
+               AND NOT EXISTS (SELECT 1 FROM block WHERE lineage = worker_lineage
+                               AND missing_since IS NOT NULL))",
+            params![retired.task],
+            |r| r.get(0),
+        )?;
+        if !eligible {
+            keep(store, &retired.task, "the pane may return through Undo")?;
+            return Ok(true);
+        }
         let now = now_ms();
         if self.unchanged(store, &retired.block, retired.until, now)? {
             return Ok(false);
@@ -84,7 +95,7 @@ impl Restorer {
                 Some("a conversation was opened in the pane".into())
             }
             (Pane::Shell { typed_after: false }, Some((session, live))) => {
-                task::close_unfocused(rex, &session, &live)?
+                task::close_unfocused(rex, store.conn(), &retired.block, &session, &live)?
             }
             (Pane::Shell { typed_after: true }, _) => {
                 Some("text is typed after the cursor in the pane".into())
@@ -96,7 +107,7 @@ impl Restorer {
                 Some(pane::STARTING.into())
             }
             (Pane::Busy(reason), _) => Some(reason),
-            _ => None,
+            _ => Some("the pane is missing and may return through Undo".into()),
         };
         if kept.is_some() && now < retired.until {
             return Ok(false);

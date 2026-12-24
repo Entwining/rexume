@@ -145,7 +145,10 @@ fn reads_lua_lists_leniently() {
     assert!(items(&reply, "/windows").is_empty());
     assert!(items(&reply, "/absent").is_empty());
     assert_eq!(items(&reply, "/sessions").len(), 1);
-    assert!(listed_blocks(&json!({ "blocks": {} })).is_empty());
+    assert_eq!(listed_blocks(&json!({ "blocks": {} })).count(), 0);
     let list = json!({ "blocks": [{ "block_id": "block:a", "placement": "detached" }, {}] });
-    assert_eq!(listed_blocks(&list), ["block:a"]);
+    assert_eq!(
+        listed_blocks(&list).collect::<Vec<_>>(),
+        [("block:a", None)]
+    );
 }

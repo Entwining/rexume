@@ -20,6 +20,14 @@ const PLUGIN: &str = ".gemini/config/plugins/rexume";
 
 const SKILL: &str = "skills/rexume/SKILL.md";
 
+pub(super) fn installed(dirs: &Dirs) -> Result<bool> {
+    let dir = dirs.home.join(PLUGIN);
+    Ok(
+        std::fs::read(dir.join("plugin.json"))? == MANIFEST.as_bytes()
+            && std::fs::read(dir.join("hooks.json"))? == HOOKS.as_bytes(),
+    )
+}
+
 fn compatible(path: &Path, ours: impl Fn(&str) -> bool) -> Result<bool> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(ours(&text)),

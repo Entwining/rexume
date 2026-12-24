@@ -15,6 +15,9 @@ use crate::store::Store;
 
 #[derive(Default)]
 pub struct Follow {
+    remote: super::remote::Observers,
+    streams: super::remote::Streams,
+    local: Option<crate::rex::Cli>,
     trackers: HashMap<(String, i64), Tracker>,
     receipts: HashMap<PathBuf, Receipt>,
     next_notice: Option<Instant>,
@@ -30,7 +33,7 @@ pub(super) static OPEN_ROUNDS: LazyLock<String> = LazyLock::new(|| {
          FROM task_round r JOIN task t ON t.id = r.task_id
          LEFT JOIN conversation c ON c.runtime = t.worker_runtime AND c.native_id = t.worker_native_id
          LEFT JOIN request q ON q.task_id = r.task_id AND q.round = r.round
-         WHERE {OPEN}"
+         WHERE {OPEN} AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id = t.id)"
     )
 });
 
@@ -50,10 +53,17 @@ struct OpenRound {
 }
 
 impl Follow {
+    pub fn new(local: crate::rex::Cli) -> Self {
+        Self {
+            local: Some(local),
+            ..Self::default()
+        }
+    }
     pub fn deadline(&self) -> Option<Instant> {
         self.next_notice
             .into_iter()
             .chain(self.watch.deadline())
+            .chain(self.remote.deadline())
             .min()
     }
 
@@ -67,6 +77,10 @@ impl Follow {
         connected: Option<(&mut Rex, &str)>,
     ) -> Result<Interest> {
         let mut interest = Interest::default();
+        self.remote.pass(store, &mut interest)?;
+        if let Some(local) = &self.local {
+            self.streams.pass(store, local)?;
+        }
         self.evaluate_open(store, &mut interest)?;
         self.watch.pass(store, &self.trackers, &mut interest)?;
         request::send_due(store, &mut interest)?;
@@ -93,7 +107,11 @@ impl Follow {
         Ok(())
     }
 
-    fn evaluate_open(&mut self, store: &mut Store, interest: &mut Interest) -> Result<()> {
+    pub(crate) fn evaluate_open(
+        &mut self,
+        store: &mut Store,
+        interest: &mut Interest,
+    ) -> Result<()> {
         let open: Vec<OpenRound> = store
             .conn()
             .prepare_cached(&OPEN_ROUNDS)?
@@ -199,7 +217,8 @@ fn bind(store: &mut Store, round: &mut OpenRound) -> Result<()> {
              JOIN conversation c ON c.runtime = o.runtime AND c.native_id = o.native_id
              LEFT JOIN block b ON b.lineage = o.block_lineage
              WHERE o.block_lineage = ?1 AND (o.reported_at >= ?2
-               OR (o.pid = b.fg_pid AND (o.instance_id IS NULL OR o.instance_id = b.instance_id)))",
+               OR (o.pid = b.fg_pid
+           AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start) AND (o.instance_id IS NULL OR o.instance_id = b.instance_id)))",
         )?
         .query_row(params![round.worker, round.created_at], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))

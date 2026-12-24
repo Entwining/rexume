@@ -42,6 +42,32 @@ pub fn unclaimed(dir: &Path) -> Result<Vec<Operation>> {
     Ok(asked)
 }
 
+/// A control intent that may still take effect. Check the original files even
+/// after the owner's command timed out, without publishing another intent.
+pub(crate) fn unsettled(dir: &Path) -> Result<Option<String>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "intent")
+            && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+        {
+            let mut operation = Operation::named(dir, name.to_owned());
+            operation.option = operation.intended()?.option;
+            if !matches!(
+                operation.look()?.map(|look| look.state),
+                Some(super::State::Confirmed { .. } | super::State::Closed { .. })
+            ) {
+                return Ok(Some(name.to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// As the integration names them, whose own references can all name a file. It learns an answer's
 /// option from the claim.
 impl Operation {

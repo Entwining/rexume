@@ -17,6 +17,7 @@ fn listing_a_session_reads_only_its_unrecorded_panes() -> Result<()> {
     let mut store = Store::open(dir.path())?;
     let tx = store.write()?;
     touch_block(&tx, "i1", "block:known")?;
+    tx.execute("UPDATE block SET session_id = 'session:1'", [])?;
     tx.commit()?;
     let (ours, theirs) = UnixStream::pair()?;
     let server = std::thread::spawn(move || -> Result<Vec<String>> {
@@ -60,7 +61,7 @@ fn listing_a_session_reads_only_its_unrecorded_panes() -> Result<()> {
 }
 
 #[test]
-fn a_worker_pane_a_new_instance_does_not_list_is_closed() -> Result<()> {
+fn a_worker_with_no_saved_id_or_listed_pane_is_closed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT])?;
     let mut store = task_world(dir.path(), transcript.path(), None)?;
@@ -89,7 +90,7 @@ fn a_worker_pane_a_new_instance_does_not_list_is_closed() -> Result<()> {
         Ok(())
     });
     let mut rex = Rex::Pipe(Pipe::new(ours)?);
-    View::new("i2").baseline(&mut rex, &mut store)?;
+    View::new("i2").baseline(&mut rex, &mut store, HashSet::new())?;
     drop(rex);
     server.join().expect("the fake server ran")?;
     let panes: Vec<(String, String)> = store

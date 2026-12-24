@@ -1,17 +1,39 @@
+mod reconcile;
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
 use anyhow::Result;
 use rusqlite::params;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::block::{
-    agent_gone, exited_agent, foreground_pid, recorded, set_foreground, set_status, touch_block,
+    agent_gone, exited_agent, foreground_pid, set_foreground, set_status, touch_block,
 };
-use crate::rex::{Rex, is_root, items, listed_blocks, root_status, str_at};
-use crate::store::{Store, ensure_lineage, lineage_of, now_ms};
-use crate::{proc, task};
+use crate::proc;
+use crate::rex::{Rex, is_root, items, root_status, str_at};
+use crate::store::{Store, bind_live};
 
+#[derive(Default)]
 pub(super) struct View {
     instance: String,
-    new_sessions: Vec<String>,
+    host: Option<String>,
+    sessions: HashSet<String>,
+    closed: HashSet<String>,
+    remote: HashSet<String>,
+    holds: HashMap<String, Hold>,
+    // A lineage still needs planning unless start already handled it.
+    deferred: HashMap<String, Option<String>>,
+    destroyed: bool,
+    pub(super) exited: bool,
+    pub(super) planned: bool,
+}
+
+struct Hold {
+    exited: bool,
+    child: Option<i64>,
+    deadline: Instant,
+    closed: bool,
 }
 
 enum Change<'a> {
@@ -22,66 +44,66 @@ enum Change<'a> {
 }
 
 impl View {
-    pub(super) fn new(instance: &str) -> Self {
-        Self {
-            instance: instance.to_owned(),
-            new_sessions: Vec::new(),
-        }
-    }
-
-    /// The server restores every pane it saved, so a worker's pane it does not list was closed,
-    /// whichever instance recorded it, if any; one registered after the list may be missing.
-    /// Forgetting a pane cannot be undone, so a refusal other than a missing session aborts.
-    pub(super) fn baseline(&mut self, rex: &mut Rex, store: &mut Store) -> Result<()> {
-        let listed_at = now_ms();
-        let list = rex.call("session.list", &json!({}))?;
-        let mut blocks = Vec::new();
-        for live in items(&list, "/sessions")
-            .iter()
-            .filter_map(|s| str_at(s, "/session_id"))
-        {
-            let list = match rex.call("session.list_blocks", &json!({ "session_id": live })) {
-                Ok(list) => list,
-                Err(e) if e.not_found() => continue,
-                Err(e) => return Err(e.into()),
-            };
-            for block in listed_blocks(&list) {
-                self.read_block(rex, store, live, &block)?;
-                blocks.push(block);
-            }
-        }
+    // An earlier listing can have bound the ID without finishing restore planning.
+    // Keep the old foreground until the first read on this instance.
+    fn defer_hidden(&mut self, store: &mut Store, handled: &HashSet<String>) -> Result<()> {
         let tx = store.write()?;
-        let seen: Vec<String> = blocks
-            .iter()
-            .map(|b| ensure_lineage(&tx, &self.instance, b))
-            .collect::<Result<_>>()?;
-        let recorded: Vec<String> = tx
+        let hidden = tx
             .prepare(
-                "SELECT lineage FROM block WHERE instance_id = ?1
-                 UNION SELECT worker_lineage FROM task WHERE pane_state != 'closed' AND created_at < ?2",
+                "SELECT DISTINCT COALESCE(current.live_id, l.live_id), b.lineage
+             FROM task t JOIN block b ON b.lineage = t.worker_lineage
+             JOIN live l ON l.lineage = b.lineage
+             LEFT JOIN live current ON current.instance_id = ?1 AND current.lineage = b.lineage
+             WHERE t.pane_state != 'closed' AND b.instance_id != ?1",
             )?
-            .query_map(params![self.instance, listed_at], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for lineage in recorded.iter().filter(|l| !seen.contains(l)) {
-            task::block_gone(&tx, lineage)?;
+            .query_map([&self.instance], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, lineage) in hidden {
+            bind_live(&tx, &self.instance, &id, &lineage)?;
+            self.deferred
+                .insert(id, (!handled.contains(&lineage)).then_some(lineage));
         }
         tx.commit()?;
         Ok(())
     }
 
+    pub(super) fn new(instance: &str) -> Self {
+        Self {
+            instance: instance.to_owned(),
+            ..Self::default()
+        }
+    }
+
     fn read_block(
-        &self,
+        &mut self,
         rex: &mut Rex,
         store: &mut Store,
         session: &str,
         block: &str,
+        returning: bool,
     ) -> Result<()> {
-        let process = rex.block_method(session, block, "process").ok();
-        let status = rex.block_method(session, block, "program_status").ok();
-        let parent = process
+        let process = rex.block_method(session, block, "process");
+        let status = rex.block_method(session, block, "program_status");
+        // Never clear a hold from cached process or status evidence.
+        let (process, status) = if returning && store.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM live l WHERE l.instance_id = ?1 AND l.live_id = ?2
+               AND (EXISTS (SELECT 1 FROM occupant WHERE block_lineage = l.lineage)
+                    OR EXISTS (SELECT 1 FROM task WHERE worker_lineage = l.lineage AND pane_state != 'closed')
+                    OR EXISTS (SELECT 1 FROM restore WHERE instance_id = ?1 AND block_lineage = l.lineage)))",
+            params![self.instance,block], |r| r.get::<_, bool>(0),
+        )? {
+            (Some(process?), Some(status?))
+        } else {
+            (process.ok(), status.ok())
+        };
+        let local = !self.remote.contains(block);
+        let identity = process
             .as_ref()
+            .filter(|_| local)
             .and_then(|p| foreground_pid(p.get("foreground")))
-            .and_then(proc::parent);
+            .and_then(proc::identity);
         let exited = exited_agent(store.conn(), &self.instance, block)?;
         let tx = store.write()?;
         let lineage = touch_block(&tx, &self.instance, block)?;
@@ -89,7 +111,15 @@ impl View {
             agent_gone(&tx, &lineage, agent)?;
         }
         if let Some(process) = process {
-            set_foreground(&tx, &lineage, process.get("foreground"), None, parent)?;
+            let child = process
+                .pointer("/child/pid")
+                .and_then(Value::as_i64)
+                .filter(|pid| *pid > 0 && local);
+            tx.execute(
+                "UPDATE block SET child_pid = ?1 WHERE lineage = ?2",
+                params![child, lineage],
+            )?;
+            set_foreground(&tx, &lineage, process.get("foreground"), None, identity)?;
             if let Some(code) = process
                 .pointer("/last_exit/exit_code")
                 .and_then(Value::as_i64)
@@ -98,6 +128,7 @@ impl View {
                     "UPDATE block SET last_exit = ?1 WHERE lineage = ?2",
                     params![code, lineage],
                 )?;
+                self.exited = true;
             }
         }
         // A failed read leaves the status as recorded, so a server dying mid-read cannot erase the
@@ -112,29 +143,55 @@ impl View {
     pub(super) fn handle(&mut self, store: &mut Store, event: &Value) -> Result<bool> {
         let payload = event.get("payload").unwrap_or(&Value::Null);
         match str_at(event, "/event") {
-            Some("session_created") => {
-                if let Some(live) = str_at(payload, "/session/session_id") {
-                    self.new_sessions.push(live.to_owned());
+            Some(
+                name @ ("session_created"
+                | "session_destroyed"
+                | "block_created"
+                | "session_view_changed"
+                | "block_closed"),
+            ) => {
+                let session = str_at(event, "/session_id")
+                    .or(str_at(payload, "/session/session_id"))
+                    .or(str_at(payload, "/session_id"));
+                if name == "block_closed" {
+                    if let Some(block) = str_at(payload, "/block_id").or(str_at(event, "/block_id"))
+                    {
+                        self.closed.insert(block.to_owned());
+                    }
+                } else if name == "session_destroyed" {
+                    self.destroyed = true;
+                } else if let Some(session) = session
+                    && (name != "session_view_changed" || self.tracks(store, session)?)
+                {
+                    self.sessions.insert(session.to_owned());
                 }
-                Ok(false)
-            }
-            // Focus may have left a worker's pane whose close waited for it
-            // (`Follow::view_changed`).
-            Some("session_view_changed") => Ok(true),
-            // A server that stops ends the stream without closing its panes, so this close is real.
-            Some("block_closed") => {
-                let Some(block) = str_at(payload, "/block_id").or(str_at(event, "/block_id"))
-                else {
-                    return Ok(false);
-                };
-                let tx = store.write()?;
-                if let Some(lineage) = lineage_of(&tx, &self.instance, block)? {
-                    task::block_gone(&tx, &lineage)?;
-                }
-                tx.commit()?;
                 Ok(true)
             }
-            Some(name) => self.block_event(store, name, event, payload),
+            Some(name) => {
+                let changed = self.block_event(store, name, event, payload)?;
+                if name == "child_exited"
+                    && let Some(block) = str_at(event, "/block_id")
+                    && self.holds.get(block).is_some_and(|h| h.closed)
+                {
+                    self.closed.insert(block.to_owned());
+                }
+                // At creation Rex may not have started the terminal's child yet.
+                if name == "process_changed"
+                    && let (Some(block), Some(session)) =
+                        (str_at(event, "/block_id"), str_at(event, "/session_id"))
+                    && !self.remote.contains(block)
+                    && store.conn().query_row(
+                        "SELECT EXISTS (SELECT 1 FROM live l JOIN block b ON b.lineage = l.lineage
+                          WHERE l.instance_id = ?1 AND l.live_id = ?2 AND b.child_pid IS NULL
+                            AND b.fg_pid IS NOT NULL AND b.last_exit IS NULL)",
+                        params![self.instance, block],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    self.sessions.insert(session.to_owned());
+                }
+                Ok(changed)
+            }
             None => Ok(false),
         }
     }
@@ -167,12 +224,18 @@ impl View {
         let Some(block) = str_at(event, "/block_id") else {
             return Ok(false);
         };
+        // The first full read after Undo needs the old foreground to plan the restore.
+        if self.deferred.contains_key(block) {
+            return Ok(false);
+        }
         let exited = exited_agent(store.conn(), &self.instance, block)?;
         if matches!(change, Change::None) && exited.is_none() {
             return Ok(false);
         }
-        let parent = match change {
-            Change::Foreground(foreground, _) => foreground_pid(foreground).and_then(proc::parent),
+        let identity = match change {
+            Change::Foreground(foreground, _) if !self.remote.contains(block) => {
+                foreground_pid(foreground).and_then(proc::identity)
+            }
             _ => None,
         };
         let tx = store.write()?;
@@ -182,7 +245,7 @@ impl View {
         }
         match change {
             Change::Foreground(foreground, generation) => {
-                set_foreground(&tx, &lineage, foreground, generation, parent)?;
+                set_foreground(&tx, &lineage, foreground, generation, identity)?;
             }
             Change::Status(record) => set_status(&tx, &lineage, record)?,
             // Rex reports the empty foreground late or never, as after a program that printed
@@ -198,27 +261,6 @@ impl View {
         }
         tx.commit()?;
         Ok(true)
-    }
-
-    pub(super) fn flush(&mut self, rex: &mut Rex, store: &mut Store) -> Result<()> {
-        for live in std::mem::take(&mut self.new_sessions) {
-            match rex.call("session.list_blocks", &json!({ "session_id": live })) {
-                Ok(list) => {
-                    // A pane in a session the stream carries reports itself as it starts, but the
-                    // panes a session is created with can report before the stream carries it, so
-                    // a pane with nothing recorded on this instance is read once.
-                    for block in listed_blocks(&list) {
-                        if !recorded(store.conn(), &self.instance, &block)? {
-                            self.read_block(rex, store, &live, &block)?;
-                        }
-                    }
-                }
-                Err(e) if e.not_found() => {}
-                // Nothing lists the session again before the next connection's baseline.
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(())
     }
 }
 

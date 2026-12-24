@@ -152,8 +152,34 @@ fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
 /// which a zombie is, or when a sandbox hides it.
 #[cfg(target_os = "macos")]
 pub fn started(pid: i64) -> Option<i64> {
+    Some(start_key(pid)? / 1000)
+}
+
+/// Compare only within a server instance. Keep the kernel's precision, and on Linux avoid
+/// translating ticks to a wall clock whose offset can change between observations.
+pub fn start_key(pid: i64) -> Option<i64> {
+    identity(pid).map(|(_, start)| start)
+}
+
+/// Parent PID and start key from one kernel read.
+#[cfg(target_os = "macos")]
+pub fn identity(pid: i64) -> Option<(i64, i64)> {
     let info = bsd_info(u32::try_from(pid).ok()?)?;
-    i64::try_from(info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000).ok()
+    let key = i64::try_from(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec).ok()?;
+    Some((i64::from(info.pbi_ppid), key))
+}
+
+#[cfg(target_os = "linux")]
+pub fn identity(pid: i64) -> Option<(i64, i64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The program's name, in parentheses, can hold spaces and parentheses itself.
+    let (_, fields) = stat.rsplit_once(") ")?;
+    if fields.starts_with(['Z', 'X']) {
+        return None;
+    }
+    let mut fields = fields.split(' ');
+    let parent = fields.nth(1)?.parse().ok()?;
+    Some((parent, fields.nth(17)?.parse().ok()?))
 }
 
 /// As on macOS. Linux keeps the start in clock ticks since boot, so the result is up to a tick early
@@ -162,13 +188,7 @@ pub fn started(pid: i64) -> Option<i64> {
 pub fn started(pid: i64) -> Option<i64> {
     use rustix::time::{ClockId, clock_gettime};
 
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The program's name, in parentheses, can hold spaces and parentheses itself.
-    let (_, fields) = stat.rsplit_once(") ")?;
-    if fields.starts_with(['Z', 'X']) {
-        return None;
-    }
-    let ticks: i64 = fields.split(' ').nth(19)?.parse().ok()?;
+    let ticks = start_key(pid)?;
     let per_second = i64::try_from(rustix::param::clock_ticks_per_second()).ok()?;
     // The wall clock is read first and rounded down, so that the boot never reads late.
     let wall = clock_gettime(ClockId::Realtime);

@@ -17,17 +17,18 @@ pub(super) enum Queued {
 
 pub(super) static STANDING: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT EXISTS (SELECT 1 FROM task_round r WHERE r.task_id = t.id AND {OPEN}),
-           t.pane_state = 'closed'
-         FROM task t WHERE t.id = ?1"
+        "SELECT t.pane_state = 'closed' FROM task t WHERE t.id = ?1
+           AND NOT EXISTS (SELECT 1 FROM task_round r WHERE r.task_id = t.id AND {OPEN})
+           AND EXISTS (SELECT 1 FROM task_round WHERE task_id = t.id AND state = 'queued')"
     )
 });
 
 pub(super) static START_NEXT: LazyLock<String> = LazyLock::new(|| {
     format!(
         "UPDATE task_round SET state = {start}
-         WHERE task_id = ?1 AND round = (SELECT MIN(round) FROM task_round
-                                         WHERE task_id = ?1 AND state = 'queued')
+         WHERE task_id = ?1 AND NOT EXISTS (SELECT 1 FROM frozen_task WHERE task_id = ?1)
+           AND round = (SELECT MIN(round) FROM task_round
+                        WHERE task_id = ?1 AND state = 'queued')
          RETURNING round",
         start = *START_STATE
     )
@@ -54,23 +55,18 @@ pub(super) fn add(tx: &Transaction, id: &str, round: i64, message: &str) -> Resu
     Ok(())
 }
 
-pub(super) fn advance(
-    tx: &Transaction,
-    id: &str,
-    round: i64,
-    state: &str,
-    queued: Queued,
-) -> Result<()> {
-    let (open, closed): (bool, bool) = tx
+pub(super) fn advance(tx: &Transaction, id: &str, stopped: Option<(i64, &str)>) -> Result<()> {
+    let Some(closed) = tx
         .prepare_cached(&STANDING)?
-        .query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    if open {
+        .query_row([id], |row| row.get::<_, bool>(0))
+        .optional()?
+    else {
         return Ok(());
-    }
-    let why = match queued {
-        Queued::Start if !closed => return start_next(tx, id),
-        Queued::Start => "the worker's pane closed before the round started".to_owned(),
-        Queued::End => format!("round {round} ended as {state} before it started"),
+    };
+    let why = match stopped {
+        None if !closed => return start_next(tx, id),
+        None => "the worker's pane closed before the round started".to_owned(),
+        Some((round, state)) => format!("round {round} ended as {state} before it started"),
     };
     for later in rounds(tx, id)? {
         outcome::end(tx, id, later, "dropped", None, Some(&why))?;

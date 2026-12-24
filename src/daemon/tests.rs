@@ -14,6 +14,7 @@ use crate::event::Queue;
 use crate::rex::{Cli, Pipe, Rex};
 use crate::store::Store;
 
+mod lifecycle;
 mod view;
 
 #[test]
@@ -80,30 +81,36 @@ fn a_gate_recorded_occupant_becomes_the_foreground_its_process_started() -> Resu
     )?;
     let first = json!({ "pid": 300, "name": "sleep" });
     for lineage in ["gate", "named", "old"] {
-        set_foreground(&tx, lineage, Some(&first), Some(1), Some(200))?;
+        set_foreground(&tx, lineage, Some(&first), Some(1), Some((200, 1)))?;
     }
     set_foreground(
         &tx,
         "gate",
         Some(&json!({ "pid": 400, "name": "codex" })),
         Some(2),
-        Some(200),
+        Some((200, 2)),
     )?;
     set_foreground(
         &tx,
         "in-place",
         Some(&json!({ "pid": 700 })),
         Some(1),
-        Some(600),
+        Some((600, 1)),
     )?;
     set_foreground(
         &tx,
         "in-place",
         Some(&json!({ "pid": 600 })),
         Some(2),
-        Some(1),
+        Some((1, 1)),
     )?;
-    set_foreground(&tx, "gate", Some(&json!({ "pid": 500 })), Some(3), Some(1))?;
+    set_foreground(
+        &tx,
+        "gate",
+        Some(&json!({ "pid": 500 })),
+        Some(3),
+        Some((1, 3)),
+    )?;
     let pids: Vec<(String, i64, Option<i64>)> = tx
         .prepare("SELECT block_lineage, pid, left_fg_changes FROM occupant ORDER BY block_lineage")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
@@ -196,7 +203,7 @@ fn a_launched_programs_exit_counts_as_leaving_the_foreground_when_the_pane_is_ne
         Ok(())
     });
     let mut rex = Rex::Pipe(Pipe::new(ours)?);
-    View::new("i1").baseline(&mut rex, &mut store)?;
+    View::new("i1").baseline(&mut rex, &mut store, HashSet::new())?;
     drop(rex);
     server.join().expect("the fake server ran")?;
     assert_eq!(

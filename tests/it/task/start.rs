@@ -2,6 +2,52 @@ use super::{Orchestration, failure, run_task, task, task_command};
 
 #[test]
 #[ignore = "needs a Rex server"]
+fn a_disposable_run_closes_on_success_but_its_answer_stays_unacknowledged() {
+    let w = Orchestration::start();
+    let call = |args: &[&str]| task(&w.server, &w.state, &w.owner, args);
+    let path = w.state.join("answer");
+    let file = path.to_str().unwrap();
+    let lookup = ["lookup", "--key", "build"];
+    assert!(call(&lookup)["id"].is_null());
+    let run = call(&[
+        "start",
+        "--key",
+        "build",
+        "--title",
+        "build",
+        "--result-file",
+        file,
+        "--once",
+        "--",
+        "sh",
+        "-c",
+        r#"printf done > "$1""#,
+        "sh",
+        file,
+    ]);
+    let id = run["id"].as_str().unwrap();
+    assert_eq!(call(&lookup)["id"], id);
+    let answer = super::wait_until("the disposable pane to close", super::WAIT, || {
+        let value = call(&["show", id]);
+        (value["pane"]["state"] == "closed").then_some(value)
+    });
+    assert!(answer["released_at"].is_number());
+    assert!(answer["acked_at"].is_null());
+    assert_eq!(answer["result"], "done");
+    assert!(call(&["ack", id])["acked_at"].is_number());
+
+    let kept = call(&["keep", &w.id]);
+    assert_eq!(kept["keep_pane"], true);
+    assert!(kept["released_at"].is_null());
+    assert_eq!(call(&["keep", &w.id])["state"], "running");
+    call(&["abandon", &w.id]);
+    let released = call(&["release", &w.id]);
+    assert_eq!(released["keep_pane"], true);
+    assert_eq!(released["worker"], w.worker);
+}
+
+#[test]
+#[ignore = "needs a Rex server"]
 fn a_socket_path_too_long_to_bind_leaves_the_key_free() {
     let w = Orchestration::start();
     let tmp = w.server.dir.join("x".repeat(110));
@@ -175,52 +221,4 @@ fn an_exec_failure_ends_an_interactive_round() {
         .unwrap();
     assert_eq!(failed["state"], "failed");
     assert_reserved(&w, "missing", failed["id"].as_str().unwrap());
-}
-
-#[test]
-#[ignore = "needs a Rex server"]
-fn only_the_recipient_can_read_a_handed_off_task() {
-    use crate::common::{db, shell_block, shell_pids};
-    let w = Orchestration::start();
-    let mut block = shell_block("next", &w.state)["block"].take();
-    block["session_id"] = serde_json::json!(w.session);
-    let created = w.server.call("session.new_block", &block);
-    let to = created["block_id"].as_str().unwrap();
-    let pid = shell_pids(&w.server, &w.state, &w.session, &[to])[0];
-    let conn = db(&w.state);
-    conn.execute(
-        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
-         VALUES ('codex', 'next', 1, 0)",
-        [],
-    )
-    .unwrap();
-    conn.execute("INSERT INTO occupant (block_lineage, instance_id, runtime, native_id, pid, reported_at)
-         VALUES (?1, (SELECT instance_id FROM epoch ORDER BY id DESC LIMIT 1), 'codex', 'next', ?2, 0)",
-         rusqlite::params![to, pid]).unwrap();
-    let args = ["handoff", &w.id, "--to", to];
-    let lock = std::fs::File::open(w.state.join("task-locks").join(&w.id)).unwrap();
-    lock.lock_shared().unwrap();
-    assert!(
-        failure(&run_task(&w.server, &w.state, &w.owner, &args))
-            .1
-            .contains("busy")
-    );
-    drop(lock);
-    conn.execute("UPDATE task_round SET round=2 WHERE task_id=?1", [&w.id])
-        .unwrap();
-    conn.execute(
-        "INSERT INTO task_round (task_id,round,state,created_at,finished_at,waiter_pid)
-         SELECT task_id,1,'failed',0,1,2147483647 FROM task_round WHERE task_id=?1 AND round=2",
-        [&w.id],
-    )
-    .unwrap();
-    let moved = task(&w.server, &w.state, &w.owner, &args);
-    assert_eq!(moved["owner"]["native_id"], "next");
-    let show = ["show", &w.id];
-    assert!(
-        failure(&run_task(&w.server, &w.state, &w.owner, &show))
-            .1
-            .contains("another conversation")
-    );
-    assert_eq!(task(&w.server, &w.state, to, &show)["worker"], w.worker);
 }

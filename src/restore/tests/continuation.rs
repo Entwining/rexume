@@ -42,8 +42,11 @@ fn resumed_report(
     let process = Process {
         transport,
         instance: "i2".into(),
+        observed_at: crate::store::now_ms(),
         pid: 300,
+        pid_start: None,
         agent_pid: None,
+        agent_start: None,
         name: Some("zsh".into()),
         own_program: false,
         start_position: std::fs::metadata(dir.join("worker.jsonl"))?.len(),

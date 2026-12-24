@@ -62,7 +62,8 @@ pub(super) fn evaluate(tx: &Transaction, id: &str, round: i64, evidence: Evidenc
             };
             match ended {
                 Some((state, done, note)) => {
-                    finish(tx, id, round, state, done, note.as_deref(), Queued::End)
+                    finish(tx, id, round, state, done, note.as_deref(), Queued::End)?;
+                    Ok(())
                 }
                 None => Ok(()),
             }
@@ -155,8 +156,8 @@ fn take_turn(tx: &Transaction, id: &str, round: i64, take: Take) -> Result<()> {
 }
 
 pub(super) struct Finished {
-    result: String,
-    reference: String,
+    pub(super) result: String,
+    pub(super) reference: String,
 }
 
 pub(super) fn finish(
@@ -169,7 +170,8 @@ pub(super) fn finish(
     queued: Queued,
 ) -> Result<()> {
     end(tx, id, round, state, done, note)?;
-    queue::advance(tx, id, round, state, queued)
+    let stopped = matches!(queued, Queued::End).then_some((round, state));
+    queue::advance(tx, id, stopped)
 }
 
 pub(super) fn end(
@@ -191,12 +193,24 @@ pub(super) fn end(
     let now = now_ms();
     tx.execute(
         "UPDATE task_round SET state = ?1, result = ?2, result_ref = ?3, finished_at = ?4,
-           finished_instance_id = ?5, finished_status_at = ?6, finished_fg_changes = ?7, note = ?8
+           finished_instance_id = ?5, finished_status_at = ?6, finished_fg_changes = ?7, note = ?8,
+           finished_binding_id = (
+             SELECT o.binding_id FROM task t JOIN occupant o ON o.block_lineage = t.worker_lineage
+             WHERE t.id = ?9 AND o.runtime = t.worker_runtime AND o.native_id = t.worker_native_id
+               AND o.instance_id = ?5 AND o.pid_start IS NOT NULL
+               AND (o.agent_pid IS NULL OR o.agent_start IS NOT NULL))
          WHERE task_id = ?9 AND round = ?10",
         params![
             state, result, reference, now, instance, status_at, fg_changes, note, id, round
         ],
     )?;
+    if state == "completed" {
+        tx.execute(
+            "UPDATE task SET released_at = ?2 WHERE id = ?1 AND keep_pane = 0 AND result_file IS NOT NULL
+               AND EXISTS (SELECT 1 FROM task_start WHERE task_id = ?1 AND release_on_result = 1)",
+            params![id, now],
+        )?;
+    }
     notice::write(tx, Kind::Finished, id, Some(round), now, None)?;
     tx.execute(
         "UPDATE request SET state = 'superseded', note = ?3
