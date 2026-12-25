@@ -23,3 +23,11 @@ fn each_report_replaces_the_controls_saved_for_its_pane() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn only_an_integration_that_says_so_steers() {
+    assert_eq!(transport(&json!({"steers": true}), None)["steers"], true);
+    for input in [json!({}), json!({"steers": "yes"})] {
+        assert!(!transport(&input, None).contains_key("steers"));
+    }
+}

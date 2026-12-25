@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::{HOLDER, Kind, WANTED, supersede_unread};
 use crate::proc;
-use crate::runtime::{InputRequest, Runtime, Sent, Target};
+use crate::runtime::{InputRequest, Runtime, Sent, Target, claude};
 use crate::store::{Store, now_ms};
 use crate::task::{Interest, OPEN, blocked, turns};
 
@@ -60,6 +60,22 @@ struct Due {
     input_request: Option<String>,
 }
 
+impl Due {
+    /// Whether the worker stopped short of a result and stands still until the owner acts, unlike
+    /// one whose queued round has started, and by no one's choice, unlike one whose round someone
+    /// cancelled or whose pane someone closed.
+    fn stopped(&self) -> bool {
+        match self.kind {
+            Kind::Blocked => true,
+            Kind::Finished => {
+                self.open_round.is_none()
+                    && matches!(self.round_state.as_deref(), Some("failed" | "terminated"))
+            }
+            Kind::Unread => false,
+        }
+    }
+}
+
 pub(in crate::task) fn send_due(
     store: &mut Store,
     interest: &mut Interest,
@@ -100,13 +116,13 @@ pub(in crate::task) fn send_due(
             interest.pids.insert(pid);
             continue;
         }
-        if ready_owner(store.conn(), &due.task)?.is_none() {
+        if ready_owner(store.conn(), &due)?.is_none() {
             continue;
         }
         let composed = compose(store, &due)?;
         let tx = store.write()?;
         // An unsent notice may have moved to a new coordinator during composition.
-        let Some(owner) = ready_owner(&tx, &due.task)? else {
+        let Some(owner) = ready_owner(&tx, &due)? else {
             continue;
         };
         let claimed = match &composed {
@@ -121,6 +137,11 @@ pub(in crate::task) fn send_due(
         tx.commit()?;
         let Some((text, _)) = composed.filter(|_| claimed) else {
             continue;
+        };
+        let text = if owner.steered {
+            claude::steer(&due.notice, &text)
+        } else {
+            text
         };
         let target = Target {
             native_id: &owner.native_id,
@@ -250,8 +271,12 @@ pub(super) fn claim(
 /// queue Codex replays on resume and Pi and omp lose on exit. A status the pane reports after the
 /// send releases the next without a receipt, since a notice the runtime dropped, as one held during
 /// a turn the user interrupts can be, never shows in its record.
+///
+/// With `?2`, for a worker that stopped (`Due::stopped`), a working owner whose plugin steers is
+/// ready too, whatever was sent before: the running turn takes one such notice after each round of
+/// tool calls, so none costs a turn.
 pub(in crate::task) const READY_OWNER: &str =
-    "SELECT o.runtime, o.native_id, o.transport, COALESCE(o.agent_pid, o.pid)
+    "SELECT o.runtime, o.native_id, o.transport, COALESCE(o.agent_pid, o.pid), b.status IS 'working'
   FROM task t
   JOIN occupant o ON o.runtime = t.owner_runtime AND o.native_id = t.owner_native_id
   JOIN block b ON b.lineage = o.block_lineage
@@ -261,11 +286,13 @@ pub(in crate::task) const READY_OWNER: &str =
     AND b.missing_since IS NULL
     AND (o.instance_id IS NULL OR o.instance_id = b.instance_id)
     AND NOT EXISTS (SELECT 1 FROM frozen_task WHERE task_id = t.id)
-    AND (b.status IS NULL OR b.status NOT IN ('working', 'blocked'))
-    AND NOT EXISTS (SELECT 1 FROM task s JOIN notice n ON n.task_id = s.id
-                    WHERE s.owner_runtime = o.runtime AND s.owner_native_id = o.native_id
-                      AND NOT EXISTS (SELECT 1 FROM scope_notice sn WHERE sn.notice_id = n.id)
-                      AND n.state IN ('sending', 'sent', 'accepted') AND n.sent_at > b.status_at)
+    AND (?2 AND b.status = 'working' AND o.transport ->> 'steers'
+      OR (b.status IS NULL OR b.status NOT IN ('working', 'blocked'))
+        AND NOT EXISTS (SELECT 1 FROM task s JOIN notice n ON n.task_id = s.id
+                        WHERE s.owner_runtime = o.runtime AND s.owner_native_id = o.native_id
+                          AND NOT EXISTS (SELECT 1 FROM scope_notice sn WHERE sn.notice_id = n.id)
+                          AND n.state IN ('sending', 'sent', 'accepted')
+                          AND n.sent_at > b.status_at))
   ORDER BY o.reported_at DESC LIMIT 1";
 
 struct Owner {
@@ -273,12 +300,14 @@ struct Owner {
     runtime: Runtime,
     native_id: String,
     transport: Map<String, Value>,
+    /// Working, so the notice enters its running turn.
+    steered: bool,
 }
 
-fn ready_owner(conn: &Connection, task: &str) -> Result<Option<Owner>> {
+fn ready_owner(conn: &Connection, due: &Due) -> Result<Option<Owner>> {
     Ok(conn
         .prepare_cached(READY_OWNER)?
-        .query_row(params![task], |row| {
+        .query_row(params![due.task, due.stopped()], |row| {
             let transport: Option<Value> = row.get(2)?;
             Ok(Owner {
                 pid: row.get(3)?,
@@ -287,6 +316,7 @@ fn ready_owner(conn: &Connection, task: &str) -> Result<Option<Owner>> {
                 transport: transport
                     .and_then(|t| t.as_object().cloned())
                     .unwrap_or_default(),
+                steered: row.get(4)?,
             })
         })
         .optional()?)

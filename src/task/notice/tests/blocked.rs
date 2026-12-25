@@ -59,6 +59,57 @@ fn a_blocked_notice_waits_for_a_live_waiter_and_goes_once_otherwise() -> Result<
 }
 
 #[test]
+fn notices_of_a_stopped_worker_enter_the_running_turn_of_an_owner_whose_plugin_steers() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let transcript = tempfile::NamedTempFile::new()?;
+    let (mut store, listener) = blocked_world(dir.path(), transcript.path(), "pending")?;
+    store.conn().execute_batch(
+        "UPDATE block SET status = 'working', status_at = 1 WHERE lineage = 'a';
+         INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage, keep_pane,
+           created_at) VALUES ('u', 'other', 'claude', 'owner', 'b', 0, 0);
+         INSERT INTO task_round (task_id, round, state, created_at, finished_at, result,
+           result_ref)
+           VALUES ('u', 1, 'failed', 0, 0, NULL, NULL), ('u', 2, 'cancelled', 0, 0, NULL, NULL),
+                  ('u', 3, 'completed', 0, 0, 'Done.', 'm1');
+         INSERT INTO notice (id, task_id, round, kind, state, created_at)
+           VALUES ('f', 'u', 1, 'finished', 'pending', 0), ('c', 'u', 2, 'finished', 'pending', 0),
+                  ('r', 'u', 3, 'finished', 'pending', 0);",
+    )?;
+    let mut interest = Interest::default();
+    send_due(&mut store, &mut interest)?;
+    assert!(listener.accept().is_err(), "sent to a plugin that waits");
+
+    store.conn().execute_batch(
+        "UPDATE occupant SET transport = json_set(transport, '$.steers', json('true'));
+         UPDATE block SET status = 'blocked' WHERE lineage = 'a'",
+    )?;
+    send_due(&mut store, &mut interest)?;
+    assert!(listener.accept().is_err(), "sent behind the owner's dialog");
+
+    store
+        .conn()
+        .execute_batch("UPDATE block SET status = 'working' WHERE lineage = 'a'")?;
+    send_due(&mut store, &mut interest)?;
+    for id in ["d", "f"] {
+        let line = serde_json::from_str::<Value>(&read_notice(&listener)?)?;
+        let sent = line["message"]["content"].as_str().unwrap_or_default();
+        let steered = format!("{} [steer {id}] Worker task", runtime::token(id));
+        assert!(sent.starts_with(&steered), "{sent}");
+    }
+    store.conn().execute_batch(
+        "UPDATE notice SET state = 'pending', sent_at = NULL WHERE id = 'f';
+         INSERT INTO task_round (task_id, round, state, created_at) VALUES ('u', 4, 'running', 1)",
+    )?;
+    send_due(&mut store, &mut interest)?;
+    assert!(
+        listener.accept().is_err(),
+        "a result, a cancelled round or a worker that went on steered"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_blocked_notice_left_mid_send_stays_unknown_and_unsent() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = tempfile::NamedTempFile::new()?;

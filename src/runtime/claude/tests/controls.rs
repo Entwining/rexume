@@ -17,6 +17,12 @@ fn the_plugin_stops_only_the_named_turn_and_follows_each_dialog_from_either_side
     let seen: Value = serde_json::from_slice(&out.stdout)?;
 
     assert_eq!(seen["controls"], json!(["cancel", "answer"]));
+    assert_eq!(seen["steers"], true);
+    assert_eq!(
+        seen["versions"],
+        json!({ "2.1.332": false, "2.1.358-dev": true, "2.2.0": true, "3.0.0": true,
+            "undefined": false })
+    );
     // Its own hook has to close what was asked for in the last process first.
     assert_eq!(seen["early"], 0);
     assert_eq!(seen["canceller"], json!(["rexume", "claude-cancel", "s"]));

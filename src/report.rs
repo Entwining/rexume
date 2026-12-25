@@ -119,8 +119,9 @@ pub fn bind(
     Ok(())
 }
 
-/// How a message or a control reaches the process that reports: Claude Code's socket, and the
-/// controls its integration handles, which one loaded before an upgrade may not name.
+/// How a message or a control reaches the process that reports: Claude Code's socket, whether its
+/// plugin can put a line there into the running turn, and the controls its integration handles. One
+/// loaded before an upgrade may name neither.
 fn transport(input: &Value, messaging_socket: Option<&OsStr>) -> Map<String, Value> {
     let mut transport = Map::new();
     if let Some(socket) = messaging_socket {
@@ -128,6 +129,9 @@ fn transport(input: &Value, messaging_socket: Option<&OsStr>) -> Map<String, Val
     }
     if let Some(controls) = input.get("controls").filter(|controls| controls.is_array()) {
         transport.insert("controls".into(), controls.clone());
+    }
+    if input.get("steers") == Some(&Value::Bool(true)) {
+        transport.insert("steers".into(), true.into());
     }
     transport
 }
