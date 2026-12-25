@@ -46,6 +46,8 @@ Decline optional onboarding or configuration offers, such as `Teach auto mode ab
 
 Settle a worker's implementation question yourself from the task, the code, and what the user already said. When only the user can decide, ask in your own conversation, saying what each option leads to, and carry the decision back the way the question came: into the open request or dialog, or with `rexume task send` when the worker ended its turn to ask, since a request sent while a dialog blocks the round waits behind it. If the user must act in the worker itself, as for a sign-in, show its running pane as the guide's "Launch" describes and name its tab and the exact dialog. Let unblocked participants continue.
 
+When a worker can go on only by changing what the user set or would pay for, such as the model, the account, or the scope, or only after a wait the user would notice, such as a quota that resets in hours, tell whoever gave you the work before you go on with the rest, with the choices and, if known, the reset time. Tell the user in your own conversation; when an agent started you as its worker, end your turn with that report while your other workers run on. If the user already said what to do in that case, do that and no more, and mention it in your result.
+
 ## Read what an answer or a cancel did
 
 `rexume task answer` and `rexume task cancel` print a `state`:

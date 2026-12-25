@@ -19,7 +19,10 @@ export async function until(what, done) {
 
 export function owner(staged, dir) {
   const published = (op, file) => until(`${op}.${file}`, () => existsSync(join(dir, `${op}.${file}`)));
+  // On macOS a file that arrives just after `fs.watch` returns is never reported.
+  let watching;
   const ask = async (op, file = "done") => {
+    await (watching ??= setTimeout(100));
     renameSync(join(staged, `${op}.intent`), join(dir, `${op}.intent`));
     await published(op, file);
   };

@@ -15,17 +15,21 @@ use super::{Interest, OPEN};
 use crate::runtime::{InputRequest, Resolution, Runtime, Tracker};
 use crate::store::{Store, now_ms};
 
-/// The tasks the daemon watches, with the pane `b` and process `o` of each one's conversation.
+/// The tasks the daemon watches, with the pane `b` and process of each one's conversation. Until its
+/// agent reports one, which a dialog at startup can hold up, the process is the one registered.
 pub(super) static WATCHED: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT {PANE_COLUMNS}, t.id, t.worker_runtime, t.worker_native_id, c.transcript,
-           t.position, o.pid, r.round, e.id IS NOT NULL,
+           t.position,
+           CASE WHEN t.worker_native_id IS NOT NULL THEN o.pid
+                WHEN b.instance_id = t.worker_instance_id THEN t.worker_pid END,
+           r.round, e.id IS NOT NULL,
            (SELECT MAX(m.round) FROM task_round m WHERE m.task_id = t.id),
            (SELECT MAX(n.unread_end) FROM notice n WHERE n.task_id = t.id),
            EXISTS (SELECT 1 FROM notice n WHERE n.task_id = t.id AND n.state = 'pending'),
            e.input_request
          FROM task t
-         JOIN conversation c ON c.runtime = t.worker_runtime AND c.native_id = t.worker_native_id
+         LEFT JOIN conversation c ON c.runtime = t.worker_runtime AND c.native_id = t.worker_native_id
          LEFT JOIN block b ON b.lineage = t.worker_lineage
          LEFT JOIN epoch i ON i.id = (SELECT MAX(id) FROM epoch)
          LEFT JOIN occupant o ON o.block_lineage = t.worker_lineage
@@ -41,8 +45,7 @@ pub(super) static WATCHED: LazyLock<String> = LazyLock::new(|| {
 struct Watched {
     pane: Pane,
     task: String,
-    runtime: Runtime,
-    native_id: String,
+    conversation: Option<(Runtime, String)>,
     transcript: Option<String>,
     position: i64,
     process: Option<i64>,
@@ -174,7 +177,7 @@ impl Watch {
                     task.round,
                     task.told.as_ref(),
                     &task.pane,
-                    task.process,
+                    (task.process, task.conversation.is_some()),
                     observed.pending.get(id),
                 )?
             {
@@ -201,23 +204,23 @@ impl Watch {
         interest: &mut Interest,
         kept: &mut HashSet<(String, i64)>,
     ) -> Result<Option<&Tracker>> {
-        let Some(path) =
-            task.runtime
-                .record(store.dir(), &task.native_id, task.transcript.as_deref())
-        else {
+        let Some((runtime, native_id)) = &task.conversation else {
+            return Ok(None);
+        };
+        let Some(path) = runtime.record(store.dir(), native_id, task.transcript.as_deref()) else {
             return Ok(None);
         };
         let key = (task.task.clone(), task.latest);
         if self.trackers.get(&key).is_none_or(|t| t.path() != path) {
             let position = u64::try_from(task.position)?;
             let taken = evidence::taken(store.conn(), &task.task)?;
-            let tracker = Tracker::new(task.runtime, &path, position, taken, None);
+            let tracker = Tracker::new(*runtime, &path, position, taken, None);
             self.trackers.insert(key.clone(), tracker);
         }
         let Some(tracker) = self.trackers.get_mut(&key) else {
             return Ok(None);
         };
-        if let Err(e) = evidence::update(store.conn(), &task.task, task.runtime, tracker) {
+        if let Err(e) = evidence::update(store.conn(), &task.task, *runtime, tracker) {
             log::debug!(
                 "task {}: the worker's record could not be read: {e:#}",
                 task.task
@@ -237,8 +240,7 @@ fn read(conn: &Connection) -> Result<Vec<Watched>> {
             Ok(Watched {
                 pane: Pane::from_row(row)?,
                 task: row.get(9)?,
-                runtime: row.get(10)?,
-                native_id: row.get(11)?,
+                conversation: row.get::<_, Option<_>>(10)?.zip(row.get(11)?),
                 transcript: row.get(12)?,
                 position: row.get(13)?,
                 process: row.get(14)?,

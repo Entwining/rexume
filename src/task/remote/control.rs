@@ -150,7 +150,7 @@ pub(super) fn reported(
         let Event::Native(worker) = serde_json::from_str(&row.get::<_, String>(0)?)? else {
             continue;
         };
-        if worker.native_id != native_id {
+        if worker.native_id.as_deref() != Some(native_id) {
             return Ok(false);
         }
         if matches(control, worker.turn.as_deref(), worker.request.as_ref()) {

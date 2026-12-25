@@ -182,9 +182,13 @@ fn an_error_or_missing_answer_never_returns_an_earlier_reply() -> Result<()> {
             .is_some_and(|t| t.contains("final answer"))
     );
     writeln!(file, "{ANSWER}")?;
-    assert_eq!(
-        end(&json!({"terminationReason":"ERROR"}), &start)["outcome"],
-        "failed"
-    );
+    for (error, text) in [
+        ("", "agy stopped: ERROR"),
+        ("quota reached", "agy stopped: ERROR: quota reached"),
+    ] {
+        let failed = end(&json!({"terminationReason":"ERROR","error":error}), &start);
+        assert_eq!(failed["outcome"], "failed");
+        assert_eq!(failed["text"], text);
+    }
     Ok(())
 }

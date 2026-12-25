@@ -11,7 +11,26 @@ use super::notice::{self, Kind};
 use crate::runtime::{InputRequest, InputResponse, Resolution};
 use crate::store::{new_id, now_ms};
 
-pub(super) const GRACE_MS: i64 = 1000;
+const GRACE_MS: i64 = 1000;
+const SIGN_IN_GRACE_MS: i64 = 10_000;
+
+/// When a status that shows no request has lasted long enough to count as a block: a grace after
+/// it was reported or the block before it `ended`, whichever is later. An agent can report a
+/// sign-in that it completes by itself before its conversation starts, as agy 1.6.4 does for 1 to
+/// 2 seconds of every start.
+pub(super) fn due_at(
+    started: bool,
+    kind: Option<&str>,
+    status_at: Option<i64>,
+    ended: Option<i64>,
+) -> Option<i64> {
+    let grace = if !started && kind == Some("auth") {
+        SIGN_IN_GRACE_MS
+    } else {
+        GRACE_MS
+    };
+    status_at.max(ended).map(|at| at + grace)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
@@ -81,7 +100,7 @@ pub fn end_blocked_episodes(tx: &Transaction, lineage: &str, reason: EndReason) 
     Ok(())
 }
 
-/// Whether the task's conversation, `process`, reports `blocked` from `pane` on the observed
+/// Whether the task's worker, `process`, reports `blocked` from `pane` on the observed
 /// instance.
 pub(super) fn reported(pane: &Pane, process: Option<i64>) -> bool {
     pane.current
@@ -115,15 +134,15 @@ pub(super) fn changed(told: &Told, pending: Option<&Option<InputRequest>>) -> bo
 pub(super) const LAST_ENDED: &str = "SELECT MAX(ended_at) FROM blocked_episode WHERE task_id = ?1";
 
 /// Makes the task's episode the one its worker waits on. `told`: its open episode; `round`: its
-/// open round; `process`: the task's conversation's process in `pane`; `pending`: as `changed`
-/// takes it. Returns when a status that shows no request becomes an episode.
+/// open round; `process`: the worker's PID and whether its conversation reported; `pending`: as
+/// `changed` takes it. Returns when a status that shows no request becomes an episode.
 pub(super) fn follow(
     tx: &Transaction,
     id: &str,
     round: Option<i64>,
     told: Option<&Told>,
     pane: &Pane,
-    process: Option<i64>,
+    (process, started): (Option<i64>, bool),
     pending: Option<&Option<InputRequest>>,
 ) -> Result<Option<i64>> {
     let now = now_ms();
@@ -149,7 +168,7 @@ pub(super) fn follow(
         let ended: Option<i64> = tx
             .prepare_cached(LAST_ENDED)?
             .query_row(params![id], |row| row.get(0))?;
-        if let Some(due) = pane.status_at.max(ended).map(|at| at + GRACE_MS)
+        if let Some(due) = due_at(started, pane.status_kind.as_deref(), pane.status_at, ended)
             && now < due
         {
             return Ok(Some(due));

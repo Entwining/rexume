@@ -1,4 +1,5 @@
 mod grant;
+mod messages;
 mod observe;
 
 use std::io::Write;
@@ -183,7 +184,7 @@ fn controls_follow_the_active_remote_request_and_no_other() -> Result<()> {
     apply(&mut store, &receipt)?;
     receipt.sequence = 3;
     let mut worker = Observation {
-        native_id: "agent".into(),
+        native_id: Some("agent".into()),
         turn: Some("turn".into()),
         request: Some(serde_json::from_value(
             json!({"id":"q","title":"Choose","answerable":false,"options":[{"id":"never","name":"Never"}]}),
@@ -210,10 +211,10 @@ fn controls_follow_the_active_remote_request_and_no_other() -> Result<()> {
         "remote worker is on a different turn"
     );
     receipt.sequence = 3;
-    worker.native_id = "replacement".into();
+    worker.native_id = Some("replacement".into());
     receipt.event = Event::Native(Box::new(worker.clone()));
     assert!(apply(&mut store, &receipt).is_err());
-    worker.native_id = "agent".into();
+    worker.native_id = Some("agent".into());
     worker.turn = None;
     worker.request = None;
     worker.end = Some(End::Cancelled);

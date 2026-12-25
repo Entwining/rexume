@@ -139,18 +139,24 @@ impl Follow {
             if round.runtime.is_none() {
                 bind(store, &mut round)?;
             }
+            let run = RunProcess {
+                instance: round.worker_instance.as_deref(),
+                pid: round.worker_pid,
+            };
             let shown = match &round.result_file {
                 Some(file) => {
                     let pane = Pane::read(store.conn(), &round.worker)?;
-                    let run = RunProcess {
-                        instance: round.worker_instance.as_deref(),
-                        pid: round.worker_pid,
-                    };
                     let file = pane.exited_zero(&run).then(|| evidence::read_result(file));
                     Evidence::Run { pane, file }
                 }
                 None => {
                     let (Some(runtime), Some(native_id)) = (round.runtime, &round.native_id) else {
+                        let pane = Pane::read(store.conn(), &round.worker)?;
+                        if let Some(code) = pane.last_exit.filter(|_| pane.ended(&run)) {
+                            let (_, exit) = outcome::exit_outcome(code);
+                            let note = format!("{exit} before it started a conversation");
+                            evidence.push((round.task, round.round, Evidence::Turn(Err(note))));
+                        }
                         continue;
                     };
                     let Some(path) =
