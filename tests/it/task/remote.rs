@@ -31,7 +31,7 @@ fn a_changed_revision_fails_the_registered_round_without_starting_the_command() 
 
 fn start_executor(target: &Server, state: &Path) -> Daemon {
     let previous = query::<i64>(state, "SELECT id FROM epoch ORDER BY id DESC LIMIT 1");
-    let daemon = Daemon::start_with(target, state, &[("REXUME_REMOTE", "1")]);
+    let daemon = Daemon::start_with(target, state, &[]);
     wait_until("executor listening", WAIT, || {
         state.join("remote.sock").exists().then_some(())?;
         query::<i64>(state, "SELECT id FROM epoch WHERE ended_at IS NULL")
@@ -64,6 +64,11 @@ fn reject_duplicate(w: &Orchestration, scope: &str, spec: &[&str]) {
     let (status, error) = super::failure(&output);
     assert_eq!(status, Some(1), "{error}");
     assert!(error.contains("still uses this result file"), "{error}");
+    assert!(error.contains("no worker was started"), "{error}");
+    assert!(
+        error.contains(&format!("scope dismiss {scope} ")),
+        "{error}"
+    );
     let lookup = run_task(w, &["lookup", "--key", "duplicate"]);
     let id = lookup["id"].as_str().unwrap();
     run_task(w, &["scope", "dismiss", scope, id]);

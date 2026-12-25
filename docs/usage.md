@@ -18,7 +18,9 @@ Your agent starts each worker in its own Rex pane, gives it the task, and gets a
 
 **When the subject changes,** a [work scope](cli.md#work-scopes) keeps track of who owns each assignment and what still needs evidence. Your agent can offer the scope to a fresh conversation in a visible tab. Control changes hands only when that conversation accepts, even if the first agent disappears.
 
-**To run a worker elsewhere,** try “Run agy on my laptop and bring the review back here.” With [remote workers](cli.md#remote-workers) enabled, agy uses the laptop's account and files. Make sure the laptop has the commit you want reviewed. Edits on your desktop stay there.
+**When a worker runs out of quota,** your agent tells you at once, with the choices and, if known, the reset time, instead of switching the model or waiting for hours by itself. Say beforehand what it may do, such as “if Opus runs out, use Sonnet,” and it does that without asking.
+
+**To run a worker elsewhere,** try “Run agy on my laptop and bring the review back here.” As a [remote worker](cli.md#remote-workers), agy uses the laptop's account and files. Its pane belongs to the session you are in; the laptop lists a session with the same name and “(remote)” while the pane is open, because Rex runs the program there. The laptop needs the same Rexume version and the commit you want reviewed. Edits on your desktop stay there.
 
 **Before closing a session,** check which panes belong to it. Quitting the Rex app leaves them running. Closing the Rex session from either device closes all its panes, even hidden ones and the one running agy on your laptop. If the review must continue independently, start it in a separate session and check that it has everything it needs.
 

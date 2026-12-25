@@ -170,10 +170,14 @@ fn end(input: &Value, start: &Value) -> Value {
                 "agy stopped without a readable final answer in its transcript".into(),
             ),
         },
-        reason => (
-            "failed",
-            format!("agy stopped: {}", reason.unwrap_or("unknown reason")),
-        ),
+        reason => {
+            let reason = reason.unwrap_or("unknown reason");
+            let text = match str_at(input, "/error").filter(|error| !error.is_empty()) {
+                Some(error) => format!("agy stopped: {reason}: {error}"),
+                None => format!("agy stopped: {reason}"),
+            };
+            ("failed", text)
+        }
     };
     json!({"event":"end","outcome":outcome,"text":text,"tokens":tokens,"id":new_id()})
 }

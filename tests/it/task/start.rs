@@ -1,3 +1,5 @@
+use serde_json::Value;
+
 use super::{Orchestration, failure, run_task, task, task_command};
 
 #[test]
@@ -221,4 +223,56 @@ fn an_exec_failure_ends_an_interactive_round() {
         .unwrap();
     assert_eq!(failed["state"], "failed");
     assert_reserved(&w, "missing", failed["id"].as_str().unwrap());
+}
+
+/// An agent that asks whether to trust its folder runs no hook until it is answered, and one told
+/// no exits without a conversation.
+#[test]
+#[ignore = "needs a Rex server"]
+fn a_worker_stopped_before_its_conversation_starts_is_told_to_its_owner() {
+    let w = Orchestration::start();
+    let script = r"printf '\033]7501;state=blocked:kind=question\033\\'; read -r answer; exit 7";
+    let started = task(
+        &w.server,
+        &w.state,
+        &w.owner,
+        &[
+            "start",
+            "--key",
+            "trust",
+            "--title",
+            "trust",
+            "--interactive",
+            "--",
+            "sh",
+            "-c",
+            script,
+        ],
+    );
+    let id = started["id"].as_str().unwrap();
+    let wait = |more: &[&str]| {
+        let args = [&["wait", id, "--timeout", "20"], more].concat();
+        let output = run_task(&w.server, &w.state, &w.owner, &args);
+        let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), printed)
+    };
+
+    let (code, blocked) = wait(&[]);
+    assert_eq!(code, Some(3), "{blocked}");
+    assert_eq!(blocked["worker_blocked"]["kind"], "question");
+    assert!(blocked["worker_conversation"].is_null());
+
+    let answered = w
+        .server
+        .cli()
+        .args(["send", "-s", &w.session, "-b"])
+        .arg(started["worker"].as_str().unwrap())
+        .arg("no\n")
+        .status()
+        .unwrap();
+    assert!(answered.success());
+    let seen = blocked["blocked_episode_id"].as_str().unwrap();
+    let (_, ended) = wait(&["--seen", seen]);
+    assert_eq!(ended["state"], "failed", "{ended}");
+    assert_eq!(ended["note"], "exited 7 before it started a conversation");
 }

@@ -63,9 +63,6 @@ enum Command {
     Install {
         #[command(flatten)]
         server: Server,
-        /// Accept worker launches over Rex forwards on this machine
-        #[arg(long, conflicts_with = "agents")]
-        remote: bool,
         /// Set up only AGENT, and enable it again after `uninstall --agent` (repeatable)
         ///
         /// The job and the other agents stay as they are.
@@ -293,11 +290,7 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
         }
         Command::Worker { socket } => crate::task::worker(&socket).map(|()| None),
         Command::AcpAgent { command } => acp::exec(&command).map(|()| None),
-        Command::Install {
-            server,
-            remote,
-            agents,
-        } => {
+        Command::Install { server, agents } => {
             server.warn_ignored();
             let dirs = install::Dirs::from_env(&home()?);
             // Only the job takes these, which an install of named agents leaves as it is.
@@ -306,16 +299,12 @@ fn run(command: Command) -> Result<Option<(Value, u8)>> {
             } else {
                 Default::default()
             };
-            let mut env = dirs.vars();
-            if remote {
-                env.push(("REXUME_REMOTE".into(), "1".into()));
-            }
             let options = install::Install {
                 exe: exe()?,
                 rex,
                 server: address,
                 path: std::env::var("PATH").context("PATH is not set")?,
-                env,
+                env: dirs.vars(),
             };
             install::install(&dirs, &options, &agents, &store::default_dir()?)
                 .map(|value| Some((value, 0)))

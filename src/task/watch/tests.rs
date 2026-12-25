@@ -196,3 +196,107 @@ fn a_release_after_the_read_keeps_a_new_episode_off_the_task() -> Result<()> {
     );
     Ok(())
 }
+
+/// A worker whose agent has reported no conversation, at a dialog it shows as it starts.
+fn starting(store: &Store) -> Result<()> {
+    store.conn().execute_batch(
+        "DELETE FROM occupant WHERE block_lineage = 'b';
+         UPDATE task SET worker_runtime = NULL, worker_native_id = NULL;",
+    )?;
+    Ok(())
+}
+
+fn told(store: &Store) -> Result<Vec<Option<String>>> {
+    Ok(store
+        .conn()
+        .prepare("SELECT end_reason FROM blocked_episode ORDER BY rowid")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn a_dialog_before_the_conversation_starts_is_told_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut transcript = record(&[PROMPT])?;
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    starting(&store)?;
+    let mut follow = Follow::default();
+    blocked_since(&store, now_ms() - 2000)?;
+    follow.pass(&mut store, None)?;
+    let blocked = notice("blocked", Some(1), "pending", None);
+    assert_eq!(notices(&store)?, std::slice::from_ref(&blocked));
+
+    // The agent reports its conversation while its status still says `blocked`.
+    store.conn().execute_batch(
+        "INSERT INTO occupant (block_lineage, runtime, native_id, pid, reported_at)
+         VALUES ('b', 'claude', 'worker', 100, 50);",
+    )?;
+    follow.pass(&mut store, None)?;
+    assert_eq!(
+        (notices(&store)?, told(&store)?),
+        (vec![blocked], vec![None])
+    );
+
+    store.conn().execute(
+        "UPDATE block SET status = 'working', status_at = ?1 WHERE lineage = 'b'",
+        params![now_ms()],
+    )?;
+    append(&mut transcript, &[ANSWER])?;
+    follow.pass(&mut store, None)?;
+    assert_eq!(told(&store)?, [Some("status_changed".into())]);
+    let finished = notice("finished", Some(1), "pending", None);
+    assert_eq!(notices(&store)?[1], finished);
+    Ok(())
+}
+
+/// agy reports a sign-in for a moment of every start and completes it by itself.
+#[test]
+fn a_sign_in_before_the_conversation_starts_is_told_only_once_it_lasts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[PROMPT])?;
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    starting(&store)?;
+    let mut follow = Follow::default();
+    let mut told_after = |lasted: i64, kind: &str| -> Result<usize> {
+        blocked_since(&store, now_ms() - lasted)?;
+        let sql = "UPDATE block SET status_kind = ?1 WHERE lineage = 'b'";
+        store.conn().execute(sql, [kind])?;
+        follow.pass(&mut store, None)?;
+        Ok(notices(&store)?.len())
+    };
+    assert_eq!(told_after(2000, "auth")?, 0);
+    // The folder's trust prompt follows it, still `blocked`.
+    assert_eq!(told_after(500, "permission")?, 0);
+    assert_eq!(told_after(1500, "permission")?, 1);
+    drop(store);
+
+    let dir = tempfile::tempdir()?;
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    starting(&store)?;
+    blocked_since(&store, now_ms() - 11_000)?;
+    store
+        .conn()
+        .execute("UPDATE block SET status_kind = 'auth'", [])?;
+    Follow::default().pass(&mut store, None)?;
+    assert_eq!(notices(&store)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_dialog_of_another_process_or_instance_is_not_the_starting_worker_s() -> Result<()> {
+    for other in [
+        "UPDATE block SET status_pid = 200 WHERE lineage = 'b'",
+        "UPDATE task SET worker_instance_id = 'i0'",
+        "UPDATE task SET worker_pid = NULL",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let transcript = record(&[PROMPT])?;
+        let mut store = task_world(dir.path(), transcript.path(), None)?;
+        starting(&store)?;
+        blocked_since(&store, now_ms() - 2000)?;
+        store.conn().execute_batch(other)?;
+        Follow::default().pass(&mut store, None)?;
+        assert_eq!(notices(&store)?, [], "{other}");
+    }
+    Ok(())
+}

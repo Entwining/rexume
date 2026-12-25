@@ -1,3 +1,5 @@
+mod startup;
+
 use super::*;
 use crate::runtime::control::{Control, Operation, Outcome, State, Winner};
 use crate::runtime::{Runtime, omp};

@@ -78,9 +78,9 @@ pub(super) fn endpoint(local: &Cli, label: &str) -> Result<(String, Cli, Server)
     let mut matches = items(&list, "/hosts")
         .iter()
         .filter(|h| str_at(h, "/label") == Some(label));
-    let host = matches
-        .next()
-        .context("use the exact paired Rex host label")?;
+    let host = matches.next().with_context(|| {
+        format!("no paired Rex host is labelled `{label}`; `rex hosts` lists them")
+    })?;
     ensure!(
         !label.trim().is_empty() && matches.next().is_none(),
         "ambiguous Rex host label"
@@ -112,7 +112,7 @@ pub(super) fn check_session(session: &str) -> Result<()> {
     Ok(())
 }
 
-fn executor_socket(cli: &Cli, session: &str) -> Result<String> {
+fn executor_socket(cli: &Cli, host: &str, session: &str) -> Result<String> {
     let result = cli
         .command()
         .args([
@@ -127,7 +127,8 @@ fn executor_socket(cli: &Cli, session: &str) -> Result<String> {
         .output()?;
     ensure!(
         result.status.success(),
-        "cannot inspect the executor home in this session"
+        "cannot run a command in {session} on `{host}`; pass one of its open sessions, which \
+         `rex -S '{host}' ls` lists, as --channel-session"
     );
     let response: serde_json::Value = serde_json::from_slice(&result.stdout)?;
     let home = response["output"]
@@ -139,6 +140,33 @@ fn executor_socket(cli: &Cli, session: &str) -> Result<String> {
         "invalid executor home"
     );
     Ok(format!("{home}/.local/state/rexume/remote.sock"))
+}
+
+/// Checks what the executor's daemon says of itself before it is sent anything. Rex opens the
+/// forward whether or not anything listens at its other end, so a daemon that is not running, or
+/// that no Rexume of this version runs, shows only as a connection that ends.
+pub(super) fn greeted(
+    greeting: Result<(String, Server)>,
+    host: &str,
+    current: &Server,
+) -> Result<()> {
+    let here = env!("CARGO_PKG_VERSION");
+    let (version, server) = greeting.with_context(|| {
+        format!(
+            "Rexume on `{host}` did not answer; `rexume --version` there must print {here}, as \
+             here, and `rexume install` there starts its daemon"
+        )
+    })?;
+    ensure!(
+        version == VERSION,
+        "`{host}` runs Rexume {} and this machine {here}; both need the same version",
+        version.rsplit('/').next().unwrap_or(&version)
+    );
+    ensure!(
+        server == *current,
+        "Rexume on `{host}` follows another Rex server than the one paired here"
+    );
+    Ok(())
 }
 
 impl Channel {
@@ -156,7 +184,7 @@ impl Channel {
             "Rex executor changed"
         );
         check_session(session)?;
-        let socket = executor_socket(&cli, session)?;
+        let socket = executor_socket(&cli, host, session)?;
         let temp = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()?;
@@ -205,12 +233,7 @@ impl Channel {
             result => result?,
         };
         deadline(&io)?;
-        let (version, server): (String, Server) =
-            read(&io).context("no reply from the executor socket")?;
-        ensure!(
-            version == VERSION && server == current,
-            "incompatible remote Rexume or host"
-        );
+        greeted(read(&io), host, &current)?;
         send(&io, request)?;
         Ok(Self {
             io,

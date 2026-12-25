@@ -31,7 +31,7 @@ pub(super) use observe::Observers;
 pub(crate) use receiver::listen;
 
 const READY: Duration = Duration::from_secs(30);
-const VERSION: &str = concat!("remote-1/", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = concat!("remote-2/", env!("CARGO_PKG_VERSION"));
 pub(super) const ACTIVE: &str = "ended_at IS NULL";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +61,8 @@ impl Server {
         )?;
         ensure!(
             current,
-            "no matching Rexume daemon on the requested Rex instance"
+            "no Rexume {} daemon follows the Rex server; `rexume install` starts it",
+            env!("CARGO_PKG_VERSION")
         );
         Ok(())
     }
@@ -132,9 +133,10 @@ enum Event {
     Finished(End),
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 struct Observation {
-    native_id: String,
+    /// `None` while the agent has not reported its conversation, as at a dialog it starts with.
+    native_id: Option<String>,
     turn: Option<String>,
     request: Option<InputRequest>,
     blocked: Option<Blocked>,

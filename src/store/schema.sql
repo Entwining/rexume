@@ -400,10 +400,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS task_round_turn ON task_round (task_id, turn_s
 
 -- One thing an interactive task's worker waited on, as its owner was shown it, from `task add`
 -- until the task is released, whether or not a round is open; before version 16, everything it
--- waited on while its status stayed `blocked`. An episode begins while the task's own conversation
--- reports `blocked` from the worker's pane on the observed server instance: at once when the
--- worker's record shows a request pending, and otherwise once that status has lasted a grace,
--- which starts again when an earlier episode ends. The row is inserted in the transaction that
+-- waited on while its status stayed `blocked`. An episode begins while the task's own conversation,
+-- or the registered worker process until a conversation is bound, reports `blocked` from the
+-- worker's pane on the observed server instance: at once when the worker's record shows a request
+-- pending, and otherwise once that status has lasted a grace, which starts again when an earlier
+-- episode ends. The row is inserted in the transaction that
 -- makes the open round, if any, 'blocked' and writes the episode's notice, whose `round` says
 -- which round was open. `kind`, `message`, and `status_at` are the pane's `status_kind`,
 -- `status_message`, and `status_at` at that moment and stay as they are when a later status, still

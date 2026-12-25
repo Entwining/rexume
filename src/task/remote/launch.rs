@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
-use rusqlite::params;
+use anyhow::{Context, Result, anyhow, ensure};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::channel::{Channel, endpoint, read, send};
@@ -17,22 +17,7 @@ pub(in crate::task) fn start(
     spec: &Launch<'_>,
     remote: &Remote,
 ) -> Result<Value> {
-    ensure!(
-        spec.cwd.is_absolute() && spec.cwd.to_str().is_some(),
-        "pass an absolute executor directory"
-    );
-    ensure!(
-        matches!(remote.revision.len(), 40 | 64)
-            && remote.revision.bytes().all(|b| b.is_ascii_hexdigit()),
-        "pass the full Git commit ID as --revision"
-    );
-    if spec.result_file.is_none() {
-        ensure!(
-            spec.keep_pane,
-            "interactive remote workers require --keep-pane"
-        );
-        super::executor::check_interactive(spec.command)?;
-    }
+    check(spec, remote)?;
     let mut store = Store::open(dir)?;
     let mut owner = caller(&store)?;
     local::check_key(&store, &owner, spec.key)?;
@@ -45,7 +30,7 @@ pub(in crate::task) fn start(
             .context("missing layout host identity")?,
         instance: owner.instance.clone(),
     };
-    source.check(store.conn())?;
+    source.check(store.conn()).context("on this machine")?;
     let local = crate::rex::Cli::from_env()?;
     let (host_id, _, target) = endpoint(&local, &remote.host)?;
     ensure!(
@@ -63,6 +48,8 @@ pub(in crate::task) fn start(
         result_file: spec.result_file.map(Path::to_owned),
     };
     local::reserve(&mut store, &owner, id, spec)?;
+    let refused = |reason: String| anyhow!("on `{}`: {reason}", remote.host);
+    let mut progress = Progress::Reserved;
     let mut launch = || -> Result<Value> {
         let channel = Channel::open(
             &local,
@@ -71,7 +58,8 @@ pub(in crate::task) fn start(
             &plan.target,
             &Request::Prepare(plan.clone()),
         )?;
-        read::<Result<(), String>>(&channel.io)?.map_err(anyhow::Error::msg)?;
+        read::<Result<(), String>>(&channel.io)?.map_err(refused)?;
+        progress = Progress::Creating;
         let (block, window) = local::create(
             &mut owner,
             &session,
@@ -80,9 +68,10 @@ pub(in crate::task) fn start(
             json!(["rexume", "remote-worker", plan.operation]),
             Some(&host_id),
         )?;
+        progress = Progress::Created(block.clone());
         let ready: Result<Binding, String> =
-            read(&channel.io).with_context(|| format!("no launch binding from {block}"))?;
-        let binding = ready.map_err(anyhow::Error::msg)?;
+            read(&channel.io).context("the pane's launcher did not answer")?;
+        let binding = ready.map_err(refused)?;
         ensure!(
             binding.plan == plan && !binding.block.is_empty() && !binding.grant_id.is_empty(),
             "wrong remote worker"
@@ -107,6 +96,7 @@ pub(in crate::task) fn start(
             &session,
             (window.as_deref(), observed),
         )?;
+        progress = Progress::Registered;
         let grant = send(&channel.io, &(&route.binding, spec.command))
             .and_then(|()| read::<String>(&channel.io));
         ensure!(
@@ -115,7 +105,73 @@ pub(in crate::task) fn start(
         );
         Ok(json!({"version":1,"id":id,"worker":block,"remote":super::describe(store.conn(),id)?}))
     };
-    launch().with_context(|| format!("remote task {id}; inspect before retrying"))
+    let result = launch();
+    result.or_else(|error| {
+        let scope: Option<String> = store
+            .conn()
+            .query_row(
+                "SELECT scope_id FROM scope_member WHERE task_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Err(error.context(progress.outcome(id, scope.as_deref())))
+    })
+}
+
+fn check(spec: &Launch<'_>, remote: &Remote) -> Result<()> {
+    ensure!(
+        spec.cwd.is_absolute() && spec.cwd.to_str().is_some(),
+        "pass an absolute executor directory"
+    );
+    ensure!(
+        matches!(remote.revision.len(), 40 | 64)
+            && remote.revision.bytes().all(|b| b.is_ascii_hexdigit()),
+        "pass the full Git commit ID as --revision"
+    );
+    if spec.result_file.is_none() {
+        ensure!(
+            spec.keep_pane,
+            "interactive remote workers require --keep-pane"
+        );
+        super::executor::check_interactive(spec.command)?;
+    }
+    Ok(())
+}
+
+/// How far a launch got, which decides what its caller may do after a failure. The executor's
+/// launcher runs the worker's command only once it has the grant, sent after registration.
+#[derive(Debug)]
+pub(super) enum Progress {
+    Reserved,
+    Creating,
+    Created(String),
+    Registered,
+}
+
+impl Progress {
+    /// `scope`: the scope that holds the reservation, which stays unfinished until its dismissal.
+    pub(super) fn outcome(&self, id: &str, scope: Option<&str>) -> String {
+        let retry = match scope {
+            Some(scope) => {
+                format!("run `rexume task scope dismiss {scope} {id}` and retry with a new --key")
+            }
+            None => "retry with a new --key".into(),
+        };
+        match self {
+            Self::Reserved => format!("no worker was started; once this is fixed, {retry}"),
+            Self::Creating => format!(
+                "no worker was started, but a pane for task {id} may be open; close it, then {retry}"
+            ),
+            Self::Created(block) => format!(
+                "no worker was started; close its pane {block} and, once this is fixed, {retry}"
+            ),
+            Self::Registered => format!(
+                "the worker of task {id} may have started; inspect the task and its pane before \
+                 starting another"
+            ),
+        }
+    }
 }
 
 pub(super) fn verify_proxy<'a>(

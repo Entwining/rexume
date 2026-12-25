@@ -95,9 +95,7 @@ pub fn run(options: &Options) -> Result<()> {
     for (kind, id) in task::orphaned_sends(&mut store)? {
         log::warn!("{kind} {id}: left mid-send by the previous daemon, now unknown");
     }
-    if std::env::var("REXUME_REMOTE").as_deref() == Ok("1")
-        && let Err(e) = task::remote::listen(&options.state_dir)
-    {
+    if let Err(e) = task::remote::listen(&options.state_dir) {
         log::warn!("remote execution unavailable: {e:#}");
     }
     let socket = options.state_dir.join("daemon.sock");

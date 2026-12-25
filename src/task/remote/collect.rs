@@ -154,8 +154,8 @@ pub(super) fn apply(tx: &Transaction, id: &str, receipt: &Receipt) -> Result<()>
         }
         Event::Native(worker) => {
             let changed = tx.execute(
-                "UPDATE remote_task SET native_id=?2,turn=?3
-                WHERE task_id=?1 AND (native_id IS NULL OR native_id=?2)",
+                "UPDATE remote_task SET native_id=COALESCE(?2,native_id),turn=?3
+                WHERE task_id=?1 AND (?2 IS NULL OR native_id IS NULL OR native_id=?2)",
                 params![id, worker.native_id, worker.turn],
             )?;
             ensure!(changed == 1, "remote conversation changed");

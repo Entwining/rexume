@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
-use serde_json::Value;
 
 use super::{ACTIVE, Binding, Blocked, End, Event, Observation, receipt};
 use crate::proc;
@@ -18,7 +17,6 @@ pub(super) struct Native {
     pub native_id: String,
     pub controls: Vec<String>,
     pub present: bool,
-    blocked: Option<Blocked>,
     path: PathBuf,
     start: u64,
     idle: Option<crate::runtime::agy::Idle>,
@@ -36,26 +34,29 @@ impl Native {
     }
 }
 
-static NATIVE: LazyLock<String> = LazyLock::new(|| {
+/// The worker's pane, with its conversation once its agent has reported one, which a dialog at
+/// startup can hold up.
+static STATE: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT o.runtime,o.native_id,o.start_position,o.transport,c.transcript,
-                CASE WHEN b.status='idle' AND b.status_pid=o.pid THEN b.status_at END,
-                COALESCE(o.agent_pid,o.pid),
-                b.fg_pid IS o.pid AND (b.fg_start IS NULL OR b.fg_start=o.pid_start)
+        "SELECT c.runtime, c.native_id, o.start_position, o.transport -> 'controls', c.transcript,
+                CASE WHEN b.status='idle' AND b.status_pid=?3 THEN b.status_at END,
+                COALESCE(o.agent_pid, ?3),
+                b.fg_pid IS ?3 AND (b.fg_start IS NULL OR b.fg_start=?5)
                   AND b.missing_since IS NULL,
-                b.status IS 'blocked' AND b.status_pid IS o.pid,
+                b.status IS 'blocked' AND b.status_pid IS ?3,
                 b.status_kind, b.status_message, b.status_at
-         FROM remote_execution x JOIN occupant o ON o.block_lineage=x.lineage
-         JOIN conversation c ON c.runtime=o.runtime AND c.native_id=o.native_id
-         JOIN block b ON b.lineage=x.lineage AND b.instance_id=o.instance_id
-         WHERE x.operation=?1 AND x.{ACTIVE} AND x.file IS NULL
-           AND o.instance_id=?2 AND o.pid=?3 AND o.runtime=?4 AND o.pid_start=?5"
+         FROM remote_execution x
+         JOIN block b ON b.lineage=x.lineage AND b.instance_id=?2
+         LEFT JOIN occupant o ON o.block_lineage=x.lineage
+           AND o.instance_id=?2 AND o.pid=?3 AND o.runtime=?4 AND o.pid_start=?5
+         LEFT JOIN conversation c ON c.runtime=o.runtime AND c.native_id=o.native_id
+         WHERE x.operation=?1 AND x.{ACTIVE} AND x.file IS NULL"
     )
 });
 
-pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>> {
+fn state(store: &Store, binding: &Binding) -> Result<(Option<Blocked>, Option<Native>)> {
     let plan = &binding.plan;
-    let mut statement = store.conn().prepare_cached(&NATIVE)?;
+    let mut statement = store.conn().prepare_cached(&STATE)?;
     let mut rows = statement.query(params![
         plan.operation,
         plan.target.instance,
@@ -64,12 +65,9 @@ pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>>
         binding.start_key
     ])?;
     let Some(row) = rows.next()? else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    let runtime: Runtime = row.get(0)?;
-    let native_id: String = row.get(1)?;
-    let transcript: Option<String> = row.get(4)?;
-    let present = row.get(7)?;
+    let present: bool = row.get(7)?;
     let blocked = if present && row.get(8)? {
         Some(Blocked {
             kind: row.get(9)?,
@@ -79,6 +77,13 @@ pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>>
     } else {
         None
     };
+    let (Some(runtime), Some(native_id)) = (
+        row.get::<_, Option<Runtime>>(0)?,
+        row.get::<_, Option<String>>(1)?,
+    ) else {
+        return Ok((blocked, None));
+    };
+    let transcript: Option<String> = row.get(4)?;
     let idle = match row.get(5)? {
         Some(at) if present => Some(crate::runtime::agy::Idle {
             pid: row.get(6)?,
@@ -91,21 +96,26 @@ pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>>
         .record(store.dir(), &native_id, transcript.as_deref())
         .context("no worker record")?;
     let controls = row
-        .get::<_, Option<Value>>(3)?
-        .and_then(|v| v.get("controls").cloned())
-        .map(serde_json::from_value)
+        .get::<_, Option<String>>(3)?
+        .map(|s| serde_json::from_str(&s))
         .transpose()?
         .unwrap_or_default();
-    Ok(Some(Native {
-        runtime,
-        native_id,
-        controls,
-        present,
+    Ok((
         blocked,
-        idle,
-        path,
-        start: u64::try_from(row.get::<_, i64>(2)?)?,
-    }))
+        Some(Native {
+            runtime,
+            native_id,
+            controls,
+            present,
+            idle,
+            path,
+            start: u64::try_from(row.get::<_, i64>(2)?)?,
+        }),
+    ))
+}
+
+pub(super) fn native(store: &Store, binding: &Binding) -> Result<Option<Native>> {
+    Ok(state(store, binding)?.1)
 }
 
 pub(super) fn same_process(binding: &Binding) -> bool {
@@ -202,15 +212,32 @@ impl Observers {
         if plan.result_file.is_some() {
             return Ok((!alive).then(|| Event::Finished(gone())));
         }
-        let Some(worker) = native(store, binding)? else {
-            return Ok((!alive).then(|| Event::Finished(gone())));
+        let last = match previous {
+            Event::Native(last) => Some(&**last),
+            _ => None,
         };
-        if let Event::Native(last) = previous {
-            ensure!(
-                last.native_id == worker.native_id,
-                "worker conversation changed"
-            );
-        }
+        let known = last.and_then(|last| last.native_id.as_ref());
+        let (blocked, worker) = state(store, binding)?;
+        let Some(worker) = worker else {
+            if !alive {
+                return Ok(Some(Event::Finished(gone())));
+            }
+            if known.is_some() {
+                return Ok(None);
+            }
+            let blocked = self.hold(blocked, last, None, false)?;
+            // Without a dialog there is nothing to tell, unless one was told and is over.
+            return Ok((blocked.is_some() || last.is_some()).then(|| {
+                Event::Native(Box::new(Observation {
+                    blocked,
+                    ..Default::default()
+                }))
+            }));
+        };
+        ensure!(
+            known.is_none_or(|known| *known == worker.native_id),
+            "worker conversation changed"
+        );
         let (tracker, ended) = self
             .trackers
             .entry(plan.operation.clone())
@@ -232,36 +259,48 @@ impl Observers {
             (!alive).then(gone)
         };
         let mut observation = Observation {
-            native_id: worker.native_id,
-            turn: None,
-            request: None,
-            blocked: None,
+            native_id: Some(worker.native_id),
             resolutions: tracker.resolutions().to_vec(),
             end,
+            ..Default::default()
         };
         if observation.end.is_none() {
             interest.files.insert(worker.path);
             observation.turn = tracker.open_turn();
             observation.request = tracker.pending_request().cloned();
-            observation.blocked = worker.blocked;
-            // A fresh status timestamp doesn't restart a block we already reported.
-            let continuing = matches!(previous,Event::Native(last)
-                if last.request.is_none() && last.blocked.is_some());
-            if observation.request.is_none() && !continuing {
-                let now = now_ms();
-                if matches!(previous,Event::Native(last) if last.request.is_some()) {
-                    *ended = Some(now);
+            if observation.request.is_some() {
+                observation.blocked = blocked;
+            } else {
+                if last.is_some_and(|last| last.request.is_some()) {
+                    *ended = Some(now_ms());
                 }
-                if let Some(status) = &observation.blocked
-                    && let Some(due) = status.at.max(*ended).map(|at| at + blocked::GRACE_MS)
-                    && due > now
-                {
-                    let at = Instant::now() + Duration::from_millis(u64::try_from(due - now)?);
-                    self.deadline = Some(self.deadline.map_or(at, |prior| prior.min(at)));
-                    observation.blocked = None;
-                }
+                let ended = *ended;
+                observation.blocked = self.hold(blocked, last, ended, true)?;
             }
         }
         Ok(Some(Event::Native(Box::new(observation))))
+    }
+
+    /// Holds back a block that only the status shows until it has lasted its grace, counted from
+    /// the end of the request before it. A fresh status timestamp doesn't restart a block already
+    /// reported.
+    fn hold(
+        &mut self,
+        blocked: Option<Blocked>,
+        last: Option<&Observation>,
+        ended: Option<i64>,
+        started: bool,
+    ) -> Result<Option<Blocked>> {
+        let now = now_ms();
+        if !last.is_some_and(|last| last.request.is_none() && last.blocked.is_some())
+            && let Some(status) = &blocked
+            && let Some(due) = blocked::due_at(started, status.kind.as_deref(), status.at, ended)
+            && due > now
+        {
+            let at = Instant::now() + Duration::from_millis(u64::try_from(due - now)?);
+            self.deadline = Some(self.deadline.map_or(at, |prior| prior.min(at)));
+            return Ok(None);
+        }
+        Ok(blocked)
     }
 }
