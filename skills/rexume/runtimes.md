@@ -14,7 +14,9 @@ For a foreground `rex wait --for`, set Bash's timeout above that duration and wi
 
 ## Codex
 
-`codex --no-alt-screen -c 'tui.terminal_title=["activity","model-name","thread-name"]' '<task>'` starts an interactive session on the primary screen with the model and the name Codex generates for the thread from its task in its terminal title. `codex exec '<task>'` runs non-interactively, shows its progress in the pane, and with `-o <file>` also writes its final message to a file; outside a Git checkout it exits at once unless given `--skip-git-repo-check`, even in a directory its configuration trusts. Set effort with `-c 'model_reasoning_effort="<level>"'`. Keep a `-c` in the interactive command: a plain `codex` can join a shared server, where Rexume cannot follow it.
+`codex --no-daemon -c 'tui.terminal_title=["activity","model-name","thread-name"]' '<task>'` starts an interactive session with the model and thread name in its terminal title. `--no-daemon` keeps the hooks in the worker's pane so Rexume can follow it. Leave the screen mode to Codex so its fullscreen transcript can fold completed activity and show local images.
+
+`codex exec '<task>'` runs non-interactively, shows its progress in the pane, and with `-o <file>` also writes its final message to a file; outside a Git checkout it exits at once unless given `--skip-git-repo-check`, even in a directory its configuration trusts. Set effort with `-c 'model_reasoning_effort="<level>"'`.
 
 Codex takes neither `rexume task answer` nor `rexume task cancel`. Answer its dialogs on the screen and interrupt a turn with `esc`. After an interrupt Codex holds queued messages, a `rexume task send` included, until it gets input in the composer.
 

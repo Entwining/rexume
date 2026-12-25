@@ -209,6 +209,7 @@ If you start Claude Code through a launcher that picks a provider or account, ha
 
 ### Antigravity CLI
 
+- Open `/config` to set **Rendering Mode** to full screen or lower **Verbosity** to show fewer tool details.
 - Rexume follows the standalone `agy` TUI, not a shared server (`agy --server`).
 - After you open, fork, or switch a conversation by hand, start a turn. Until then, Rexume may reopen the previous one.
 - To let your agent answer permissions and cancel turns, start the worker as `rexume acp 'Review the diff' -- agy acp`. Denying a permission there can end the round as `completed` with an empty answer.
