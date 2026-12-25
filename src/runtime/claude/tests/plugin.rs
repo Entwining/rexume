@@ -14,7 +14,7 @@ const PLUGIN_HARNESS: &str = r#"
         if (submit === "throw") throw new Error("unsupported");
         return submit === "drop" ? { drop: "the session was stopped" } : { text: p.text };
       } } };
-      const result = await hook($, event, (e) => (calls.next++, { passed: e === event }))
+      const result = await hook($, event, (e) => (calls.next++, { passed: e.text }))
         .catch(() => "threw");
       out.push({ result, ...calls });
     }
@@ -31,15 +31,19 @@ fn the_plugin_resubmits_only_rexume_lines_from_the_socket() -> Result<()> {
     let notice = "[rexume d1] Worker task t finished.";
     let outcome = |result: Value, next: u32, text: Option<&str>| {
         let submitted: Vec<Value> = text
-            .map(|text| json!({ "text": text, "asUser": true }))
+            .map(|text| json!({ "text": text, "asUser": true, "wait": true }))
             .into_iter()
             .collect();
         json!({ "result": result, "next": next, "submitted": submitted })
     };
-    let passed = || json!({ "passed": true });
+    let passed = |text: &str| json!({ "passed": text });
     let consumed = json!({ "consumed": "submitted as the user's prompt" });
     let mut cases = vec![
-        (line(notice), "drop", outcome(passed(), 1, Some(notice))),
+        (
+            line(notice),
+            "drop",
+            outcome(passed(notice), 1, Some(notice)),
+        ),
         (
             line(notice),
             "throw",
@@ -52,10 +56,11 @@ fn the_plugin_resubmits_only_rexume_lines_from_the_socket() -> Result<()> {
         "see [rexume d1]",
         "[rexume ] x",
         "[rexume a b] x",
+        "[rexume d1] [steer] Keep the API",
     ] {
         let wanted = match leading_token(text) {
             Some(_) => outcome(consumed.clone(), 0, Some(text)),
-            None => outcome(passed(), 1, None),
+            None => outcome(passed(text), 1, None),
         };
         cases.push((line(text), "entered", wanted));
     }
@@ -65,8 +70,15 @@ fn the_plugin_resubmits_only_rexume_lines_from_the_socket() -> Result<()> {
         json!({ "origin": { "kind": "peer", "teammate": "t" }, "text": notice }),
         json!({ "origin": { "kind": "peer" }, "text": notice, "agentId": "a" }),
     ] {
-        cases.push((event, "entered", outcome(passed(), 1, None)));
+        cases.push((event, "entered", outcome(passed(notice), 1, None)));
     }
+    let steered = json!([{ "text": notice, "asUser": true, "wait": false }]);
+    let line = line(&steer("d1", notice));
+    let entered = json!({ "result": consumed, "next": 0, "submitted": steered });
+    let dropped = json!({ "result": passed(notice), "next": 1, "submitted": steered });
+    cases.push((line.clone(), "entered", entered));
+    cases.push((line, "drop", dropped));
+    assert_eq!(leading_token(&steer("d1", notice)), Some("[rexume d1]"));
     let input: Vec<Value> = cases
         .iter()
         .map(|(event, submit, _)| json!({ "event": event, "submit": submit }))

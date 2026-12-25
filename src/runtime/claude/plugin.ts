@@ -6,6 +6,10 @@ import type { EngineInterface, Register } from "claude-code";
 // submitted again as the user's own prompt, it is read as written. Its leading token is what
 // Rexume's `UserPromptSubmit` hook records as the receipt.
 const TOKEN = /^\[rexume [^\s\]]+\]/;
+// Marks a line for the running turn, which it enters after the tool calls under way. The token still
+// leads, for a line that reaches the model without this hook, and the mark repeats its ID, which no
+// request's own text can know.
+const STEER = /^(\[rexume ([^\s\]]+)\]) \[steer \2\]/;
 // The prompt a restore starts Claude Code with, which carries on the turn the server's end cut off.
 const CONTINUATION = /^\[rexume [^\s\]]+\/[^\s\]]+\]/;
 
@@ -123,6 +127,18 @@ async function takeCancels($: EngineInterface, session: string) {
   }
 }
 
+// Before 2.1.333 Claude Code ignores `wait: false` and holds the prompt until the turn ends, where
+// Rexume can no longer drop it.
+async function steers($: EngineInterface) {
+  try {
+    const { base = "" } = await $.session.version();
+    const [major, minor, patch] = base.split(".").map((part) => parseInt(part));
+    return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 333)));
+  } catch {
+    return false;
+  }
+}
+
 export const register: Register = (on) => {
   // Without a dialog, as under `claude -p`, Claude Code would wait for its hooks and nothing else.
   on("session.start", async ($, e, next) => {
@@ -142,7 +158,8 @@ export const register: Register = (on) => {
       if (e.source === "startup" || e.source === "resume")
         turn ??= { id: "", prompt: Promise.resolve(undefined), runs: false };
     }
-    const result = await next({ ...e, controls: ["cancel", "answer"] } as typeof e);
+    const controls = ["cancel", "answer"];
+    const result = await next({ ...e, controls, steers: await steers($) } as typeof e);
     // Rexume's own hook has closed what was asked for in a process that is gone.
     if (e.agent_id === undefined) takeCancels($, e.session_id).catch(() => {});
     return result;
@@ -195,10 +212,11 @@ export const register: Register = (on) => {
       !("teammate" in e.origin) &&
       e.origin.plugin === undefined;
     if (!isLine || !TOKEN.test(e.text)) return next(e);
+    const text = e.text.replace(STEER, "$1");
     // `drop` means the prompt did not enter, as after the user stopped a turn and typed nothing
     // since; a submit that throws fails this hook, which Claude Code skips.
-    const { drop } = await $.prompt.submit({ text: e.text, asUser: true });
-    return drop === undefined ? { consumed: "submitted as the user's prompt" } : next(e);
+    const { drop } = await $.prompt.submit({ text, asUser: true, wait: text === e.text });
+    return drop === undefined ? { consumed: "submitted as the user's prompt" } : next({ ...e, text });
   });
 
   // Claude Code tells a `PermissionRequest` hook nothing when the user allows the request in the

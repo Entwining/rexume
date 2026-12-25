@@ -24,9 +24,10 @@ fn future_notices_follow_the_new_owner_of_the_same_round() -> Result<()> {
     let target = recipient(&tx, "i1", "block:c")?;
     transfer(&tx, "t", &target)?;
     assert!(transfer(&tx, "t", &target).is_err());
-    let owner: (String, String) = tx.query_row(notice::send::READY_OWNER, ["t"], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
+    let owner: (String, String) =
+        tx.query_row(notice::send::READY_OWNER, params!["t", false], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     assert_eq!(owner, ("codex".into(), "next".into()));
     let kept: bool = tx.query_row(
         "SELECT t.worker_native_id = 'worker' AND r.round = 1 AND r.state = 'running'

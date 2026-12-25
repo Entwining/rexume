@@ -290,11 +290,11 @@ fn dispatch_stops_at_the_claim_and_uncertain_effects_block_transfer() -> Result<
          INSERT INTO request (id,task_id,round,text) VALUES ('q','t',1,'check');"
     )?;
     tx.execute("UPDATE block SET status = 'done' WHERE lineage = 'a'", [])?;
-    tx.query_row(notice::send::READY_OWNER, ["t"], |_| Ok(()))?;
+    tx.query_row(notice::send::READY_OWNER, params!["t", false], |_| Ok(()))?;
     tx.execute_batch(OFFER)?;
     assert_eq!(tx.execute(&request::CLAIM, params!["q", 3])?, 0);
     assert!(
-        tx.query_row(notice::send::READY_OWNER, ["t"], |_| Ok(()))
+        tx.query_row(notice::send::READY_OWNER, params!["t", false], |_| Ok(()))
             .optional()?
             .is_none()
     );

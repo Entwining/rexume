@@ -139,7 +139,8 @@ CREATE TABLE IF NOT EXISTS conversation (
 -- JSON object owned by the runtime's module: how a message or a control reaches this process. It
 -- holds Claude Code's messaging socket, known only from its report, and `controls`, an array of the
 -- controls the process handles, 'cancel' and 'answer', which each report replaces with the rest of
--- the object; without it the process handles none. `pid`
+-- the object; without it the process handles none; and `steers`, true when Claude Code's plugin can
+-- put a notice into the running turn. `pid`
 -- and `pid_name` are the process and the name Rex reported for it, which tell whether a pane's
 -- later status came from the same process; a process the gate recorded has no name until it
 -- reports, and matches any name. `agent_pid` is the agent's own process when Rex reported another
@@ -515,7 +516,8 @@ CREATE TABLE IF NOT EXISTS request (
 -- the text reports none and for a notice claimed before version 12. The owner has been told of
 -- every turn before the largest `unread_end` among the task's notices. An owner gets its next
 -- notice only once none is still on its way ('sending', 'sent', or 'accepted') that was sent after
--- the owner's pane last reported a status (`block.status_at`). `attempts`: as a request's.
+-- the owner's pane last reported a status (`block.status_at`), except that a working owner that
+-- `steers` gets a stopped worker's at once. `attempts`: as a request's.
 -- `delivered_at`: when the daemon saw the owner's record show it received; `superseded_at`: when it
 -- became 'superseded', which for one `task wait` took is when the owner's wait returned with it;
 -- both NULL before version 10. The foreign key `blocked_episode_id` has no index of its own: an

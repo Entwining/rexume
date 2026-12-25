@@ -87,6 +87,12 @@ pub fn settings(transcript: &Path, conversation: &mut Conversation) -> Result<()
     Ok(())
 }
 
+/// Marks the text, which starts with the token of `id`, for the running turn; the plugin removes the
+/// mark.
+pub fn steer(id: &str, text: &str) -> String {
+    text.replacen("] ", &format!("] [steer {id}] "), 1)
+}
+
 /// Claude Code starts a turn with a line on its session socket when idle, and answers nothing.
 pub fn send(target: &Target, text: &str) -> Result<Sent> {
     match write_line(&mut connect(target)?, text) {

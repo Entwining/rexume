@@ -4,10 +4,12 @@ const load = async (file) =>
   (await import(file)).register((event, ...rest) => (hooks[event] = rest.at(-1)));
 await load(process.argv[1]);
 
+let base = "2.1.333";
 let canceller, env, state, prompt, running, starting, children, aborted, reported, opened;
 const $ = {
   env: { get: async (name) => env[name] },
-  session: { id: async () => "s", info: async () => ({ promptId: prompt, state }) },
+  session: { id: async () => "s", info: async () => ({ promptId: prompt, state }),
+    version: async () => ({ base }) },
   turn: {
     abort: async ({ turnId }) => {
       if (turnId !== running) throw new Error("not the running turn");
@@ -94,6 +96,7 @@ const out = {};
 reset();
 await fire("classic.SessionStart", { session_id: "s", source: "startup" }, async (e) => {
   out.controls = e.controls;
+  out.steers = e.steers;
   return {};
 });
 await fire("session.start", { isInteractive: true });
@@ -281,6 +284,12 @@ const begin = async (session_id, source) => {
   await settled();
   return [children.map((child) => child.argv.at(-1)), canceller.isClosed === true];
 };
+out.versions = {};
+for (base of ["2.1.332", "2.1.358-dev", "2.2.0", "3.0.0", undefined])
+  await fire("classic.SessionStart", { session_id: "s", source: "compact" }, async (e) => {
+    out.versions[base] = e.steers;
+    return {};
+  });
 out.compacted = await begin("s", "compact");
 out.cleared = await begin("s2", "clear");
 reset();
