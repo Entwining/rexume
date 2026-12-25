@@ -115,7 +115,7 @@ A restored pane starts with an empty screen, because Rex does not bring back ear
 | Antigravity CLI | `--sandbox`, `--mode`, `--agent`, `--model`, and `--effort` as launched | Other launch flags, `--dangerously-skip-permissions` included |
 | `rexume acp` | The agent's command line | Options changed while it ran |
 
-Rexume doesn't reopen an Antigravity CLI conversation launched with `--settings`, which can hold private values.
+In Antigravity CLI, open `/config` to change **Rendering Mode** to full screen or lower **Verbosity** to show fewer tool details. Rexume skips conversations launched with `--settings` because the flag can hold private values.
 
 ### Rex's Program Resume
 
