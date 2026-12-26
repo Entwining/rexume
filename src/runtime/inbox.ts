@@ -6,7 +6,7 @@ import * as inboxPath from "node:path";
 
 // Hands the inbox's messages to `send`, now and at each change, each in `queued` from before that
 // until the caller takes it out. Undefined when the inbox cannot be watched, after `warn` said so.
-function deliverInbox(inbox: string, queued: Set<string>, send: (text: string) => void, warn: (problem: string) => void): inboxFs.FSWatcher | undefined {
+function deliverInbox(inbox: string, queued: Set<string>, send: (text: string, steer: boolean) => void, warn: (problem: string) => void): inboxFs.FSWatcher | undefined {
   const drain = () => {
     let names: string[];
     try {
@@ -18,13 +18,13 @@ function deliverInbox(inbox: string, queued: Set<string>, send: (text: string) =
       const pending = inboxPath.join(inbox, name);
       const accepted = pending.replace(/\.json$/, ".accepted");
       try {
-        const { text } = JSON.parse(inboxFs.readFileSync(pending, "utf8"));
+        const { text, steer = false } = JSON.parse(inboxFs.readFileSync(pending, "utf8"));
         // Claiming the file before sending keeps a message from reaching the agent twice; a
         // message it refused goes back for the next change.
         inboxFs.renameSync(pending, accepted);
         queued.add(text);
         try {
-          send(text);
+          send(text, steer);
         } catch (error) {
           queued.delete(text);
           inboxFs.renameSync(accepted, pending);

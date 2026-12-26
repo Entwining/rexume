@@ -21,7 +21,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::ValueEnum as _;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use serde_json::{Map, Value};
@@ -131,13 +131,16 @@ impl Runtime {
     /// An error means nothing was sent, so it can be sent again.
     pub fn send(self, target: &Target, state_dir: &Path, id: &str, text: &str) -> Result<Sent> {
         match self {
+            Self::Claude if target.steer => claude::send(target, &claude::steer(id, text)),
             Self::Claude => claude::send(target, text),
             Self::Agy => agy::send(target, text),
             Self::Codex => codex::send(target, text),
-            Self::Pi => inbox::send(&pi::inbox(state_dir, target.native_id), id, text),
-            Self::Omp => inbox::send(&omp::inbox(state_dir, target.native_id), id, text),
-            Self::OpenCode => inbox::send(&opencode::inbox(state_dir, target.native_id), id, text),
-            Self::Acp => inbox::send(&acp::inbox(state_dir, target.native_id), id, text),
+            Self::Pi | Self::Omp | Self::OpenCode | Self::Acp => {
+                let inbox = self
+                    .inbox(state_dir, target.native_id)
+                    .context("no inbox")?;
+                inbox::send(&inbox, id, text, target.steer)
+            }
         }
     }
 
@@ -267,6 +270,7 @@ pub struct Target<'a> {
     pub pid: Option<i64>,
     pub native_id: &'a str,
     pub transport: &'a Map<String, Value>,
+    pub steer: bool,
 }
 
 #[derive(Debug)]

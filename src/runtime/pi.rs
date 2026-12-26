@@ -132,7 +132,12 @@ impl Parser {
     pub fn feed(&mut self, record: &Value, span: Span, sealed: &mut Vec<Sealed>) {
         let message = match record.get("type").and_then(Value::as_str) {
             Some("message") => record.get("message"),
-            Some("custom_message") if received(record) => return self.start(record, span),
+            Some("custom_message") if received(record) => {
+                if self.open.is_none() || record["details"] != "steer" {
+                    self.start(record, span);
+                }
+                return;
+            }
             Some("custom") => return self.marker(record, span, sealed),
             _ => return,
         };

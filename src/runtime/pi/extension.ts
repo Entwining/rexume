@@ -24,21 +24,26 @@ const canSettle = import("@earendil-works/pi-coding-agent").then(
   () => false,
 );
 
-// The entry that opened the turn the session is in, by which `pi::Parser` names it: the last user or
-// Rexume message, unless an answer after it ended the turn.
+// A notice sent into a running turn names no new turn unless the old one ended before Pi took it.
+// `pi::Parser` uses the same entry for a cancel.
 function openTurn({ sessionManager }: ExtensionContext): string | undefined {
   const branch = sessionManager.getBranch();
   let ended = false;
+  let steered: string | undefined;
   for (const [i, entry] of [...branch.entries()].reverse()) {
     if (entry.type === "custom" && entry.customType === settled) ended = true;
-    if (entry.type === "custom_message" && entry.customType === "rexume") return entry.id;
+    if (entry.type === "custom_message" && entry.customType === "rexume") {
+      if (entry.details !== "steer") return entry.id;
+      steered = entry.id;
+    }
     if (entry.type !== "message") continue;
     if (entry.message.role === "user") return entry.id;
     if (entry.message.role !== "assistant") continue;
-    if (["stop", "aborted"].includes(entry.message.stopReason)) return undefined;
+    if (["stop", "aborted"].includes(entry.message.stopReason)) break;
     const before = branch[i - 1];
-    if (entry.message.stopReason === "error" && (ended || before?.type !== "custom" || before.customType !== unsettled)) return undefined;
+    if (entry.message.stopReason === "error" && (ended || before?.type !== "custom" || before.customType !== unsettled)) break;
   }
+  return steered;
 }
 
 // `pi::killed_at` reads the signals' ends here. An entry in Pi's session file would become the
@@ -167,6 +172,7 @@ export default function (pi: ExtensionAPI) {
         model: ctx.model?.id,
         thinking: ctx.thinkingLevel,
         controls: ctx.mode === "tui" ? ["cancel"] : undefined,
+        steers: ctx.mode === "tui",
       }),
     );
 
@@ -185,7 +191,10 @@ export default function (pi: ExtensionAPI) {
     watcher = deliverInbox(
       inbox,
       queued,
-      (text) => pi.sendMessage({ customType: "rexume", content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" }),
+      (text, steer) => pi.sendMessage(
+        { customType: "rexume", content: text, display: true, ...(steer && { details: "steer" }) },
+        { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" },
+      ),
       (message) => ctx.hasUI && ctx.ui.notify(`rexume ${message}`, "warning"),
     );
   });

@@ -273,7 +273,7 @@ fn tui_extensions_claim_before_delivery_and_retry_only_after_refusal() -> Result
         let home = tempfile::tempdir()?;
         let state = home.path().join(".local/state/rexume");
         let inbox = runtime.inbox(&state, "s").context("no inbox")?;
-        inbox::send(&inbox, "d", "[rexume d] go")?;
+        inbox::send(&inbox, "d", "[rexume d] go", false)?;
         let extension = home.path().join("rexume.ts");
         std::fs::write(&extension, source)?;
         let out = std::process::Command::new(&node)

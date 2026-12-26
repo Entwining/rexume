@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::{HOLDER, Kind, WANTED, supersede_unread};
 use crate::proc;
-use crate::runtime::{InputRequest, Runtime, Sent, Target, claude};
+use crate::runtime::{InputRequest, Runtime, Sent, Target};
 use crate::store::{Store, now_ms};
 use crate::task::{Interest, OPEN, blocked, turns};
 
@@ -138,15 +138,11 @@ pub(in crate::task) fn send_due(
         let Some((text, _)) = composed.filter(|_| claimed) else {
             continue;
         };
-        let text = if owner.steered {
-            claude::steer(&due.notice, &text)
-        } else {
-            text
-        };
         let target = Target {
             native_id: &owner.native_id,
             pid: Some(owner.pid),
             transport: &owner.transport,
+            steer: owner.steered,
         };
         let sent = Sent::recorded(owner.runtime.send(&target, store.dir(), &due.notice, &text));
         log::info!("notice {} for task {}: {}", due.notice, due.task, sent.0);
@@ -272,9 +268,8 @@ pub(super) fn claim(
 /// send releases the next without a receipt, since a notice the runtime dropped, as one held during
 /// a turn the user interrupts can be, never shows in its record.
 ///
-/// With `?2`, for a worker that stopped (`Due::stopped`), a working owner whose plugin steers is
-/// ready too, whatever was sent before: the running turn takes one such notice after each round of
-/// tool calls, so none costs a turn.
+/// With `?2`, for a worker that stopped (`Due::stopped`), an owner that takes notices during a
+/// running turn is ready too, whatever was sent before.
 pub(in crate::task) const READY_OWNER: &str =
     "SELECT o.runtime, o.native_id, o.transport, COALESCE(o.agent_pid, o.pid), b.status IS 'working'
   FROM task t

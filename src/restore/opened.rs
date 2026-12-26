@@ -181,6 +181,7 @@ pub(super) fn continue_opened(store: &mut Store, restore: &Open) -> Result<Optio
         native_id: &to.native_id,
         pid: None,
         transport: &transport,
+        steer: false,
     };
     let prompt = plan.prompt.as_deref().unwrap_or_default();
     let sent = to.runtime.send(&target, store.dir(), &restore.id, prompt);

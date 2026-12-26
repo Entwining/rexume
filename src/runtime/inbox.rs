@@ -22,10 +22,14 @@ pub fn dir(root: &Path, native_id: &str) -> PathBuf {
     root.join(native_id.replace('/', "_"))
 }
 
-pub fn send(inbox: &Path, id: &str, text: &str) -> Result<Sent> {
+pub fn send(inbox: &Path, id: &str, text: &str, steer: bool) -> Result<Sent> {
     crate::store::create_private_dir(inbox)?;
     let mut file = tempfile::NamedTempFile::with_prefix_in(".", inbox)?;
-    file.write_all(json!({ "text": text }).to_string().as_bytes())?;
+    let mut message = json!({ "text": text });
+    if steer {
+        message["steer"] = true.into();
+    }
+    file.write_all(message.to_string().as_bytes())?;
     file.persist(inbox.join(format!("{id}.json")))?;
     Ok(Sent::Handed)
 }
@@ -71,7 +75,7 @@ mod tests {
     fn messages_are_taken_once_each_from_the_oldest() -> Result<()> {
         let dir = tempfile::tempdir()?;
         for id in ["2", "3", "1"] {
-            send(dir.path(), id, &format!("message {id}"))?;
+            send(dir.path(), id, &format!("message {id}"), false)?;
         }
         std::fs::write(dir.path().join(".partial"), "")?;
         for id in ["1", "2", "3"] {

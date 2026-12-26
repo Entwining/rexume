@@ -1,11 +1,11 @@
 use anyhow::Result;
 use serde_json::json;
 
-use crate::runtime::Runtime;
 use crate::runtime::control::Control;
 use crate::runtime::control::tests::harness::Owner;
 use crate::runtime::pi::EXTENSION;
 use crate::runtime::pi::tests::retries::pi_package;
+use crate::runtime::{Runtime, inbox};
 
 const HARNESS: &str = include_str!("controls.mjs");
 
@@ -19,6 +19,8 @@ fn the_extension_stops_only_the_named_turn() -> Result<()> {
     };
     let cancel = |turn| Control::Cancel { turn };
     pi_package(home.path(), "1.11.0")?;
+    inbox::send(home.path(), "m1", "[rexume m1] go", true)?;
+    inbox::send(home.path(), "m2", "[rexume m2] go", false)?;
     owner.intend(&cancel("old"))?;
     for turn in [
         "u1", "a1", "n1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9",

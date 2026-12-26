@@ -12,13 +12,15 @@ Ask your agent in your own words, and name the agent or model you want if you ca
 
 Your agent starts each worker in its own Rex pane, gives it the task, and gets a notice when the worker finishes. It then reads the answer, follows up if needed, and reports to you. If a worker stops on a question, your agent answers it or asks you in the conversation you started. A Codex worker can also ask while it keeps working, which your agent may miss.
 
+**When a worker stops,** Claude Code and Pi can hear about a block or failure while they work, after the current tool calls finish. Other agents, including Codex in persistent mode, get notices between turns. Your agent can use `rexume task wait` during a turn to hear sooner.
+
 **Watch or take over.** Workers run in the background unless you ask to see them. Ask your agent to show a worker, and it opens the worker's pane in a tab. You can type there like in any other pane.
 
 **When a worker replies,** “I started the tests” still leaves your agent responsible for collecting the result. Once your agent releases a worker, Rexume closes the pane only if it can verify that nobody has taken it over. Ask your agent to keep the pane before typing there.
 
 **When the subject changes,** a [work scope](cli.md#work-scopes) keeps track of who owns each assignment and what still needs evidence. Your agent can offer the scope to a fresh conversation in a visible tab. Control changes hands only when that conversation accepts, even if the first agent disappears.
 
-**When a worker runs out of quota,** your agent tells you at once, with the choices and, if known, the reset time, instead of switching the model or waiting for hours by itself. Say beforehand what it may do, such as “if Opus runs out, use Sonnet,” and it does that without asking.
+**When a worker runs out of quota,** your agent asks you what to do as soon as it learns of the stop, with the choices and the reset time if known. Say beforehand what it may do, such as “if Opus runs out, use Sonnet,” and it does that without asking.
 
 **To run a worker elsewhere,** try “Run agy on my laptop and bring the review back here.” As a [remote worker](cli.md#remote-workers), agy uses the laptop's account and files. Its pane belongs to the session you are in; the laptop lists a session with the same name and “(remote)” while the pane is open, because Rex runs the program there. The laptop needs the same Rexume version and the commit you want reviewed. Edits on your desktop stay there.
 
