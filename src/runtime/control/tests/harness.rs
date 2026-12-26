@@ -44,10 +44,9 @@ impl Owner<'_> {
         Ok(look.map_or(json!(null), |look| json!(look.state)))
     }
 
-    /// The controls the integration's report said it handles.
     pub fn reported(&self) -> Result<Value> {
         let report = std::fs::read(self.home.join("report.json"))?;
-        Ok(serde_json::from_slice::<Value>(&report)?["controls"].take())
+        Ok(serde_json::from_slice(&report)?)
     }
 
     /// Runs `harness` with the integration, the owner's module, the home, and the staged and the

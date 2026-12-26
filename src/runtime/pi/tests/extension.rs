@@ -54,7 +54,7 @@ const SHUTDOWN: &str = r#"
       hasUI: false,
       sessionManager: { getSessionId: () => id, getSessionFile: () => undefined },
     };
-    handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({}, ctx);
     if (signal) process.emit(signal, signal);
     handlers.session_shutdown?.({ reason: "quit" }, ctx);
     console.log(process.pid);

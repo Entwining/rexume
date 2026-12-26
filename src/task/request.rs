@@ -88,6 +88,7 @@ impl Worker {
             native_id: &self.native_id,
             pid: Some(self.pid),
             transport: &self.transport,
+            steer: false,
         }
     }
 }

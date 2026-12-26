@@ -119,9 +119,7 @@ pub fn bind(
     Ok(())
 }
 
-/// How a message or a control reaches the process that reports: Claude Code's socket, whether its
-/// plugin can put a line there into the running turn, and the controls its integration handles. One
-/// loaded before an upgrade may name neither.
+/// An older integration may support fewer controls or take notices only between turns.
 fn transport(input: &Value, messaging_socket: Option<&OsStr>) -> Map<String, Value> {
     let mut transport = Map::new();
     if let Some(socket) = messaging_socket {

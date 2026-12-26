@@ -4,10 +4,17 @@
 import * as inboxFs from "node:fs";
 import * as inboxPath from "node:path";
 
-// Hands the inbox's messages to `send`, now and at each change, each in `queued` from before that
-// until the caller takes it out. Undefined when the inbox cannot be watched, after `warn` said so.
-function deliverInbox(inbox: string, queued: Set<string>, send: (text: string) => void, warn: (problem: string) => void): inboxFs.FSWatcher | undefined {
-  const drain = () => {
+type DrainInbox = (append?: (text: string) => void) => void;
+
+// The caller removes messages from `queued` when they start. Appending to a turn skips that queue.
+function deliverInbox(
+  inbox: string,
+  queued: Set<string>,
+  send: (text: string) => void,
+  warn: (problem: string) => void,
+  steering?: { defer(drain: DrainInbox): boolean; resume(text: string): void },
+): inboxFs.FSWatcher | undefined {
+  const drain: DrainInbox = (append) => {
     let names: string[];
     try {
       names = inboxFs.readdirSync(inbox);
@@ -18,13 +25,17 @@ function deliverInbox(inbox: string, queued: Set<string>, send: (text: string) =
       const pending = inboxPath.join(inbox, name);
       const accepted = pending.replace(/\.json$/, ".accepted");
       try {
-        const { text } = JSON.parse(inboxFs.readFileSync(pending, "utf8"));
+        const { text, steer } = JSON.parse(inboxFs.readFileSync(pending, "utf8"));
+        if (steer && !append && steering?.defer(drain)) continue;
         // Claiming the file before sending keeps a message from reaching the agent twice; a
         // message it refused goes back for the next change.
         inboxFs.renameSync(pending, accepted);
-        queued.add(text);
         try {
-          send(text);
+          if (steer && append) append(text);
+          else {
+            queued.add(text);
+            send(text);
+          }
         } catch (error) {
           queued.delete(text);
           inboxFs.renameSync(accepted, pending);
@@ -39,11 +50,11 @@ function deliverInbox(inbox: string, queued: Set<string>, send: (text: string) =
   try {
     inboxFs.mkdirSync(inbox, { recursive: true, mode: 0o700 });
     // An `error` event nothing handles would end the process.
-    watcher = inboxFs.watch(inbox, drain).on("error", (error) => warn(`stopped watching its inbox for messages: ${error}`));
+    watcher = inboxFs.watch(inbox, () => drain()).on("error", (error) => warn(`stopped watching its inbox for messages: ${error}`));
   } catch (error) {
     warn(`cannot watch its inbox for messages: ${error}`);
     return undefined;
   }
-  drain();
+  drain(steering?.resume);
   return watcher;
 }

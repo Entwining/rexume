@@ -79,10 +79,10 @@ fn run_harness(home: &Path, block: Option<&str>) -> Result<Vec<String>> {
     let state = home.join(".local/state/rexume");
     for id in ["main", "sub", "off", "next"] {
         let inbox = Runtime::Omp.inbox(&state, id).context("no inbox")?;
-        inbox::send(&inbox, "d", &format!("[rexume d] to {id}"))?;
+        inbox::send(&inbox, "d", &format!("[rexume d] to {id}"), false)?;
     }
     let pi = Runtime::Pi.inbox(&state, "main").context("no inbox")?;
-    inbox::send(&pi, "p", "[rexume p] to Pi")?;
+    inbox::send(&pi, "p", "[rexume p] to Pi", false)?;
     let extension = home.join("rexume.ts");
     std::fs::write(&extension, EXTENSION)?;
     let (bin, reports) = (home.join("bin"), home.join("reports"));

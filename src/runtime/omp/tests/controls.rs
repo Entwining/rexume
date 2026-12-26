@@ -39,7 +39,7 @@ fn the_extension_takes_the_owners_answers_and_cancels_once() -> Result<()> {
     std::fs::create_dir_all(owner.state().join("omp"))?;
 
     let calls = owner.run(EXTENSION, HARNESS)?;
-    assert_eq!(owner.reported()?, json!(["cancel", "answer"]));
+    assert_eq!(owner.reported()?["controls"], json!(["cancel", "answer"]));
     assert_eq!(
         calls,
         json!({

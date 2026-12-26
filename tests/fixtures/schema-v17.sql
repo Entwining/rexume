@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS conversation (
 -- JSON object owned by the runtime's module: how a message or a control reaches this process. It
 -- holds Claude Code's messaging socket, known only from its report, and `controls`, an array of the
 -- controls the process handles, 'cancel' and 'answer', which each report replaces with the rest of
--- the object; without it the process handles none; and `steers`, true when Claude Code's plugin can
+-- the object; without it the process handles none; and `steers`, true when the integration can
 -- put a notice into the running turn. `pid`
 -- and `pid_name` are the process and the name Rex reported for it, which tell whether a pane's
 -- later status came from the same process; a process the gate recorded has no name until it

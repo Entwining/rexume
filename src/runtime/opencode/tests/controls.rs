@@ -40,7 +40,7 @@ fn the_plugin_takes_the_owners_answers_and_cancels_once() -> Result<()> {
     std::fs::create_dir_all(owner.state().join("opencode"))?;
 
     let calls = owner.run(PLUGIN, HARNESS)?;
-    assert_eq!(owner.reported()?, json!(["cancel", "answer"]));
+    assert_eq!(owner.reported()?["controls"], json!(["cancel", "answer"]));
     assert_eq!(
         calls,
         json!({
