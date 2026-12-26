@@ -95,6 +95,14 @@ export default function (pi: ExtensionAPI) {
     if (!signalled && !terminalLost) next?.drain(append);
   };
 
+  // Pi settles a run before shutting down or switching sessions. Manual compaction
+  // has no run to settle. Let Pi finish the transition before the inbox checks isIdle.
+  const whenIdle = () => {
+    if (pending) setImmediate(() => takeNotices());
+  };
+  pi.on("session_compact", whenIdle);
+  pi.on("session_compact_failed", whenIdle);
+
   const notice = (content: string) => ({ customType: "rexume", content, display: true, details: "steer" });
   const afterTools = ({ entries, toolResults }: TurnEndEvent, ctx: ExtensionContext) => {
     if (!toolResults.length || ctx.signal?.aborted) return;
@@ -155,7 +163,7 @@ export default function (pi: ExtensionAPI) {
     const done = cancelling;
     cancelling = undefined;
     done?.("cancelled");
-    takeNotices();
+    whenIdle();
   });
   // Pi's own handlers, registered before any session starts, end Pi; this one only notes the signal.
   const note = (signal: NodeJS.Signals) => {

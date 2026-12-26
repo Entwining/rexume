@@ -26,7 +26,7 @@ fn the_extension_stops_only_the_named_turn() -> Result<()> {
         steer: true,
     };
     Runtime::Pi.send(&target, &owner.state(), "f0", "[rexume f0] failed")?;
-    for id in ["f1", "f2"] {
+    for id in ["f1", "f2", "f3", "f4"] {
         Runtime::Pi.send(&target, home.path(), id, &format!("[rexume {id}] failed"))?;
     }
     owner.intend(&cancel("old"))?;

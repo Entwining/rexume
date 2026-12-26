@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 const [extension, module, home, staged, dir] = process.argv.slice(1);
 const { owner, until } = await import(module);
 const handlers = {};
@@ -100,6 +101,7 @@ handlers.turn_end({ entries: [], toolResults: [{}] }, { ...ctx, signal: AbortSig
 end("aborted");
 idle = true;
 handlers.agent_settled({ aborted: true }, ctx);
+await setImmediate();
 assert.equal(sent.at(-1).content, "[rexume f2] failed");
 assert.equal(sent.at(-1).triggerTurn, true);
 handlers.message_start({ message: { role: "custom", ...sent.at(-1) } }, ctx);
@@ -120,5 +122,18 @@ branch.push(message("u9", "user"));
 await fail("e2");
 handlers.agent_settled({ aborted: false }, ctx);
 await ask("cancel-u9");
+
+await stopped("f3");
+handlers.session_compact({ reason: "manual" }, ctx);
+idle = true;
+await setImmediate();
+assert.equal(sent.at(-1).content, "[rexume f3] failed");
+
+idle = false;
+await stopped("f4");
+idle = true;
+handlers.agent_settled({ aborted: true }, ctx);
 handlers.session_shutdown({ reason: "quit" }, ctx);
+await setImmediate();
+assert.ok(existsSync(join(inbox, "f4.json")));
 console.log(JSON.stringify({ aborted }));
