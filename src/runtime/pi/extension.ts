@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { appendFileSync, type FSWatcher, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 
 const state = join(homedir(), ".local/state/rexume");
 
@@ -18,32 +18,28 @@ const controlRoot = join(state, "pi", "control");
 const unsettled = "rexume-unsettled";
 const settled = "rexume-settled";
 
-// Pi has had `agent_settled` since 0.80.4; on an older one a marked error would never end its turn.
-const canSettle = import("@earendil-works/pi-coding-agent").then(
-  ({ VERSION }) => VERSION.localeCompare("0.80.4", undefined, { numeric: true }) >= 0,
+const since = (version: string) => import("@earendil-works/pi-coding-agent").then(
+  ({ VERSION }) => VERSION.localeCompare(version, undefined, { numeric: true }) >= 0,
   () => false,
 );
+// Without `agent_settled` a marked error would never end its turn.
+const canSettle = since("0.80.4");
+const canSteer = since("0.87.0");
 
-// A notice sent into a running turn names no new turn unless the old one ended before Pi took it.
-// `pi::Parser` uses the same entry for a cancel.
+// Like `pi::Parser`, skip notices appended between tool calls when finding the turn to cancel.
 function openTurn({ sessionManager }: ExtensionContext): string | undefined {
   const branch = sessionManager.getBranch();
   let ended = false;
-  let steered: string | undefined;
   for (const [i, entry] of [...branch.entries()].reverse()) {
     if (entry.type === "custom" && entry.customType === settled) ended = true;
-    if (entry.type === "custom_message" && entry.customType === "rexume") {
-      if (entry.details !== "steer") return entry.id;
-      steered = entry.id;
-    }
+    if (entry.type === "custom_message" && entry.customType === "rexume" && entry.details !== "steer") return entry.id;
     if (entry.type !== "message") continue;
     if (entry.message.role === "user") return entry.id;
     if (entry.message.role !== "assistant") continue;
-    if (["stop", "aborted"].includes(entry.message.stopReason)) break;
+    if (["stop", "aborted"].includes(entry.message.stopReason)) return undefined;
     const before = branch[i - 1];
-    if (entry.message.stopReason === "error" && (ended || before?.type !== "custom" || before.customType !== unsettled)) break;
+    if (entry.message.stopReason === "error" && (ended || before?.type !== "custom" || before.customType !== unsettled)) return undefined;
   }
-  return steered;
 }
 
 // `pi::killed_at` reads the signals' ends here. An entry in Pi's session file would become the
@@ -80,6 +76,7 @@ export default function (pi: ExtensionAPI) {
   let cancelling: Done | undefined;
   // Rexume's messages that Pi has yet to start. A person's are not counted.
   const queued = new Set<string>();
+  let pending: { drain: DrainInbox; off: () => void } | undefined;
   // This process marked an error of the running turn and has yet to say that it settled.
   let marked = false;
   // The pane's terminal went away, which Pi may notice before the hangup that comes with it, and
@@ -87,6 +84,23 @@ export default function (pi: ExtensionAPI) {
   let terminalLost = false;
   const noteLost = () => {
     terminalLost = true;
+  };
+
+  // Esc clears Pi's queue. Claim a notice only when Pi can append it with the tool results,
+  // or once the run settles. Pi builds a context preview for every turn with a turn_end handler.
+  const takeNotices: DrainInbox = (append) => {
+    const next = pending;
+    pending = undefined;
+    next?.off();
+    if (!signalled && !terminalLost) next?.drain(append);
+  };
+
+  const notice = (content: string) => ({ customType: "rexume", content, display: true, details: "steer" });
+  const afterTools = ({ entries, toolResults }: TurnEndEvent, ctx: ExtensionContext) => {
+    if (!toolResults.length || ctx.signal?.aborted) return;
+    const next = [...entries];
+    takeNotices((text) => next.push({ type: "custom_message", ...notice(text) }));
+    return { entries: next };
   };
 
   const watchControl = (ctx: ExtensionContext) => {
@@ -141,14 +155,16 @@ export default function (pi: ExtensionAPI) {
     const done = cancelling;
     cancelling = undefined;
     done?.("cancelled");
+    takeNotices();
   });
   // Pi's own handlers, registered before any session starts, end Pi; this one only notes the signal.
   const note = (signal: NodeJS.Signals) => {
     signalled = signal;
   };
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", async (_event, ctx) => {
     const id = ctx.sessionManager.getSessionId();
+    const steers = ctx.mode === "tui" && (await canSteer);
     // `rexume report` records the session only when the program above it is the pane's foreground
     // program, so it runs as Pi's child.
     const report = execFile("rexume", ["report", "pi"], { timeout: 5000 }, (error) => {
@@ -172,7 +188,7 @@ export default function (pi: ExtensionAPI) {
         model: ctx.model?.id,
         thinking: ctx.thinkingLevel,
         controls: ctx.mode === "tui" ? ["cancel"] : undefined,
-        steers: ctx.mode === "tui",
+        steers,
       }),
     );
 
@@ -191,15 +207,23 @@ export default function (pi: ExtensionAPI) {
     watcher = deliverInbox(
       inbox,
       queued,
-      (text, steer) => pi.sendMessage(
-        { customType: "rexume", content: text, display: true, ...(steer && { details: "steer" }) },
-        { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" },
-      ),
+      (text) => pi.sendMessage({ customType: "rexume", content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" }),
       (message) => ctx.hasUI && ctx.ui.notify(`rexume ${message}`, "warning"),
+      {
+        defer(drain) {
+          if (!steers || ctx.isIdle()) return false;
+          pending ??= { drain, off: pi.on("turn_end", afterTools) };
+          return true;
+        },
+        // A new turn here would displace the continuation of the interrupted one.
+        resume: (text) => pi.sendMessage(notice(text), { triggerTurn: false }),
+      },
     );
   });
 
   pi.on("session_shutdown", (event, ctx) => {
+    pending?.off();
+    pending = undefined;
     watcher?.close();
     watcher = undefined;
     unwatchControls?.();

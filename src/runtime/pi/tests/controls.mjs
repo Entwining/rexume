@@ -1,15 +1,18 @@
 // A Pi TUI whose branch and idleness the test sets.
 import assert from "node:assert/strict";
-import { renameSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [extension, module, home, staged, dir] = process.argv.slice(1);
 const { owner, until } = await import(module);
 const handlers = {};
 const sent = [];
 (await import(extension)).default({
-  on: (event, handler) => (handlers[event] = handler),
+  on(event, handler) {
+    handlers[event] = handler;
+    return () => delete handlers[event];
+  },
   registerMarkdownTransformer: () => {},
-  sendMessage: (message, options) => sent.push({ message, options }),
+  sendMessage: (message, { triggerTurn }) => sent.push({ ...message, triggerTurn }),
   appendEntry: (customType) => branch.push({ id: `c${branch.length}`, type: "custom", customType }),
 });
 let branch = [];
@@ -27,12 +30,16 @@ const end = (stopReason) => handlers.agent_end({ messages: [{ role: "assistant",
 const { ask, published } = owner(staged, dir);
 
 branch = [message("u1", "user")];
-handlers.session_start({}, ctx);
+await handlers.session_start({}, ctx);
+const restored = sent.shift();
+assert.equal(restored.content, "[rexume f0] failed");
+assert.equal(restored.details, "steer");
+assert.equal(restored.triggerTurn, false);
 await published("cancel-old", "done");
 
 branch.push(message("a1", "assistant", "stop"));
 await ask("cancel-u1");
-branch.push({ id: "n1", type: "custom_message", customType: "rexume", details: "steer" }, message("a2", "assistant", "toolUse"));
+branch.push({ id: "n1", type: "custom_message", customType: "rexume" }, message("a2", "assistant", "toolUse"));
 idle = true;
 await ask("cancel-a1");
 idle = false;
@@ -59,29 +66,44 @@ idle = false;
 
 // A message of Rexume's that Pi holds queued refuses a cancel until it starts or Pi settled.
 const inbox = join(home, ".local/state/rexume/inbox/s");
-const queue = async (file) => {
+const queue = async (name) => {
   const count = sent.length + 1;
-  renameSync(join(home, file), join(inbox, file));
+  writeFileSync(join(inbox, `${name}.json`), JSON.stringify({ text: `[rexume ${name}] go` }));
   await until("the message to reach Pi", () => sent.length === count);
-  return sent.at(-1);
+};
+const stopped = async (id) => {
+  const file = join(inbox, `${id}.json`);
+  renameSync(join(home, "inbox/s", `${id}.json`), file);
+  await until("Pi to wait for the tool results", () => handlers.turn_end);
+  assert.ok(existsSync(file));
 };
 const open = async (id) => {
   branch.push(message(`a-${id}`, "assistant", "stop"), message(id, "user"));
 };
-const { message: notice, options } = await queue("m1.json");
-assert.deepEqual(options, { triggerTurn: true, deliverAs: "steer" });
+await queue("m1");
 await open("u5");
 await ask("cancel-u5");
+handlers.message_start({ message: { role: "custom", ...sent[0] } }, ctx);
 await open("u6");
-handlers.message_start({ message: { role: "custom", ...notice } }, ctx);
-branch.push(message("tool", "assistant", "toolUse"), { id: "m1", type: "custom_message", ...notice });
+await stopped("f1");
+const { entries } = handlers.turn_end({ entries: [], toolResults: [{}] }, ctx);
+assert.equal(entries[0].content, "[rexume f1] failed");
+branch.push(message("tool", "assistant", "toolUse"), { id: "f1", ...entries[0] });
 await ask("cancel-u6", "claim");
 end("aborted");
-await queue("m2.json");
+await queue("m2");
 handlers.agent_settled({}, ctx);
 await open("u7");
+await stopped("f2");
 await ask("cancel-u7", "claim");
+handlers.turn_end({ entries: [], toolResults: [{}] }, { ...ctx, signal: AbortSignal.abort() });
 end("aborted");
+idle = true;
+handlers.agent_settled({ aborted: true }, ctx);
+assert.equal(sent.at(-1).content, "[rexume f2] failed");
+assert.equal(sent.at(-1).triggerTurn, true);
+handlers.message_start({ message: { role: "custom", ...sent.at(-1) } }, ctx);
+idle = false;
 
 // An error Pi retries leaves the turn running, and its abort then ends no run.
 const fail = async (id) => {

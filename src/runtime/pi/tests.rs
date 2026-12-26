@@ -32,7 +32,6 @@ fn turn_states_follow_the_records() -> Result<()> {
     assert_eq!(turn(&[user, aborted])?, Some(Turn::Cancelled));
     assert_eq!(turn(&[user, stop, notice])?, open(Some("n1")));
     assert_eq!(turn(&[user, tool, steer])?, open(Some("u1")));
-    assert_eq!(turn(&[user, stop, steer])?, open(Some("n2")));
     Ok(())
 }
 

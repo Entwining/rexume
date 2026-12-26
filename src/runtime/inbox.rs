@@ -25,10 +25,7 @@ pub fn dir(root: &Path, native_id: &str) -> PathBuf {
 pub fn send(inbox: &Path, id: &str, text: &str, steer: bool) -> Result<Sent> {
     crate::store::create_private_dir(inbox)?;
     let mut file = tempfile::NamedTempFile::with_prefix_in(".", inbox)?;
-    let mut message = json!({ "text": text });
-    if steer {
-        message["steer"] = true.into();
-    }
+    let message = json!({ "text": text, "steer": steer });
     file.write_all(message.to_string().as_bytes())?;
     file.persist(inbox.join(format!("{id}.json")))?;
     Ok(Sent::Handed)

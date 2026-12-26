@@ -5,7 +5,7 @@ use crate::runtime::control::Control;
 use crate::runtime::control::tests::harness::Owner;
 use crate::runtime::pi::EXTENSION;
 use crate::runtime::pi::tests::retries::pi_package;
-use crate::runtime::{Runtime, inbox};
+use crate::runtime::{Runtime, Target};
 
 const HARNESS: &str = include_str!("controls.mjs");
 
@@ -19,8 +19,16 @@ fn the_extension_stops_only_the_named_turn() -> Result<()> {
     };
     let cancel = |turn| Control::Cancel { turn };
     pi_package(home.path(), "1.11.0")?;
-    inbox::send(home.path(), "m1", "[rexume m1] go", true)?;
-    inbox::send(home.path(), "m2", "[rexume m2] go", false)?;
+    let target = Target {
+        pid: None,
+        native_id: owner.native_id,
+        transport: &Default::default(),
+        steer: true,
+    };
+    Runtime::Pi.send(&target, &owner.state(), "f0", "[rexume f0] failed")?;
+    for id in ["f1", "f2"] {
+        Runtime::Pi.send(&target, home.path(), id, &format!("[rexume {id}] failed"))?;
+    }
     owner.intend(&cancel("old"))?;
     for turn in [
         "u1", "a1", "n1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9",
@@ -29,7 +37,9 @@ fn the_extension_stops_only_the_named_turn() -> Result<()> {
     }
 
     assert_eq!(owner.run(EXTENSION, HARNESS)?, json!({ "aborted": 6 }));
-    assert_eq!(owner.reported()?, json!(["cancel"]));
+    let report = owner.reported()?;
+    assert_eq!(report["controls"], json!(["cancel"]));
+    assert_eq!(report["steers"], true);
 
     let closed = |reason: &str| json!({ "state": "closed", "reason": reason });
     for (turn, seen) in [

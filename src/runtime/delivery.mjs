@@ -18,7 +18,7 @@ const ctx = {
   sessionManager: { getSessionId: () => "s", getSessionFile: () => undefined },
 };
 for (const file of ["d.json", "d.accepted", "d.accepted"]) {
-  handlers.session_start({}, ctx);
+  await handlers.session_start({}, ctx);
   handlers.session_shutdown({ reason: "quit" }, ctx);
   assert.deepEqual(readdirSync(inbox), [file]);
 }

@@ -21,7 +21,7 @@ const RETRIES: &str = r#"
       hasUI: false,
       sessionManager: { getSessionId: () => "s", getSessionFile: () => undefined },
     };
-    handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({}, ctx);
     for (const event of events) {
       if (event === "settled") {
         if (signal === "EIO") process.stdout.emit("error", new Error("write EIO"));
