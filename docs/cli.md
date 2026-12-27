@@ -255,11 +255,13 @@ A message is the text itself or a file's contents, at most 127 KiB, read when th
 
 When the daemon starts observing the server, it archives a task with its results, requests, and notices if it is non-interactive, released, or its worker's pane is closed, all its rounds have finished, and none finished or was acknowledged within the last 30 days, whatever its notices' states; `export` still prints it, but the task commands no longer find it.
 
-`TASK` has `id`, `title`, `round`, `latest_turn_round`, `remote`, `state`, `mode` (`interactive` or `non_interactive`), `keep_pane`, `worker`, `result_ref`, `note`, `finished_at`, `acked_at`, `released_at`, `unread`, `queued`, `blocked`, `worker_blocked`, `request`, `pane`, `snapshot`, and, except in `task list`, `result`, `worker_conversation`, `worker_status`, `round_created_at` and `open_turn`.
+`TASK` has `id`, `title`, `round`, `latest_turn_round`, `state`, `mode` (`interactive` or `non_interactive`), `keep_pane`, `worker`, `result_ref`, `note`, `finished_at`, `acked_at`, `released_at`, `unread`, `queued`, `blocked`, `worker_blocked`, `request`, `pane`, `snapshot` and, for remote tasks, `remote`. Except in `task list`, it also has `result`, `worker_conversation`, `worker_status`, `round_created_at` and `open_turn`.
+
+An agent can keep a conversation even when the task has no ID for it. A recorded ID can outlive both the pane and the history. In `task show ID --round N` and `task wait ID` without `--any` or `--all`, read `result` when `state` is `completed`, even without a conversation ID.
 
 - `latest_turn_round` identifies the collected turn with the latest start in the worker's record. It can differ from the selected round when collecting earlier unread replies. It is null for a round without a recorded turn start.
-- `remote` describes the [remote executor](#remote-workers) or is null for local work.
-- `worker_conversation` is `{runtime, native_id}` for the task's recorded worker, or `null` before binding. It can outlive the pane.
+- `worker_conversation` is `{runtime, native_id}` when Rexume has matched a local worker to a conversation, even for a `--result-file` run. It is `null` without a match and for every remote worker.
+- `remote` describes the [remote executor](#remote-workers), even in `task list`. For an interactive worker, `remote.native_id` is the conversation ID on that host once the executor reports it, and `null` until then. For a remote `--result-file` run it stays `null`, with or without `--once`.
 - `worker_status` is `{state, updated_at}` for an open round with a matching Rex program report, otherwise `null`. The state comes from Rex (such as `working` or `idle`). A report can predate the round and does not establish progress.
 - `round_created_at` is when the round was created, including time spent queued.
 - `open_turn` names the turn an interactive worker is running, by its record, as `task cancel --turn` takes it. It is `null` when none is open or the record does not name it, and for local work wherever `unread` is `null`.
