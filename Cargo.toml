@@ -45,7 +45,7 @@ which = "=8.0.7"
 rustix = { version = "=1.1.6", features = ["param", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "=0.2.191"
+libc = "=0.2.192"
 plist = "=1.10.5"
 
 [dev-dependencies]
