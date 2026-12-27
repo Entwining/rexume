@@ -80,7 +80,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-bin: false
-      - uses: taiki-e/install-action@v2.90.17
+      - uses: taiki-e/install-action@v2.91.5
         with:
           tool: cargo-about@${{ env.CARGO_ABOUT_VERSION }}
           fallback: none
@@ -127,7 +127,7 @@ jobs:
           key: ${{ matrix.target }}
           # No other run can restore a queue entry's caches, and they count toward the repository's limit.
           save-if: ${{ github.event_name != 'merge_group' }}
-      - uses: taiki-e/install-action@v2.90.17
+      - uses: taiki-e/install-action@v2.91.5
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-about@${{ env.CARGO_ABOUT_VERSION }}
           fallback: none
