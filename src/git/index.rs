@@ -56,7 +56,7 @@ fn entry(record: &[u8]) -> Result<Entry<'_>> {
     })
 }
 
-/// What the index names that Git reads from the repository before it can list the files.
+/// What the index names that Git reads from the repository, to list the files or to stage them.
 #[derive(Default)]
 pub(super) struct Required {
     /// The directories a sparse index leaves out, which Git expands it from.
@@ -98,17 +98,18 @@ fn entries(
     let ran = git.stream(command, &args, &mut |record| {
         let entry = entry(record)?;
         let name = entry.path.rsplit(|&b| b == b'/').next().unwrap_or_default();
+        let left_out = matches!(entry.tag, b"S" | b"s");
         if entry.mode == b"040000" {
             required.trees.push(entry.object.to_owned());
         } else if name == b".gitattributes"
             || entry.path == b".gitmodules"
-            || (matches!(entry.tag, b"S" | b"s") && name == b".gitignore")
+            || (left_out && name == b".gitignore")
         {
             let file = worktree.join(OsStr::from_bytes(entry.path));
-            // Git reads a directory's rules only once it reads a file there.
-            if !file.symlink_metadata().is_ok_and(|meta| meta.is_file())
-                && file.parent().is_some_and(Path::is_dir)
-            {
+            // Whether or not the working tree has the file, which can go before Git reads it. Not
+            // where a sparse checkout left the whole directory out: Git reads no rules there until
+            // it finds a file, and a partial clone may not hold their blobs.
+            if !left_out || file.parent().is_some_and(Path::is_dir) {
                 required.rules.push(entry.object.to_owned());
             }
         }

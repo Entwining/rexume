@@ -102,25 +102,29 @@ pub fn wait(
         }
         return Ok((task, returned));
     }
-    let summary = summary(&store, &caller.instance, &mut tasks, returned, results)?;
+    let summary = summary(&store, &caller.instance, &tasks, returned, results)?;
     Ok((summary, returned))
 }
 
 fn summary(
     store: &Store,
     instance: &str,
-    tasks: &mut [Target],
+    tasks: &[Target],
     returned: Returned,
     results: bool,
 ) -> Result<Value> {
+    let mut summary = json!({ "version": 1, "reason": returned, "tasks": tasks });
     if results {
         // Not an unfinished round, whose worker's record every wait would read again.
-        for task in tasks.iter_mut().filter(|task| finished(&task.state)) {
-            let round = Some(task.round);
-            task.task = Some(shown(store.conn(), store.dir(), instance, task.id, round)?);
+        for (at, task) in tasks.iter().enumerate() {
+            if finished(&task.state) {
+                let round = Some(task.round);
+                summary["tasks"][at]["task"] =
+                    shown(store.conn(), store.dir(), instance, task.id, round)?;
+            }
         }
     }
-    Ok(json!({ "version": 1, "reason": returned, "tasks": tasks }))
+    Ok(summary)
 }
 
 #[derive(Serialize)]
@@ -132,8 +136,6 @@ struct Target<'a> {
     other_waiter: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     blocked_episode_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    task: Option<Value>,
 }
 
 impl<'a> Target<'a> {
@@ -144,7 +146,6 @@ impl<'a> Target<'a> {
             state: String::new(),
             other_waiter: None,
             blocked_episode_id: None,
-            task: None,
         }
     }
 }

@@ -95,8 +95,17 @@ impl Capture {
             index::copy_objects(git, worktree, trees, objects, &scratch.seed(), left)
         };
         let required = index::required(&mut git, worktree, &isolation)?;
-        copy(&mut git, &required.trees, &required.rules)?;
-        let sparse = !required.trees.is_empty();
+        let mut trees = required.trees;
+        let sparse = !trees.is_empty();
+        // Git writes again each tree of an unchanged directory that it cannot find, one file a
+        // tree, so `HEAD`'s are copied before a tree is written: in one pack with the directories
+        // a sparse index leaves out, most of which they hold, since such a capture always stages,
+        // and otherwise once the capture is known to stage.
+        let mut head_trees: Vec<String> = head.map(str::to_owned).into_iter().collect();
+        if sparse {
+            trees.append(&mut head_trees);
+        }
+        copy(&mut git, &trees, &required.rules)?;
         // Listed first with every filter required: Git stops at a file it would have to clean to
         // compare, so a listing it finishes names all `git add -A` would stage. One it does not is
         // taken again with such a file compared as it is, and `git add` decides.
@@ -118,17 +127,13 @@ impl Capture {
             }
         }
         if unchanged.is_none() {
-            if listing.changed
-                && !listing.gitlinks.is_empty()
-                && !worktree.join(".gitmodules").exists()
-            {
+            // Whether or not the working tree has a `.gitmodules`, which can go before `git add`
+            // reads it.
+            if listing.changed && !listing.gitlinks.is_empty() {
                 let head = index::head_gitmodules(&mut git, worktree)?;
                 copy(&mut git, &[], &head)?;
             }
-            // Git writes again each tree of an unchanged directory that it cannot find, one file a
-            // tree, so `HEAD`'s are copied before a tree is written.
-            let trees: Vec<String> = head.map(str::to_owned).into_iter().collect();
-            copy(&mut git, &trees, &listing.blobs)?;
+            copy(&mut git, &head_trees, &listing.blobs)?;
         }
         Ok(Self {
             git,
@@ -145,7 +150,8 @@ impl Capture {
     }
 
     /// `HEAD`'s tree where it is the snapshot: nothing is changed or untracked, and the index
-    /// records that tree. The repository holds it, so such a capture writes and keeps nothing.
+    /// records that tree. The repository holds it, so such a capture is not staged and keeps
+    /// nothing.
     pub fn unchanged(&self) -> Option<&str> {
         self.unchanged.as_deref()
     }
@@ -157,9 +163,6 @@ impl Capture {
     }
 
     pub fn stage(&mut self) -> Result<(String, u64)> {
-        if let Some(tree) = &self.unchanged {
-            return Ok((tree.clone(), 0));
-        }
         let isolation = &self.scratch.staging()?;
         let Self {
             git,

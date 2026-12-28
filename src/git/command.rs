@@ -45,8 +45,8 @@ impl Git {
         let mut command = program;
         scrub(&mut command);
         // Optional locks off keeps Git from refreshing an index it only reads; a fetch of a partial
-        // clone's missing objects would write to the repository. `Ran::check` matches one of Git's
-        // English messages; `LANGUAGE` changes only messages.
+        // clone's missing objects would write to the repository. `run::scan` looks for one of
+        // Git's English messages; `LANGUAGE` changes only messages.
         command.envs([
             ("GIT_OPTIONAL_LOCKS", "0"),
             ("GIT_TERMINAL_PROMPT", "0"),

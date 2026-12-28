@@ -43,10 +43,31 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub(super) fn capture(worktree: &Path, store: &Path) -> Result<String> {
-    let mut capture = Capture::list(worktree, store, TEST_BUDGET)?;
+    take(Capture::list(worktree, store, TEST_BUDGET)?)
+}
+
+/// As a task takes a snapshot: an unchanged working tree is neither staged nor kept.
+fn take(mut capture: Capture) -> Result<String> {
+    if let Some(tree) = capture.unchanged() {
+        return Ok(tree.to_owned());
+    }
     let (tree, _) = capture.stage()?;
     capture.keep()?;
     Ok(tree)
+}
+
+/// Whether the objects kept in `store` hold `object`, which `repo` names by its ID: read without
+/// the repository's objects.
+pub(super) fn keeps(repo: &Path, store: &Path, object: &str) -> Result<bool> {
+    let mut command = Command::new("git");
+    command::scrub(&mut command);
+    let found = command
+        .env("GIT_OBJECT_DIRECTORY", object_directory(store))
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "-e", object])
+        .output()?;
+    Ok(found.status.success())
 }
 
 pub(super) fn write(path: &Path, text: &str) -> Result<()> {
@@ -159,11 +180,28 @@ pub(super) fn untouched(
     dir: &Path,
     store: &Path,
 ) -> Result<(PathBuf, Result<String, String>)> {
+    untouched_losing(root, dir, store, None)
+}
+
+/// `gone` is deleted once the capture has listed the files, as a file can be before Git stages
+/// them.
+pub(super) fn untouched_losing(
+    root: &Path,
+    dir: &Path,
+    store: &Path,
+    gone: Option<&str>,
+) -> Result<(PathBuf, Result<String, String>)> {
     let top = worktree(dir)?;
     age(root)?;
-    let before = listing(root)?;
+    let mut before = listing(root)?;
     let kept = objects(store)?;
-    let taken = capture(&top, store);
+    let taken = Capture::list(&top, store, TEST_BUDGET).and_then(|capture| {
+        if let Some(gone) = gone {
+            std::fs::remove_file(top.join(gone))?;
+            before = listing(root)?;
+        }
+        take(capture)
+    });
     let after = listing(root)?;
     let changed: Vec<_> = before
         .iter()

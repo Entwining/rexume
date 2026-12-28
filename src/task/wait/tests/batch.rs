@@ -26,13 +26,13 @@ fn results_add_each_finished_round_as_show_prints_it() -> Result<()> {
     let seen = HashSet::new();
     let reason = wait_for(&mut store, &mut tasks, true, Instant::now(), None, &seen)?;
     assert_eq!(
-        summary(&store, "i1", &mut tasks, reason, false)?,
+        summary(&store, "i1", &tasks, reason, false)?,
         json!({ "version": 1, "reason": "finished", "tasks": [
             {"id":"t","round":1,"state":"completed"},
             {"id":"u","round":1,"state":"running"}
         ] })
     );
-    let full = summary(&store, "i1", &mut tasks, reason, true)?;
+    let full = summary(&store, "i1", &tasks, reason, true)?;
     let shown = shown(store.conn(), store.dir(), "i1", "t", Some(1))?;
     assert_eq!(shown["result"], "Done.");
     assert_eq!(

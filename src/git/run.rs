@@ -15,7 +15,9 @@ const STOPS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
 const OUTPUT: Token = 1;
 const STOP: Token = 100;
 const EXIT: Token = 1000;
-const STDERR_LIMIT: u64 = 4 << 10;
+const STDERR_LIMIT: usize = 4 << 10;
+/// Git's message for an object it could not read, up to the object's name.
+const UNREAD: &[u8] = b"error: Could not read ";
 /// No path or listed entry comes near it.
 const RECORD_LIMIT: usize = 64 << 10;
 
@@ -265,6 +267,8 @@ pub(super) struct Ran {
     pub status: ExitStatus,
     stdout: Option<File>,
     pub stderr: Option<String>,
+    /// Whether Git said it could not read an object, in what `stderr` quotes or after it.
+    unread: bool,
 }
 
 impl Ran {
@@ -274,19 +278,13 @@ impl Ran {
         stdout: Option<File>,
         stderr: Option<File>,
     ) -> Result<Self> {
-        let stderr = stderr
-            .map(|mut file| -> Result<String> {
-                let mut quoted = Vec::new();
-                file.rewind()?;
-                file.take(STDERR_LIMIT).read_to_end(&mut quoted)?;
-                Ok(String::from_utf8_lossy(&quoted).into_owned())
-            })
-            .transpose()?;
+        let (stderr, unread) = stderr.map(scan).transpose()?.unzip();
         Ok(Self {
             command: command.to_owned(),
             status,
             stdout,
             stderr,
+            unread: unread == Some(true),
         })
     }
 
@@ -295,11 +293,7 @@ impl Ran {
     /// expanding one, about blobs Rexume did not copy, cost Git only its cache of trees.
     pub fn check(&self) -> Result<()> {
         let stderr = self.stderr.as_deref().unwrap_or_default().trim();
-        let unread = stderr.lines().any(|line| {
-            line.strip_prefix("error: Could not read ")
-                .is_some_and(|object| object.bytes().all(|b| b.is_ascii_hexdigit()))
-        });
-        if !self.status.success() || unread {
+        if !self.status.success() || self.unread {
             bail!("`git {}` exited {}: {stderr}", self.command, self.status);
         }
         Ok(())
@@ -319,4 +313,31 @@ impl Ran {
             .read_to_end(&mut output)?;
         Ok(output)
     }
+}
+
+/// The beginning of standard error, which a note quotes, and whether any line of the whole is
+/// `UNREAD` and an object's name. The whole is read because Git's warnings come first, such as one
+/// for each unknown value of a setting, and can fill the quote. Git ends each message with a
+/// newline.
+fn scan(mut stderr: File) -> Result<(String, bool)> {
+    let (mut quoted, mut unread) = (Vec::new(), false);
+    // How many bytes of the line being read match so far, or `None` once one does not.
+    let mut matched = Some(0);
+    let mut chunk = [0; 64 << 10];
+    stderr.rewind()?;
+    while let n @ 1.. = stderr.read(&mut chunk)? {
+        let kept = n.min(STDERR_LIMIT - quoted.len());
+        quoted.extend_from_slice(&chunk[..kept]);
+        for &byte in &chunk[..n] {
+            if byte == b'\n' {
+                unread |= matched.is_some_and(|len| len > UNREAD.len());
+                matched = Some(0);
+            } else if let Some(len) = matched {
+                let expected = UNREAD.get(len);
+                let fits = expected.map_or(byte.is_ascii_hexdigit(), |&b| b == byte);
+                matched = fits.then_some(len + 1);
+            }
+        }
+    }
+    Ok((String::from_utf8_lossy(&quoted).into_owned(), unread))
 }
