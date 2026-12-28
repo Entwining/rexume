@@ -59,10 +59,9 @@ impl Filters {
         Ok(filters)
     }
 
-    /// Every filter off, since Git cleans a file whose size is unchanged to compare its content.
-    /// `required` fails the listing at such a file; otherwise Git compares the file as it is, and
-    /// can find unchanged one that `git add` would clean.
-    pub fn listing(&self, required: bool) -> Vec<OsString> {
+    /// With filters disabled, Git compares raw bytes and can miss a change. Requiring the
+    /// filters makes the listing fail instead when a comparison would need one.
+    pub fn off(&self, required: bool) -> Vec<OsString> {
         let mut config = Vec::new();
         for name in self.drivers.keys() {
             config.push(setting(name, "clean="));
@@ -138,6 +137,11 @@ impl Filters {
             }
         }
         config.extend(storage);
+        // Only `git add` may use the configured drivers, and only those selected above.
+        let isolation = &Isolation {
+            unfiltered: Vec::new(),
+            ..isolation.clone()
+        };
         let untrusted: Vec<_> = needed
             .iter()
             .filter(|(name, _)| !self.drivers[*name])

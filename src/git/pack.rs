@@ -23,6 +23,7 @@ pub(super) fn pack(git: &mut Git, worktree: &Path, staged: &Isolation) -> Result
         index: staged.index.clone(),
         objects: staged.objects.join("packing"),
         alternates: staged.objects.clone().into_os_string(),
+        unfiltered: staged.unfiltered.clone(),
     };
     create_private_dir(&packing.objects)?;
     match write(git, worktree, &packing, &ids) {

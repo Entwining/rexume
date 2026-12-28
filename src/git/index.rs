@@ -306,7 +306,10 @@ fn set(
     std::io::Seek::rewind(&mut info)?;
     let command = Git::git(worktree, &[], Some(isolation));
     let args = ["update-index", "-z", "--index-info"];
-    git.run(command, &args, Stdio::from(info), false)?.check()
+    let modified = std::fs::metadata(&isolation.index)?.modified()?;
+    git.run(command, &args, Stdio::from(info), false)?.check()?;
+    // A newer index could let `git add` skip a file Git just compared without its filter.
+    Ok(File::open(&isolation.index)?.set_modified(modified)?)
 }
 
 /// `git add -A` runs `git status`, with the submodule's own index, objects, and filters, in a

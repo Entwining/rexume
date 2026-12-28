@@ -89,7 +89,7 @@ impl Capture {
         let filters = Filters::configured(&mut git, worktree)?;
         let scratch = Scratch::create(task_dir)?;
         index::copy(Path::new(index), &scratch.index())?;
-        let isolation = scratch.reading();
+        let isolation = scratch.reading(filters.off(false));
         let copy = |git: &mut Git, trees: &[String], objects: &[String]| -> Result<()> {
             let left = CONTENT_LIMIT.saturating_sub(scratch.seeded()?);
             index::copy_objects(git, worktree, trees, objects, &scratch.seed(), left)
@@ -109,10 +109,10 @@ impl Capture {
         // Listed first with every filter required: Git stops at a file it would have to clean to
         // compare, so a listing it finishes names all `git add -A` would stage. One it does not is
         // taken again with such a file compared as it is, and `git add` decides.
-        let mut listed = index::listing(&mut git, worktree, &isolation, &filters.listing(true))?;
+        let mut listed = index::listing(&mut git, worktree, &isolation, &filters.off(true))?;
         let exact = listed.is_ok() || !filters.any();
         if !exact {
-            listed = index::listing(&mut git, worktree, &isolation, &filters.listing(false))?;
+            listed = index::listing(&mut git, worktree, &isolation, &[])?;
         }
         let mut listing = listed?;
         listing.changed |= !exact;
@@ -163,7 +163,7 @@ impl Capture {
     }
 
     pub fn stage(&mut self) -> Result<(String, u64)> {
-        let isolation = &self.scratch.staging()?;
+        let isolation = &self.scratch.staging(self.filters.off(false))?;
         let Self {
             git,
             scratch,
