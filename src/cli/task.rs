@@ -166,7 +166,8 @@ pub(super) enum Command {
     /// Wait until the task's open or latest round finishes or its worker blocks, then show it
     ///
     /// Exits 3 on a block not listed with --seen, or 124 on timeout. With --any or --all, prints a summary
-    /// of all selected rounds. Otherwise prints one task with its result and timed_out.
+    /// of all selected rounds, and with --results each finished round's task too. Otherwise prints one
+    /// task with its result and timed_out.
     Wait {
         /// One task ID, or several distinct IDs with --any or --all
         #[arg(required=true, value_name="ID", num_args=1..)]
@@ -177,6 +178,9 @@ pub(super) enum Command {
         /// Return a summary when all selected rounds finish
         #[arg(long)]
         all: bool,
+        /// With --any or --all, add each finished round's task, as `task show` prints it
+        #[arg(long)]
+        results: bool,
         /// Also exit 4 for a new optional question from a working Codex worker
         #[arg(long, conflicts_with_all = ["any", "all"])]
         questions: bool,
@@ -335,21 +339,19 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
             ids,
             any,
             all,
+            results,
             questions,
             seen,
             timeout,
         } => {
-            let mode = if any {
-                task::WaitMode::Any
-            } else if all {
-                task::WaitMode::All
-            } else if questions {
-                task::WaitMode::Questions
-            } else {
-                task::WaitMode::One
+            let mode = match (any, all, questions) {
+                (true, ..) => task::WaitMode::Any,
+                (_, true, _) => task::WaitMode::All,
+                (.., true) => task::WaitMode::Questions,
+                _ => task::WaitMode::One,
             };
-            let (value, returned) =
-                task::wait(dir, &ids, mode, Duration::from_secs(timeout), seen)?;
+            let timeout = Duration::from_secs(timeout);
+            let (value, returned) = task::wait(dir, &ids, mode, results, timeout, seen)?;
             return Ok((value, exit_status(returned)));
         }
         Command::Ack { task, round } => task::ack(dir, &task.id, round.round),

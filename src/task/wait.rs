@@ -42,6 +42,7 @@ pub fn wait(
     state_dir: &Path,
     ids: &[String],
     mode: WaitMode,
+    results: bool,
     timeout: Duration,
     seen: Vec<String>,
 ) -> Result<(Value, Returned)> {
@@ -52,6 +53,10 @@ pub fn wait(
     ensure!(
         !single || ids.len() == 1,
         "choose --any or --all when waiting for multiple tasks"
+    );
+    ensure!(
+        !single || !results,
+        "--results goes with --any or --all; a wait for one task prints its result"
     );
     let mut unique = HashSet::new();
     for id in ids {
@@ -97,10 +102,25 @@ pub fn wait(
         }
         return Ok((task, returned));
     }
-    Ok((
-        json!({ "version": 1, "reason": returned, "tasks": tasks }),
-        returned,
-    ))
+    let summary = summary(&store, &caller.instance, &mut tasks, returned, results)?;
+    Ok((summary, returned))
+}
+
+fn summary(
+    store: &Store,
+    instance: &str,
+    tasks: &mut [Target],
+    returned: Returned,
+    results: bool,
+) -> Result<Value> {
+    if results {
+        // Not an unfinished round, whose worker's record every wait would read again.
+        for task in tasks.iter_mut().filter(|task| finished(&task.state)) {
+            let round = Some(task.round);
+            task.task = Some(shown(store.conn(), store.dir(), instance, task.id, round)?);
+        }
+    }
+    Ok(json!({ "version": 1, "reason": returned, "tasks": tasks }))
 }
 
 #[derive(Serialize)]
@@ -112,6 +132,8 @@ struct Target<'a> {
     other_waiter: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     blocked_episode_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<Value>,
 }
 
 impl<'a> Target<'a> {
@@ -122,6 +144,7 @@ impl<'a> Target<'a> {
             state: String::new(),
             other_waiter: None,
             blocked_episode_id: None,
+            task: None,
         }
     }
 }

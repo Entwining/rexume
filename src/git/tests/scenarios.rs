@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
-use super::{git, holds, repository, script, write};
+use super::{TEST_BUDGET, git, holds, objects, repository, script, write};
+use crate::git::{Capture, worktree};
 
 fn arrange(scenario: &str, root: &Path, repo: &Path) -> Result<PathBuf> {
     match scenario {
@@ -68,6 +69,33 @@ fn arrange(scenario: &str, root: &Path, repo: &Path) -> Result<PathBuf> {
             write(&linked.join("a.txt"), "changed in the linked tree\n")?;
             return Ok(linked);
         }
+        "nothing but a staged file" => {
+            write(&repo.join("a.txt"), "staged\n")?;
+            git(repo, &["add", "a.txt"])?;
+        }
+        "nothing but a staged submodule that settings ignore" => {
+            let sub = repository(&root.join("sub"))?;
+            git(
+                repo,
+                &["submodule", "add", "-q", &sub.to_string_lossy(), "sm"],
+            )?;
+            git(repo, &["commit", "-qm", "submodule"])?;
+            write(&repo.join("sm/a.txt"), "later\n")?;
+            git(&repo.join("sm"), &["commit", "-qam", "later"])?;
+            git(repo, &["add", "sm"])?;
+            git(repo, &["config", "submodule.sm.ignore", "all"])?;
+        }
+        // Each stage of the renamed file holds what the working tree does, so nothing is listed.
+        "nothing but a file renamed here that a merged branch deleted" => {
+            git(repo, &["branch", "other"])?;
+            git(repo, &["mv", "a.txt", "renamed.txt"])?;
+            git(repo, &["commit", "-qm", "rename"])?;
+            git(repo, &["checkout", "-q", "other"])?;
+            git(repo, &["rm", "-q", "a.txt"])?;
+            git(repo, &["commit", "-qm", "delete"])?;
+            git(repo, &["checkout", "-q", "main"])?;
+            git(repo, &["merge", "-q", "other"]).expect_err("a conflict");
+        }
         _ => unreachable!("{scenario}"),
     }
     Ok(repo.to_path_buf())
@@ -84,6 +112,9 @@ fn a_snapshot_is_what_git_add_stages_and_leaves_the_repository_as_it_was() -> Re
         "many files",
         "a file Git LFS stores",
         "a linked worktree",
+        "nothing but a staged file",
+        "nothing but a staged submodule that settings ignore",
+        "nothing but a file renamed here that a merged branch deleted",
     ] {
         let root = tempfile::tempdir()?;
         let state = tempfile::tempdir()?;
@@ -91,5 +122,19 @@ fn a_snapshot_is_what_git_add_stages_and_leaves_the_repository_as_it_was() -> Re
         let dir = arrange(scenario, root.path(), &repo)?;
         holds(root.path(), &dir, state.path())?.map_err(|note| anyhow!("{scenario}: {note}"))?;
     }
+    Ok(())
+}
+
+#[test]
+fn an_unchanged_working_tree_is_the_tree_of_head_and_keeps_nothing() -> Result<()> {
+    let (root, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let repo = repository(root.path())?;
+    // `holds` changes every file's modification time, so Git compares each one's content.
+    let tree = holds(root.path(), &repo, state.path())?.map_err(|note| anyhow!(note))?;
+    assert_eq!(tree, git(&repo, &["rev-parse", "HEAD^{tree}"])?);
+    assert_eq!(objects(state.path())?, Vec::<PathBuf>::new());
+    // Told from the index, without staging it.
+    let capture = Capture::list(&worktree(&repo)?, state.path(), TEST_BUDGET)?;
+    assert_eq!(capture.unchanged(), Some(tree.as_str()));
     Ok(())
 }

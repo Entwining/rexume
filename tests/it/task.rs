@@ -234,11 +234,11 @@ fn a_released_worker_whose_process_changed_directory_closes() {
             state,
             &format!(
                 "SELECT b.fg_generation FROM task t JOIN block b ON b.lineage = t.worker_lineage
-                 WHERE t.id = '{id}'"
+                 WHERE t.id = '{id}' AND b.fg_generation IS NOT NULL"
             ),
         )
     };
-    let at_result = generation();
+    let at_result = wait_until("Rex to report the worker's process", WAIT, generation);
     server.call(
         "block.event",
         &json!({ "session_id": session, "block_id": worker,
@@ -253,7 +253,7 @@ fn a_released_worker_whose_process_changed_directory_closes() {
             .success()
     );
     wait_until("Rex to report the worker's process again", WAIT, || {
-        generation().filter(|now| Some(*now) > at_result)
+        generation().filter(|now| *now > at_result)
     });
     let released = task(server, state, owner, &["release", id]);
     assert!(released["released_at"].is_i64());

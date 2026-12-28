@@ -305,10 +305,16 @@ impl Ran {
         Ok(())
     }
 
-    pub fn output(self) -> Result<Vec<u8>> {
+    pub fn output(mut self) -> Result<Vec<u8>> {
         self.check()?;
+        self.printed()
+    }
+
+    /// Whatever the command's exit status.
+    pub fn printed(&mut self) -> Result<Vec<u8>> {
         let mut output = Vec::new();
         self.stdout
+            .as_mut()
             .context("the output was read as it came")?
             .read_to_end(&mut output)?;
         Ok(output)

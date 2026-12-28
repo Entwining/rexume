@@ -62,8 +62,7 @@ pub(in crate::task) fn settle(
         let receipt = receipts
             .entry(path.clone())
             .or_insert_with(|| Receipt::new(record.runtime, &path));
-        let ids: Vec<String> = record.notices.iter().map(|(id, _)| id.clone()).collect();
-        match receipt.found(&ids) {
+        match receipt.found(record.notices.iter().map(|(id, _)| id)) {
             Ok(found) => {
                 delivered.extend(found);
                 interest.files.insert(path);

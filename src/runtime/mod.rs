@@ -144,16 +144,16 @@ impl Runtime {
         }
     }
 
-    /// Claude Code's hooks see input before another hook can reject it, and nothing an ACP agent
-    /// sends names the prompt it took in, so their records show input received only with the turn
-    /// that took it in (`Sealed::received`).
-    fn received(self, record: &Value) -> bool {
+    /// Whether `record` shows input received; `None` for a runtime whose record shows it only with
+    /// the turn that took it in (`Sealed::received`): Claude Code's hooks see input before another
+    /// hook can reject it, and nothing an ACP agent sends names the prompt it took in.
+    fn received(self, record: &Value) -> Option<bool> {
         match self {
-            Self::Agy | Self::Claude | Self::Acp => false,
-            Self::Codex => codex::received(record),
-            Self::Pi => pi::received(record),
-            Self::Omp => omp::received(record),
-            Self::OpenCode => opencode::received(record),
+            Self::Agy | Self::Claude | Self::Acp => None,
+            Self::Codex => Some(codex::received(record)),
+            Self::Pi => Some(pi::received(record)),
+            Self::Omp => Some(omp::received(record)),
+            Self::OpenCode => Some(opencode::received(record)),
         }
     }
 

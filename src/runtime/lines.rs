@@ -229,7 +229,7 @@ impl Tracker {
                 let (record, span) = record?;
                 if let Some(token) = &self.request
                     && self.receipt.is_none()
-                    && self.runtime.received(&record)
+                    && self.runtime.received(&record) == Some(true)
                     && mentions(&record, token)
                 {
                     self.receipt = Some(span.start);

@@ -1,14 +1,16 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use super::command::Isolation;
 use super::run::Git;
-use super::{CONTENT_LIMIT, text};
+use super::{CONTENT_LIMIT, PATH_LIMIT, text};
 
 pub(super) fn copy(index: &Path, copy: &Path) -> Result<()> {
     let mut source = match File::open(index) {
@@ -54,94 +56,174 @@ fn entry(record: &[u8]) -> Result<Entry<'_>> {
     })
 }
 
+/// What the index names that Git reads from the repository before it can list the files.
+#[derive(Default)]
+pub(super) struct Required {
+    /// The directories a sparse index leaves out, which Git expands it from.
+    pub trees: Vec<String>,
+    /// Git reads these blobs from the index when the working tree lacks the file, and without one
+    /// goes on without its rules.
+    pub rules: Vec<String>,
+}
+
+pub(super) fn required(git: &mut Git, worktree: &Path, isolation: &Isolation) -> Result<Required> {
+    // Git expands a sparse index as it reads it, from trees not copied yet, and fails. These
+    // leave it sparse, and come second: under them Git collapses the full index of a sparse
+    // checkout, writing every tree.
+    let stored = [
+        "index.sparse=true",
+        "core.sparseCheckout=true",
+        "core.sparseCheckoutCone=true",
+    ];
+    match entries(git, worktree, isolation, &[])? {
+        Ok(required) => Ok(required),
+        Err(_) => entries(git, worktree, isolation, &stored)?,
+    }
+}
+
+/// The inner error is Git's own.
 fn entries(
     git: &mut Git,
     worktree: &Path,
     isolation: &Isolation,
-    config: &[&str],
-    each: &mut dyn FnMut(Entry<'_>),
-) -> Result<()> {
-    let config: Vec<_> = config.iter().map(Into::into).collect();
+    settings: &[&str],
+) -> Result<Result<Required>> {
+    let mut required = Required::default();
+    // Otherwise Git looks in the working tree for each file left out, and expands a sparse index
+    // one of whose directories is there.
+    let present = ["sparse.expectFilesOutsideOfPatterns=true"];
+    let config: Vec<OsString> = settings.iter().chain(&present).map(Into::into).collect();
     let command = Git::git(worktree, &config, Some(isolation));
     let args = ["ls-files", "-z", "-s", "-v", "--sparse"];
-    git.stream(command, &args, &mut |record| {
-        each(entry(record)?);
+    let ran = git.stream(command, &args, &mut |record| {
+        let entry = entry(record)?;
+        let name = entry.path.rsplit(|&b| b == b'/').next().unwrap_or_default();
+        if entry.mode == b"040000" {
+            required.trees.push(entry.object.to_owned());
+        } else if name == b".gitattributes"
+            || entry.path == b".gitmodules"
+            || (matches!(entry.tag, b"S" | b"s") && name == b".gitignore")
+        {
+            let file = worktree.join(OsStr::from_bytes(entry.path));
+            // Git reads a directory's rules only once it reads a file there.
+            if !file.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                && file.parent().is_some_and(Path::is_dir)
+            {
+                required.rules.push(entry.object.to_owned());
+            }
+        }
         Ok(())
-    })?
-    .check()
+    })?;
+    Ok(ran.check().map(|()| required))
 }
 
 #[derive(Default)]
-pub(super) struct Prepared {
+pub(super) struct Listing {
+    /// Not those marked assume-unchanged or skip-worktree: `git add -A` leaves such a gitlink as
+    /// it is, and rewriting the entry would drop the mark.
     pub gitlinks: BTreeMap<Vec<u8>, String>,
-    /// Git reads these trees to expand the sparse index.
-    sparse: Vec<String>,
-    /// Git reads these blobs from the index when the working tree lacks the file, and without one
-    /// goes on without its rules.
-    rules: Vec<String>,
+    /// The changed and untracked files `git add` reads, and their sizes together.
+    pub files: Vec<Vec<u8>>,
+    pub bytes: u64,
+    /// Git reads a changed file's staged blob to tell whether a file it converts from CRLF had CRLF
+    /// already, and without the blob converts what it would keep.
+    pub blobs: Vec<String>,
+    /// Whether `git add -A` has anything to stage: a file changed, gone, or untracked, or an
+    /// unmerged entry. Set too where only `git add` can tell.
+    pub changed: bool,
 }
 
-pub(super) fn prepared(git: &mut Git, worktree: &Path, isolation: &Isolation) -> Result<Prepared> {
-    let mut prepared = Prepared::default();
-    // Keeps the index sparse where the repository's settings allow it, since expanding it needs
-    // the trees not copied yet; Git expands one they do not allow, and fails to read its trees.
-    let config = [
-        "index.sparse=true",
-        "sparse.expectFilesOutsideOfPatterns=true",
-    ];
-    entries(git, worktree, isolation, &config, &mut |entry| {
-        let name = entry.path.rsplit(|&b| b == b'/').next().unwrap_or_default();
-        match (entry.tag, entry.mode) {
-            // `git add -A` leaves an assume-unchanged or skip-worktree gitlink as it is, and
-            // rewriting the entry would drop the mark.
-            (b"H", b"160000") if entry.stage == b"0" => {
-                prepared
-                    .gitlinks
-                    .insert(entry.path.to_vec(), entry.object.to_owned());
+impl Listing {
+    fn entry(&mut self, entry: &Entry<'_>) {
+        if entry.stage != b"0" {
+            self.changed = true;
+            // Git reads the second stage of an unmerged file, changed or not.
+            if entry.mode != b"160000" {
+                self.blobs.push(entry.object.to_owned());
             }
-            (b"S" | b"s", b"040000") => prepared.sparse.push(entry.object.to_owned()),
-            (tag, _)
-                if name == b".gitattributes"
-                    || entry.path == b".gitmodules"
-                    || (matches!(tag, b"S" | b"s") && name == b".gitignore") =>
-            {
-                prepared.rules.push(entry.object.to_owned());
-            }
-            _ => {}
+        } else if (entry.tag, entry.mode) == (b"H", b"160000") {
+            self.gitlinks
+                .insert(entry.path.to_vec(), entry.object.to_owned());
         }
-    })?;
-    Ok(prepared)
-}
-
-impl Prepared {
-    pub fn seed(&self, git: &mut Git, worktree: &Path, seed: &Path) -> Result<()> {
-        let mut objects = self.rules.clone();
-        objects.extend(head_gitmodules(git, worktree)?);
-        if !self.sparse.is_empty() {
-            let command = Git::git(worktree, &[], None);
-            let args = [
-                "rev-list",
-                "--objects",
-                "--no-object-names",
-                "--filter=blob:none",
-                "--stdin",
-            ];
-            let input = Stdio::from(list(&self.sparse)?);
-            let trees = git.run(command, &args, input, false)?.output()?;
-            objects.extend(text(&trees)?.lines().map(str::to_owned));
-        }
-        copy_objects(git, worktree, &objects, seed, CONTENT_LIMIT)
     }
 }
 
+/// Every entry of the index, and what `git add -A` would stage: the untracked files as `?`, and
+/// again as `C` each entry whose file is changed or gone. The inner error is Git's own.
+pub(super) fn listing(
+    git: &mut Git,
+    worktree: &Path,
+    isolation: &Isolation,
+    config: &[OsString],
+) -> Result<Result<Listing>> {
+    let mut found = Listing::default();
+    let (mut listed, mut last) = (0, Vec::new());
+    let command = Git::git(worktree, config, Some(isolation));
+    let args = [
+        "ls-files",
+        "-z",
+        "-v",
+        "-s",
+        "--others",
+        "--modified",
+        "--exclude-standard",
+    ];
+    let ran = git.stream(command, &args, &mut |record| {
+        let (path, staged) = match record.strip_prefix(b"? ") {
+            Some(path) => (path, None),
+            None => {
+                let entry = entry(record)?;
+                if !matches!(entry.tag, b"C" | b"c") {
+                    found.entry(&entry);
+                    return Ok(());
+                }
+                (entry.path, Some(entry))
+            }
+        };
+        // An unmerged file is listed once for each of its stages.
+        if path == last {
+            return Ok(());
+        }
+        last = path.to_vec();
+        found.changed = true;
+        listed += 1;
+        if listed > PATH_LIMIT {
+            bail!(
+                "more than {PATH_LIMIT} files are changed or untracked, the most a snapshot takes"
+            );
+        }
+        // `--modified` lists a deleted file too, which `git add` does not read.
+        if let Ok(meta) = std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(path)))
+            && meta.is_file()
+        {
+            found.bytes += meta.len();
+            found.files.push(path.to_vec());
+            if let Some(entry) = staged
+                && entry.stage == b"0"
+                && entry.mode != b"160000"
+            {
+                found.blobs.push(entry.object.to_owned());
+            }
+        }
+        if found.bytes > CONTENT_LIMIT {
+            bail!(
+                "the changed and untracked files total more than the {} MiB a snapshot copies",
+                CONTENT_LIMIT >> 20
+            );
+        }
+        Ok(())
+    })?;
+    Ok(ran.check().map(|()| found))
+}
+
 /// Git reads `HEAD:.gitmodules` once neither the working tree nor the index has a `.gitmodules`,
-/// as after `git add -A` staged its deletion.
-fn head_gitmodules(git: &mut Git, worktree: &Path) -> Result<Vec<String>> {
-    let names = ["HEAD", "HEAD^{tree}", "HEAD:.gitmodules"].map(str::to_owned);
+/// as after `git add -A` staged its deletion, and only for a submodule.
+pub(super) fn head_gitmodules(git: &mut Git, worktree: &Path) -> Result<Vec<String>> {
+    let names = ["HEAD", "HEAD^{tree}", "HEAD:.gitmodules"];
     let command = Git::git(worktree, &[], None);
     let args = ["cat-file", "--batch-check=%(objectname)"];
     let found = git
-        .run(command, &args, Stdio::from(list(&names)?), false)?
+        .run(command, &args, Stdio::from(list(names)?), false)?
         .output()?;
     // A name that resolves to no object is printed back with ` missing`.
     let objects: Vec<String> = text(&found)?.lines().map(str::to_owned).collect();
@@ -151,57 +233,46 @@ fn head_gitmodules(git: &mut Git, worktree: &Path) -> Result<Vec<String>> {
     Ok(objects)
 }
 
-/// Git reads a changed file's staged blob to tell whether a file it converts from CRLF had CRLF
-/// already, and without the blob converts what it would keep.
-pub(super) fn seed_blobs(
+/// Copies `objects` from the repository to the seed, and each of `trees` with every tree under it.
+pub(super) fn copy_objects(
     git: &mut Git,
     worktree: &Path,
-    isolation: &Isolation,
-    files: &HashSet<&[u8]>,
-    seed: &Path,
-    limit: u64,
-) -> Result<()> {
-    let mut objects = Vec::new();
-    entries(git, worktree, isolation, &[], &mut |entry| {
-        if entry.mode != b"160000" && files.contains(entry.path) {
-            objects.push(entry.object.to_owned());
-        }
-    })?;
-    copy_objects(git, worktree, &objects, seed, limit)
-}
-
-fn copy_objects(
-    git: &mut Git,
-    worktree: &Path,
+    trees: &[String],
     objects: &[String],
     seed: &Path,
     limit: u64,
 ) -> Result<()> {
-    if objects.is_empty() {
+    if trees.is_empty() && objects.is_empty() {
         return Ok(());
     }
     // With a name instead of `--stdout`, `pack-objects` would build the pack in the repository.
+    // The copy is read once, so no time goes to making it smaller.
+    let mut pack_args = vec!["pack-objects", "-q", "--stdout", "--window=0"];
+    if !trees.is_empty() {
+        pack_args.extend(["--revs", "--filter=blob:none"]);
+    }
     let pack = Git::git(worktree, &[], None);
     let mut unpack = Git::git(worktree, &[], None);
     unpack.env("GIT_OBJECT_DIRECTORY", seed);
     // `index-pack` takes 0 for no limit.
     let limit = format!("--max-input-size={}", limit.max(1));
+    // The filter leaves out a blob Git reaches through a tree, so those named come first.
+    let named = objects.iter().chain(trees).map(String::as_str);
     git.pipe(
-        (pack, &["pack-objects", "-q", "--stdout"]),
-        Stdio::from(list(objects)?),
+        (pack, &pack_args),
+        Stdio::from(list(named)?),
         (unpack, &["index-pack", "--stdin", &limit]),
     )
     .with_context(|| {
         format!(
-            "failed to copy the {} objects of the repository Git reads for the snapshot, which may \
+            "failed to copy the objects of the repository Git reads for the snapshot, which may \
              total more than {} MiB",
-            objects.len(),
             CONTENT_LIMIT >> 20
         )
     })
 }
 
-pub(super) fn list(objects: &[String]) -> Result<File> {
+pub(super) fn list<'a>(objects: impl IntoIterator<Item = &'a str>) -> Result<File> {
     let mut list = tempfile::tempfile()?;
     for object in objects {
         writeln!(list, "{object}")?;
@@ -260,13 +331,17 @@ pub(super) fn unmask_gitlinks(
         return Ok(());
     }
     let mut left = BTreeMap::new();
-    entries(git, worktree, isolation, &[], &mut |entry| {
+    let command = Git::git(worktree, &[], Some(isolation));
+    git.stream(command, &["ls-files", "-z", "-s", "-v"], &mut |record| {
+        let entry = entry(record)?;
         if entry.mode == b"160000"
             && let Some(object) = gitlinks.get(entry.path)
             && entry.object == mask(object)
         {
             left.insert(entry.path.to_vec(), object.clone());
         }
-    })?;
+        Ok(())
+    })?
+    .check()?;
     set(git, worktree, isolation, &left, false)
 }

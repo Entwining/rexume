@@ -1,3 +1,4 @@
+mod instance;
 mod pipe;
 pub mod relay;
 
@@ -9,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+pub use instance::Instance;
 pub use pipe::Pipe;
 
 const ADAPTER: &str = include_str!("adapter.lua");

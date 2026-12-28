@@ -59,16 +59,21 @@ impl Filters {
         Ok(filters)
     }
 
-    /// Every filter off, since Git cleans a file whose size is unchanged to compare its content,
-    /// and not required, since a required filter that does not run fails the listing.
-    pub fn listing(&self) -> Vec<OsString> {
+    /// Every filter off, since Git cleans a file whose size is unchanged to compare its content.
+    /// `required` fails the listing at such a file; otherwise Git compares the file as it is, and
+    /// can find unchanged one that `git add` would clean.
+    pub fn listing(&self, required: bool) -> Vec<OsString> {
         let mut config = Vec::new();
         for name in self.drivers.keys() {
             config.push(setting(name, "clean="));
             config.push(setting(name, "process="));
-            config.push(setting(name, "required=false"));
+            config.push(setting(name, &format!("required={required}")));
         }
         config
+    }
+
+    pub fn any(&self) -> bool {
+        !self.drivers.is_empty()
     }
 
     pub fn needed(

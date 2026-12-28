@@ -560,6 +560,7 @@ dependencies = [
  "jiff",
  "libc",
  "log",
+ "memchr",
  "nix",
  "percent-encoding",
  "plist",

@@ -93,8 +93,8 @@ pub fn bind(
     let agent_pid = (foreground != program).then_some(i64::from(program));
     let pid_start = proc::start_key(pid);
     let agent_start = agent_pid.and_then(proc::start_key);
-    let instance = require_str(&rex.call("server.status", &json!({}))?, "/instance_id")?;
     let mut store = Store::open(state_dir)?;
+    let instance = rex.instance(state_dir)?.id;
     let tx = store.write()?;
     let lineage = ensure_lineage(&tx, &instance, block)?;
     record(

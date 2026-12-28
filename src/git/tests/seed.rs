@@ -49,7 +49,8 @@ fn rules_left_out_of_a_sparse_checkout_apply() -> Result<()> {
         assert!(!repo.join(rules).exists(), "{rules}");
     }
     write(&repo.join("x.dat"), "one\r\ntwo\r\n")?;
-    write(&repo.join("skip.log"), "ignored\n")?;
+    // Over the limit, which counts only the files the rules leave.
+    std::fs::File::create(repo.join("skip.log"))?.set_len(CONTENT_LIMIT + 1)?;
     write(&repo.join("sm/a.txt"), "later\n")?;
     git(&repo.join("sm"), &["commit", "-qam", "later"])?;
     let tree = holds(root.path(), &repo, state.path())?.expect("a tree");
@@ -87,6 +88,10 @@ fn a_sparse_index_gets_the_tree_git_stages() -> Result<()> {
         "an ignored file left out",
         "a left-out file changed",
         "settings that no longer allow it",
+        "the setting turned off",
+        "the setting turned on for a full index",
+        "every directory in the cone",
+        "a left-out directory staged as an earlier commit had it",
     ] {
         let (root, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
         let repo = repository(root.path())?;
@@ -105,19 +110,31 @@ fn a_sparse_index_gets_the_tree_git_stages() -> Result<()> {
         match scenario {
             "an ignored file left out" => write(&repo.join("out/x.log"), "ignored\n")?,
             "a left-out file changed" => write(&repo.join("out/c.txt"), "changed\n")?,
+            // The index then names a tree for `out` that `HEAD` does not have.
+            "a left-out directory staged as an earlier commit had it" => {
+                drop(git(&repo, &["reset", "-q", "--soft", "HEAD~1"])?);
+            }
+            // The index stays sparse until Git next writes it.
+            "the setting turned off" => drop(git(
+                &repo,
+                &["config", "--worktree", "index.sparse", "false"],
+            )?),
+            // The index stays full until Git next writes it, and Git reading it collapses it.
+            "the setting turned on for a full index" => {
+                git(&repo, &["sparse-checkout", "reapply", "--no-sparse-index"])?;
+                git(&repo, &["config", "--worktree", "index.sparse", "true"])?;
+            }
+            // Sparse in form alone, which Git reading it as a full index expands.
+            "every directory in the cone" => {
+                drop(git(&repo, &["sparse-checkout", "add", "out", "other"])?);
+            }
             _ => drop(git(
                 &repo,
                 &["config", "--worktree", "core.sparseCheckoutCone", "false"],
             )?),
         }
         let taken = holds(root.path(), &repo, state.path())?;
-        match scenario {
-            "settings that no longer allow it" => {
-                let note = taken.expect_err("no tree");
-                assert!(note.contains("error: Could not read"), "{note}");
-            }
-            _ => assert!(taken.is_ok(), "{scenario}: {taken:?}"),
-        }
+        assert!(taken.is_ok(), "{scenario}: {taken:?}");
     }
     Ok(())
 }

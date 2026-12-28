@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::rex::{Cli, Rex, items, require_str, str_at};
+use crate::rex::{Cli, Instance, Rex, items, str_at};
 use crate::runtime::Runtime;
 use crate::store::{Store, lineage_of};
 
@@ -24,18 +24,16 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
         .context("REX_BLOCK is not set; run this from the orchestrator's own Rex pane")?
         .to_string_lossy()
         .into_owned();
-    let mut rex = Rex::Cli(Cli::from_env()?);
+    let rex = Cli::from_env()?;
     let asked_at = crate::store::now_ms();
-    let status = rex.call("server.status", &json!({}))?;
-    let instance = require_str(&status, "/instance_id")?;
-    let host = str_at(&status, "/host_id").map(str::to_owned);
+    let Instance { id: instance, host } = rex.instance(store.dir())?;
     let conn = store.conn();
     let unrecorded = || format!("no conversation recorded for pane {block}");
     let lineage = lineage_of(conn, &instance, &block)?.with_context(unrecorded)?;
     let opencode = std::env::var("OPENCODE_SESSION_ID").ok();
     let (runtime, native_id) = conversation(conn, &lineage, opencode)?.with_context(unrecorded)?;
     Ok(Caller {
-        rex,
+        rex: Rex::Cli(rex),
         instance,
         asked_at,
         host,
