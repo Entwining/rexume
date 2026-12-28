@@ -1,10 +1,21 @@
 use std::io::{Seek, SeekFrom, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 
 use crate::git::filter::lfs_command;
-use crate::git::tests::{capture, fake_lfs, git, holds, lfs_repository, script, write};
+use crate::git::tests::{
+    capture, fake_lfs, git, holds, lfs_repository, listing, script, staged, write,
+};
 use crate::git::{CONTENT_LIMIT, worktree};
+
+fn noted_lfs(tools: &Path) -> Result<(String, PathBuf)> {
+    let calls = tools.join("calls");
+    let body = format!("echo \"$@\" >> '{}'\nexec git-lfs \"$@\"", calls.display());
+    let wrapper = script(tools, "git-lfs", &body)?;
+    Ok((format!("{} filter-process", wrapper.display()), calls))
+}
 
 #[test]
 fn only_the_commands_git_lfs_installs_are_trusted() {
@@ -107,16 +118,8 @@ fn listing_the_changed_files_runs_no_filter() -> Result<()> {
         tempfile::tempdir()?,
         tempfile::tempdir()?,
     );
-    let calls = tools.path().join("calls");
-    let wrapper = script(
-        tools.path(),
-        "git-lfs",
-        &format!("echo \"$@\" >> '{}'\nexec git-lfs \"$@\"", calls.display()),
-    )?;
-    let repo = lfs_repository(
-        root.path(),
-        &format!("{} filter-process", wrapper.display()),
-    )?;
+    let (process, calls) = noted_lfs(tools.path())?;
+    let repo = lfs_repository(root.path(), &process)?;
     std::fs::File::create(repo.join("big.bin"))?.set_len(CONTENT_LIMIT + (1 << 20))?;
     git(&repo, &["add", "-A"])?;
     git(&repo, &["commit", "-qm", "big"])?;
@@ -137,6 +140,32 @@ fn listing_the_changed_files_runs_no_filter() -> Result<()> {
         "Git LFS ran: {}",
         std::fs::read_to_string(&calls)?
     );
+    Ok(())
+}
+
+#[test]
+fn only_git_add_cleans_a_file_as_new_as_the_index() -> Result<()> {
+    let (root, tools, state) = (
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    );
+    let (process, calls) = noted_lfs(tools.path())?;
+    let repo = lfs_repository(root.path(), &process)?;
+    write(&repo.join("big.bin"), "large\n")?;
+    git(&repo, &["add", "-A"])?;
+    git(&repo, &["commit", "-qm", "big"])?;
+    write(&repo.join("big.bin"), "large, edited\n")?;
+    // Force `git write-tree` to recheck the edit even if the snapshot crosses a second boundary.
+    let later = SystemTime::now() + Duration::from_secs(24 * 60 * 60);
+    std::fs::File::open(repo.join("big.bin"))?.set_modified(later)?;
+    std::fs::remove_file(&calls)?;
+    let before = listing(root.path())?;
+    let tree = capture(&worktree(&repo)?, state.path())?;
+    // Outside `git add`, Git LFS would store the file in the repository.
+    assert!(listing(root.path())? == before, "the repository changed");
+    assert_eq!(std::fs::read_to_string(&calls)?, "filter-process\n");
+    let _ = staged(&repo, Ok(tree))?;
     Ok(())
 }
 

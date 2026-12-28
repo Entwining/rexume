@@ -54,6 +54,15 @@ fn only_the_standalone_tui_reports_and_resumes_its_unfinished_turn() {
         query::<String>(&state, "SELECT block_lineage FROM occupant"),
         Some(blocks[0].clone())
     );
+    // The status below takes the pane's recorded foreground, which the daemon records from Rex's
+    // event, after the report.
+    wait_until("the agent to be the recorded foreground", WAIT, || {
+        query::<i64>(
+            &state,
+            "SELECT 1 FROM occupant o JOIN block b ON b.lineage = o.block_lineage
+             WHERE b.fg_pid = o.pid",
+        )
+    });
     db(&state).execute("UPDATE block SET status='working',status_pid=fg_pid,status_name='perl' WHERE lineage=?1", [&blocks[0]]).unwrap();
     restart(&mut server, &state, &bin, 1, true);
     let resumed = claude::runs(&runs, 3);

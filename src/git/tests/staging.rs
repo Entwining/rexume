@@ -4,7 +4,8 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 
 use super::{
-    TEST_BUDGET, fake_lfs, git, holds, left, lfs_repository, objects, random, repository, write,
+    TEST_BUDGET, fake_lfs, git, holds, keeps, left, lfs_repository, objects, random, repository,
+    write,
 };
 use crate::git::{Capture, object_directory, worktree};
 
@@ -77,6 +78,10 @@ fn a_capture_keeps_no_loose_object_and_a_later_one_reuses_the_packed() -> Result
     let (first, bytes) = before.stage()?;
     before.keep()?;
     assert_eq!(bytes, kept(state.path())?);
+    // Git found the tree of a directory nothing changed in, and wrote only the changed ones.
+    let untouched = git(&repo, &["rev-parse", "HEAD:dir"])?;
+    assert!(keeps(&repo, state.path(), &first)?);
+    assert!(!keeps(&repo, state.path(), &untouched)?);
     write(&repo.join("new.txt"), "changed\n")?;
     write(&repo.join("dir/c.txt"), "another\n")?;
     let mut after = Capture::list(&top, state.path(), TEST_BUDGET)?;

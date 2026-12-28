@@ -4,18 +4,44 @@ use super::*;
 fn rejects_an_overflowing_deadline_and_duplicate_ids() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state");
-    assert!(wait(&path, &["t".into()], WaitMode::One, Duration::MAX, vec![]).is_err());
-    assert!(
-        wait(
-            &path,
-            &["t".into(), "t".into()],
-            WaitMode::Any,
-            Duration::ZERO,
-            vec![]
-        )
-        .is_err()
-    );
+    let wait = |ids: &[&str], mode, results, timeout| {
+        let ids: Vec<String> = ids.iter().map(|&id| id.to_owned()).collect();
+        wait(&path, &ids, mode, results, timeout, vec![])
+    };
+    assert!(wait(&["t"], WaitMode::One, false, Duration::MAX).is_err());
+    assert!(wait(&["t", "t"], WaitMode::Any, false, Duration::ZERO).is_err());
+    assert!(wait(&["t"], WaitMode::One, true, Duration::ZERO).is_err());
     assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn results_add_each_finished_round_as_show_prints_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[PROMPT])?;
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    store.conn().execute_batch(FINISHED)?;
+    store.conn().execute_batch(SECOND)?;
+    let mut tasks = [Target::new("t", 1), Target::new("u", 1)];
+    let seen = HashSet::new();
+    let reason = wait_for(&mut store, &mut tasks, true, Instant::now(), None, &seen)?;
+    assert_eq!(
+        summary(&store, "i1", &tasks, reason, false)?,
+        json!({ "version": 1, "reason": "finished", "tasks": [
+            {"id":"t","round":1,"state":"completed"},
+            {"id":"u","round":1,"state":"running"}
+        ] })
+    );
+    let full = summary(&store, "i1", &tasks, reason, true)?;
+    let shown = shown(store.conn(), store.dir(), "i1", "t", Some(1))?;
+    assert_eq!(shown["result"], "Done.");
+    assert_eq!(
+        full["tasks"],
+        json!([
+            {"id":"t","round":1,"state":"completed","task":shown},
+            {"id":"u","round":1,"state":"running"}
+        ])
+    );
     Ok(())
 }
 

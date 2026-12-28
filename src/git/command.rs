@@ -27,12 +27,15 @@ pub(super) fn scrub(command: &mut Command) {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Isolation {
     pub index: PathBuf,
     pub objects: PathBuf,
     /// Not the repository's objects: Git refreshes the modification time of an object it is asked
     /// to write again, in an alternate too.
     pub alternates: OsString,
+    /// Even `git write-tree` can run a clean filter when it rewrites the index.
+    pub unfiltered: Vec<OsString>,
 }
 
 impl Git {
@@ -45,8 +48,8 @@ impl Git {
         let mut command = program;
         scrub(&mut command);
         // Optional locks off keeps Git from refreshing an index it only reads; a fetch of a partial
-        // clone's missing objects would write to the repository. `Ran::check` matches one of Git's
-        // English messages; `LANGUAGE` changes only messages.
+        // clone's missing objects would write to the repository. `run::scan` looks for one of
+        // Git's English messages; `LANGUAGE` changes only messages.
         command.envs([
             ("GIT_OPTIONAL_LOCKS", "0"),
             ("GIT_TERMINAL_PROMPT", "0"),
@@ -76,6 +79,10 @@ impl Git {
                 .env("GIT_INDEX_FILE", &isolation.index)
                 .env("GIT_OBJECT_DIRECTORY", &isolation.objects)
                 .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &isolation.alternates);
+            // The listing can still require a filter by overriding these defaults.
+            for setting in &isolation.unfiltered {
+                command.arg("-c").arg(setting);
+            }
         }
         for setting in config {
             command.arg("-c").arg(setting);

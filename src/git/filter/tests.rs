@@ -120,6 +120,36 @@ fn a_filter_not_found_needed_does_not_run() -> Result<()> {
 }
 
 #[test]
+fn masking_a_submodule_runs_no_filter_and_leaves_each_file_to_git_add() -> Result<()> {
+    let (root, tools, state) = (
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    );
+    let repo = filtered(root.path(), tools.path(), "")?;
+    let sub = repository(&root.path().join("sub"))?;
+    git(
+        &repo,
+        &["submodule", "add", "-q", &sub.to_string_lossy(), "sm"],
+    )?;
+    git(&repo, &["commit", "-qm", "submodule"])?;
+    // Unfiltered, it equals the staged blob, so only its filter can tell whether it changed.
+    write(&repo.join("s.secret"), "PLAIN\n")?;
+    age(root.path())?;
+    git(&repo, &["update-index", "-q", "--refresh"])?;
+    // Make Git compare the file when masking the submodule rewrites the index.
+    let secret = std::fs::metadata(repo.join("s.secret"))?.modified()?;
+    std::fs::File::open(repo.join(".git/index"))?.set_modified(secret)?;
+    let ran = runs(tools.path())?;
+    let taken = capture(&worktree(&repo)?, state.path());
+    assert_eq!(runs(tools.path())?, ran, "the filter ran");
+    // Only `git add` can settle this comparison. The listing selected no filter, so it must fail.
+    let said = format!("{:#}", taken.unwrap_err());
+    assert!(said.contains("clean filter 'up' failed"), "{said}");
+    Ok(())
+}
+
+#[test]
 fn a_filter_that_fails_leaves_nothing_unfiltered() -> Result<()> {
     let (root, tools, state) = (
         tempfile::tempdir()?,

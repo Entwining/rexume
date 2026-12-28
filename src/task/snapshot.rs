@@ -57,6 +57,9 @@ fn capture(store: &mut Store, id: &str, worktree: &Path) -> Result<String> {
     let _blocked = git::Blocked::new()?;
     space::recover(store, id)?;
     let mut capture = git::Capture::list(worktree, &task_dir(store.dir(), id), git::BUDGET)?;
+    if let Some(tree) = capture.unchanged() {
+        return Ok(tree.to_owned());
+    }
     let scratch = capture.id().to_owned();
     space::reserve(store, id, &scratch, capture.estimate())?;
     let staged = capture.stage().and_then(|(tree, bytes)| {

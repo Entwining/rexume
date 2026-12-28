@@ -229,32 +229,43 @@ fn a_released_worker_whose_process_changed_directory_closes() {
     );
     let waited = task(server, state, owner, &["wait", id, "--timeout", "20"]);
     assert_eq!(waited["result"].as_str(), Some("Looks good."));
+    // NULL while the daemon has the shell only from its own read of the pane: no report of the
+    // shell's start need have reached it by now.
     let generation = || {
-        query::<i64>(
+        query::<Option<i64>>(
             state,
             &format!(
                 "SELECT b.fg_generation FROM task t JOIN block b ON b.lineage = t.worker_lineage
                  WHERE t.id = '{id}'"
             ),
         )
+        .flatten()
     };
+    let cd = |to: &str, after: Option<i64>| {
+        server.call(
+            "block.event",
+            &json!({ "session_id": session, "block_id": worker,
+                     "event": { "type": "paste", "payload": { "text": format!("cd {to}") } } }),
+        );
+        assert!(
+            server
+                .cli()
+                .args(["send-key", "-s", session, "-b", worker, "enter"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        wait_until(
+            &format!("Rex to report the worker's move to {to}"),
+            WAIT,
+            || generation().filter(|now| Some(*now) > after),
+        )
+    };
+    // The first move only sets the baseline, since a late report of the start can end its wait. Rex
+    // sends a terminal's reports in order, so the one after the baseline is about a move.
     let at_result = generation();
-    server.call(
-        "block.event",
-        &json!({ "session_id": session, "block_id": worker,
-                 "event": { "type": "paste", "payload": { "text": "cd /" } } }),
-    );
-    assert!(
-        server
-            .cli()
-            .args(["send-key", "-s", session, "-b", worker, "enter"])
-            .status()
-            .unwrap()
-            .success()
-    );
-    wait_until("Rex to report the worker's process again", WAIT, || {
-        generation().filter(|now| Some(*now) > at_result)
-    });
+    let baseline = cd("..", at_result);
+    cd("/", Some(baseline));
     let released = task(server, state, owner, &["release", id]);
     assert!(released["released_at"].is_i64());
     let pane = wait_until("the daemon to settle the worker's pane", WAIT, || {

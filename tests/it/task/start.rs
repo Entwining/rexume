@@ -182,12 +182,24 @@ fn fast_workers_register_before_exec_and_a_retry_cannot_start_another() {
             Some(1)
         );
     }
-    let summary = call(&["wait", &ids[0], &ids[1], "--all", "--timeout", "15"]);
+    let summary = call(&[
+        "wait",
+        &ids[0],
+        &ids[1],
+        "--all",
+        "--results",
+        "--timeout",
+        "15",
+    ]);
     assert_eq!(summary["reason"], "finished");
     for (index, id) in ids.iter().enumerate() {
-        assert_eq!(summary["tasks"][index]["id"], *id);
-        let shown = call(&["show", id]);
-        assert_eq!(shown["result"], "--state-dir||two words 中文", "{shown}");
+        let entry = &summary["tasks"][index];
+        assert_eq!(entry["id"], *id);
+        assert_eq!(
+            entry["task"]["result"], "--state-dir||two words 中文",
+            "{entry}"
+        );
+        assert_eq!(entry["task"], call(&["show", id, "--round", "1"]));
         call(&["release", id]);
     }
 }

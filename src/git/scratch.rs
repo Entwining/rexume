@@ -85,20 +85,22 @@ impl Scratch {
     }
 
     /// Objects Git writes before space is reserved go to the seed, outside the state directory.
-    pub fn reading(&self) -> Isolation {
+    pub fn reading(&self, unfiltered: Vec<OsString>) -> Isolation {
         Isolation {
             index: self.index(),
             objects: self.seed(),
             alternates: object_directory(&self.task_dir).into_os_string(),
+            unfiltered,
         }
     }
 
-    pub fn staging(&self) -> Result<Isolation> {
+    pub fn staging(&self, unfiltered: Vec<OsString>) -> Result<Isolation> {
         DirBuilder::new().mode(0o700).create(&self.dir)?;
         Ok(Isolation {
             index: self.index(),
             objects: self.dir.clone(),
             alternates: std::env::join_paths([object_directory(&self.task_dir), self.seed()])?,
+            unfiltered,
         })
     }
 

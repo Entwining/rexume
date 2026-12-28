@@ -256,7 +256,13 @@ fn the_last_record_is_found_across_read_blocks_and_not_in_an_unfinished_line() -
         last_record(file.path(), "\"mode\"", pick)?.as_deref(),
         Some("last")
     );
-    let none = transcript(&[&format!(r#"{{"other":"{pad}"}}"#)]);
+    let other = format!(r#"{{"other":"{pad}"}}"#);
+    let first = transcript(&[r#"{"mode":"first"}"#, &other, &other]);
+    assert_eq!(
+        last_record(first.path(), "\"mode\"", pick)?.as_deref(),
+        Some("first")
+    );
+    let none = transcript(&[&other]);
     assert_eq!(last_record(none.path(), "\"mode\"", pick)?, None);
     let dir = tempfile::tempdir()?;
     assert_eq!(

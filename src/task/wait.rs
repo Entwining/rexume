@@ -42,6 +42,7 @@ pub fn wait(
     state_dir: &Path,
     ids: &[String],
     mode: WaitMode,
+    results: bool,
     timeout: Duration,
     seen: Vec<String>,
 ) -> Result<(Value, Returned)> {
@@ -52,6 +53,10 @@ pub fn wait(
     ensure!(
         !single || ids.len() == 1,
         "choose --any or --all when waiting for multiple tasks"
+    );
+    ensure!(
+        !single || !results,
+        "--results goes with --any or --all; a wait for one task prints its result"
     );
     let mut unique = HashSet::new();
     for id in ids {
@@ -97,10 +102,29 @@ pub fn wait(
         }
         return Ok((task, returned));
     }
-    Ok((
-        json!({ "version": 1, "reason": returned, "tasks": tasks }),
-        returned,
-    ))
+    let summary = summary(&store, &caller.instance, &tasks, returned, results)?;
+    Ok((summary, returned))
+}
+
+fn summary(
+    store: &Store,
+    instance: &str,
+    tasks: &[Target],
+    returned: Returned,
+    results: bool,
+) -> Result<Value> {
+    let mut summary = json!({ "version": 1, "reason": returned, "tasks": tasks });
+    if results {
+        // Not an unfinished round, whose worker's record every wait would read again.
+        for (at, task) in tasks.iter().enumerate() {
+            if finished(&task.state) {
+                let round = Some(task.round);
+                summary["tasks"][at]["task"] =
+                    shown(store.conn(), store.dir(), instance, task.id, round)?;
+            }
+        }
+    }
+    Ok(summary)
 }
 
 #[derive(Serialize)]

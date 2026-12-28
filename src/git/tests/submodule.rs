@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use super::{git, repository, script, staged, untouched, write};
+use super::{git, repository, script, staged, untouched_losing, write};
 
 #[test]
 fn a_submodule_is_recorded_without_running_anything_in_it() -> Result<()> {
@@ -11,6 +11,8 @@ fn a_submodule_is_recorded_without_running_anything_in_it() -> Result<()> {
         "a later commit checked out behind --skip-worktree",
         "a later commit checked out, ignored by a deleted .gitmodules",
         "a later commit checked out, ignored by a .gitmodules only HEAD has",
+        "a later commit checked out, ignored by a .gitmodules deleted once listed",
+        "a later commit checked out, ignored by a .gitmodules only HEAD has, deleted once listed",
         "deleted",
         "emptied",
         "a split index",
@@ -30,6 +32,7 @@ fn a_submodule_is_recorded_without_running_anything_in_it() -> Result<()> {
         git(&repo, &["commit", "-qm", "submodule"])?;
         let sm = repo.join("sm");
         let marker = tools.path().join("ran");
+        let mut gone = None;
         match scenario {
             "changed" => write(&sm.join("a.txt"), "changed\n")?,
             "a later commit checked out" => {
@@ -46,10 +49,15 @@ fn a_submodule_is_recorded_without_running_anything_in_it() -> Result<()> {
                 let ignore = ["config", "-f", ".gitmodules", "submodule.sm.ignore", "all"];
                 git(&repo, &ignore)?;
                 git(&repo, &["commit", "-qam", "ignore"])?;
-                if ignored.ends_with("only HEAD has") {
+                if ignored.contains("only HEAD has") {
                     git(&repo, &["rm", "-q", "--cached", ".gitmodules"])?;
                 }
-                std::fs::remove_file(repo.join(".gitmodules"))?;
+                // Git reads the settings only as it stages the submodule.
+                if ignored.ends_with("once listed") {
+                    gone = Some(".gitmodules");
+                } else {
+                    std::fs::remove_file(repo.join(".gitmodules"))?;
+                }
                 write(&sm.join("a.txt"), "changed\n")?;
                 git(&sm, &["commit", "-qam", "later"])?;
             }
@@ -74,7 +82,7 @@ fn a_submodule_is_recorded_without_running_anything_in_it() -> Result<()> {
             }
         }
         write(&repo.join("a.txt"), "changed\n")?;
-        let (top, taken) = untouched(root.path(), &repo, state.path())?;
+        let (top, taken) = untouched_losing(root.path(), &repo, state.path(), gone)?;
         assert!(!marker.exists(), "{scenario}: the submodule's filter ran");
         let taken = staged(&top, taken)?;
         assert!(taken.is_ok(), "{scenario}: {taken:?}");

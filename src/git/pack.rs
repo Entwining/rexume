@@ -23,6 +23,7 @@ pub(super) fn pack(git: &mut Git, worktree: &Path, staged: &Isolation) -> Result
         index: staged.index.clone(),
         objects: staged.objects.join("packing"),
         alternates: staged.objects.clone().into_os_string(),
+        unfiltered: staged.unfiltered.clone(),
     };
     create_private_dir(&packing.objects)?;
     match write(git, worktree, &packing, &ids) {
@@ -44,7 +45,7 @@ fn write(git: &mut Git, worktree: &Path, packing: &Isolation, ids: &[String]) ->
     // Git reads the pack without the reverse index, which takes a block of its own.
     let config = ["pack.writeReverseIndex=false".into()];
     let command = Git::git(worktree, &config, Some(packing));
-    let ids = Stdio::from(list(ids)?);
+    let ids = Stdio::from(list(ids.iter().map(String::as_str))?);
     git.run(command, &["pack-objects", "-q", name], ids, false)?
         .check()
 }

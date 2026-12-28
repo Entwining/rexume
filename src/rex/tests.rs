@@ -152,3 +152,57 @@ fn reads_lua_lists_leniently() {
         [("block:a", None)]
     );
 }
+
+#[test]
+fn the_server_is_asked_who_it_is_once_per_listening_process() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let (socket, asked, answer) = (path("rex.sock"), path("asked"), path("answer"));
+    let body = format!(
+        "/bin/cat > /dev/null\necho >> {}\n/bin/cat {}",
+        quoted(&asked),
+        quoted(&answer)
+    );
+    let cli = Cli {
+        endpoint: format!("unix://{}", socket.display()),
+        ..fake_rex(dir.path(), &body)
+    };
+    let mut starts = 0;
+    let mut start = |instance: &str, pid: u32| {
+        // The earlier file stays, so the new one is another inode on every file system.
+        starts += 1;
+        let _ = std::fs::rename(&socket, path(&format!("earlier{starts}.sock")));
+        let status = json!({ "instance_id": instance, "host_id": "h1", "pid": pid });
+        std::fs::write(&answer, status.to_string()).unwrap();
+        UnixListener::bind(&socket).unwrap()
+    };
+    let instance = || cli.instance(dir.path()).unwrap().id;
+    let asked = || std::fs::read_to_string(&asked).unwrap().lines().count();
+
+    let first = start("i1", std::process::id());
+    assert_eq!(
+        (instance(), instance(), asked()),
+        ("i1".into(), "i1".into(), 1)
+    );
+    drop(first);
+    let second = start("i2", std::process::id());
+    assert_eq!(
+        (instance(), instance(), asked()),
+        ("i2".into(), "i2".into(), 2)
+    );
+    drop(second);
+    // A child another test is starting can hold the listener until it execs.
+    let closed = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(&socket).is_ok() {
+        assert!(Instant::now() < closed, "the listener stayed open");
+        std::thread::yield_now();
+    }
+    assert_eq!((instance(), asked()), ("i2".into(), 3));
+    let _held = start("i3", std::process::id() + 1);
+    assert_eq!(
+        (instance(), instance(), asked()),
+        ("i3".into(), "i3".into(), 5)
+    );
+}
