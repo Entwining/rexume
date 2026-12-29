@@ -73,6 +73,21 @@ fn apply(store: &mut Store, receipt: &Receipt) -> Result<()> {
 }
 
 #[test]
+fn prepare_defers_lookup_errors_but_rejects_a_known_result_directory_alias() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = executor_store(dir.path())?;
+    let root = dir.path().canonicalize()?;
+    let alias = root.join("out");
+    let mut plan = binding().plan;
+    plan.result_file = Some(alias.join("answer"));
+    receiver::check_result(store.conn(), &plan)?;
+    std::os::unix::fs::symlink(&root, &alias)?;
+    assert!(receiver::check_result(store.conn(), &plan).is_err());
+    plan.result_file = Some(root.join("answer"));
+    receiver::check_result(store.conn(), &plan)
+}
+
+#[test]
 fn proxy_and_backing_block_are_distinct_but_must_agree_on_the_process() -> Result<()> {
     let binding = binding();
     let list = json!({"blocks":[{"block_id":"block:proxy","host_id":"execution"}]});

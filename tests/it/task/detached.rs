@@ -13,7 +13,7 @@ fn pane_state(server: &Server, state: &Path, owner: &str, id: &str) -> String {
         .to_owned()
 }
 
-fn placements(server: &Server, session: &str) -> Vec<(String, String)> {
+pub(super) fn placements(server: &Server, session: &str) -> Vec<(String, String)> {
     let list = server.call("session.list_blocks", &json!({ "session_id": session }));
     let mut blocks: Vec<(String, String)> = list["blocks"]
         .as_array()

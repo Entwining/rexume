@@ -124,13 +124,22 @@ pub(super) fn check(conn: &Connection, binding: &Binding, server: &Server) -> Re
     Ok(())
 }
 
+pub(super) fn check_result(conn: &Connection, plan: &Plan) -> Result<()> {
+    let file = plan.result_file.as_deref();
+    crate::task::register::worker::refuse_shared_result(conn, file)?;
+    // Leave lookup errors to the launcher, which may have different filesystem access.
+    if let Some(path) = file
+        && matches!(executor::canonical_result_parent(path), Ok(false))
+    {
+        anyhow::bail!(executor::RESULT_FILE_HINT);
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(io: &UnixStream, plan: &Plan, gates: &Gates, store: &Store) -> Result<()> {
-    // Avoid creating a stopped pane for an existing conflict. The launcher
-    // checks again while reserving the path against concurrent starts.
-    if let Err(error) = crate::task::register::worker::refuse_shared_result(
-        store.conn(),
-        plan.result_file.as_deref(),
-    ) {
+    // Avoid a stopped pane. The launcher still checks the path and reserves
+    // it against concurrent starts.
+    if let Err(error) = check_result(store.conn(), plan) {
         send(io, &Err::<(), _>(error.to_string()))?;
         return Err(error);
     }
