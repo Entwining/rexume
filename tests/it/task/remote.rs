@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{Orchestration, WAIT, snapshot::git, task_command};
+use super::{Orchestration, WAIT, detached::placements, snapshot::git, task_command};
 use crate::common::{Daemon, REXUME, Server, query, rex_bin, wait_until};
 
 enum Scenario {
@@ -57,19 +57,33 @@ fn run_task(w: &Orchestration, args: &[&str]) -> Value {
     serde_json::from_slice::<Value>(&output.stdout).unwrap()
 }
 
-fn reject_duplicate(w: &Orchestration, scope: &str, spec: &[&str]) {
-    let mut args = vec!["start", "--key", "duplicate"];
+fn start_args<'a>(spec: &[&'a str], key: &'a str, file: &'a Path) -> Vec<&'a str> {
+    let path = file.to_str().unwrap();
+    let mut args = vec!["start", "--key", key, "--result-file", path];
     args.extend_from_slice(spec);
-    let output = invoke(w, &args);
+    args
+}
+
+fn reject_path(
+    w: &Orchestration,
+    scope: &str,
+    spec: &[&str],
+    key: &str,
+    file: &Path,
+    reason: &str,
+) {
+    let before = placements(&w.server, &w.session);
+    let output = invoke(w, &start_args(spec, key, file));
     let (status, error) = super::failure(&output);
     assert_eq!(status, Some(1), "{error}");
-    assert!(error.contains("still uses this result file"), "{error}");
+    assert_eq!(placements(&w.server, &w.session), before, "{error}");
+    assert!(error.contains(reason), "{error}");
     assert!(error.contains("no worker was started"), "{error}");
     assert!(
         error.contains(&format!("scope dismiss {scope} ")),
         "{error}"
     );
-    let lookup = run_task(w, &["lookup", "--key", "duplicate"]);
+    let lookup = run_task(w, &["lookup", "--key", key]);
     let id = lookup["id"].as_str().unwrap();
     run_task(w, &["scope", "dismiss", scope, id]);
 }
@@ -158,8 +172,6 @@ fn file_run(scenario: Scenario) {
         "--channel-session",
         session["session_id"].as_str().unwrap(),
         "--once",
-        "--result-file",
-        file.to_str().unwrap(),
         "--",
         "sh",
         "-c",
@@ -167,8 +179,12 @@ fn file_run(scenario: Scenario) {
            while [ ! -f ready ]; do sleep 0.05; done
            printf '%s' "$REX_BLOCK" > answer"#,
     ];
-    let mut args = vec!["start", "--key", "run"];
-    args.extend_from_slice(&spec);
+    if matches!(scenario, Scenario::Conflict) {
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        reject_path(&w, scope, &spec, "alias", &link.join("answer"), "pwd -P");
+    }
+    let args = start_args(&spec, "run", &file);
     if matches!(scenario, Scenario::RevisionChange) {
         return reject_changed_revision(&w, scope, &args, &repo);
     }
@@ -187,7 +203,8 @@ fn file_run(scenario: Scenario) {
                 .then_some(())
         });
     } else {
-        reject_duplicate(&w, scope, &spec);
+        let conflict = "still uses this result file";
+        reject_path(&w, scope, &spec, "duplicate", &file, conflict);
     }
     std::fs::write(repo.join("ready"), "").unwrap();
     let _restarted = disconnect.then(|| {

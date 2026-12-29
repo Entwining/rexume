@@ -1,5 +1,6 @@
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -178,6 +179,14 @@ fn check_process(binding: &Binding) -> Result<()> {
     Ok(())
 }
 
+pub(super) const RESULT_FILE_HINT: &str = "for --result-file, run `pwd -P` in an existing \
+    directory on the executor and append an unused filename to the physical path";
+
+pub(super) fn canonical_result_parent(path: &Path) -> Result<bool> {
+    let parent = path.parent().context("invalid result path")?;
+    Ok(path.is_absolute() && parent.canonicalize()? == parent)
+}
+
 fn check_directory(plan: &Plan) -> Result<()> {
     let cwd = std::env::current_dir()?;
     ensure!(
@@ -189,12 +198,10 @@ fn check_directory(plan: &Plan) -> Result<()> {
         "wrong Git revision on executor"
     );
     if let Some(path) = &plan.result_file {
-        let parent = path.parent().context("invalid result path")?;
         ensure!(
-            path.is_absolute()
-                && parent.canonicalize()? == parent
+            canonical_result_parent(path)?
                 && matches!(path.symlink_metadata(),Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-            "use an unused absolute result file in an existing executor directory"
+            RESULT_FILE_HINT
         );
     }
     Ok(())
