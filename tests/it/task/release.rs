@@ -88,7 +88,9 @@ fn a_batch_releases_only_when_every_worker_can_be_released() {
            VALUES ('n', 'b', 1, 'finished', 'pending', 2)",
     )
     .unwrap();
-    assert!(failure(&both()).1.contains("task b round 1"));
+    let (_, message) = failure(&both());
+    assert!(message.contains("task show b --round 1"), "{message}");
+    assert!(message.contains("task ack b --round 1"), "{message}");
     assert_eq!(changes(), Some(0));
     conn.execute("UPDATE notice SET state = 'superseded' WHERE id = 'n'", [])
         .unwrap();

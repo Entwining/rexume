@@ -235,7 +235,11 @@ The task commands run from the orchestrator's own Rex pane: they find the callin
 | `task cancel ID [--turn TURN] [--timeout SECONDS]` | Cancels the interactive worker's running turn without typing into its pane, by default the turn open now, and waits up to the timeout, 10 seconds by default, for the outcome ([Controls](#controls)). With `--turn` it never acts on another turn. The round ends as `cancelled` once the worker's record shows the turn cancelled. Fails once the task is released, and when the worker's record cannot be read. | `{version: 1, task_id, turn, state, ...}` |
 | `task release ID...` | Ends each task and acknowledges all its rounds, ends its blocked episode and drops any unsent unread notice. The daemon stops watching each worker and closes unused disposable panes, including those of non-interactive runs. IDs must be distinct. If any task fails validation, including for an unfinished round or unread turn, none of the releases take effect. | One ID returns `TASK`. Several return `{"version":1,"released":[ID,...]}` in argument order. |
 
-Release only tasks whose rounds you have handled. A batch refuses a pending finished notice. Collect the round with `task wait` or acknowledge it with `task ack` if you already read it with `task show`. Rexume records all releases in one transaction before taking any outstanding snapshots or printing the reply. If the reply is lost or a later step fails, check `released_at` and `acked_at` in `task list`.
+Release only tasks whose rounds you have handled. A batch refuses a pending finished notice. Read the named round with `task show ID --round N`, then acknowledge it with `task ack ID --round N`.
+
+A worker can finish a turn after the command last reads its record. The batch also checks for unread turns the daemon reported before the transaction. If neither saw the turn, release can succeed and `task next` can no longer collect it.
+
+Rexume records all releases in one transaction before taking any outstanding snapshots or printing the reply. If the reply is lost or a later step fails, check `released_at` and `acked_at` in `task list`.
 
 Use `--once` only for a detached `--result-file` run whose successful exit and saved result complete the assignment. It releases the worker on success and leaves the result unacknowledged. Read and acknowledge it even if the pane has closed. Failure, a missing result or `task keep` prevents automatic release. A one-shot worker cannot delegate.
 

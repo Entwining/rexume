@@ -136,7 +136,7 @@ pub(super) fn check_batch_release(tx: &Transaction, id: &str) -> Result<()> {
     )?;
     if let Some(round) = pending {
         anyhow::bail!(
-            "task {id} round {round} has a pending result; collect it with `task wait` or acknowledge it with `task ack` after reading it"
+            "task {id} round {round} has a pending result. Read it with `task show {id} --round {round}`, then run `task ack {id} --round {round}`"
         );
     }
     if unread {
