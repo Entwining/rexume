@@ -2,9 +2,8 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use super::{
-    Dirs, Outcome, file::remove_empty_dir, remove_file, remove_file_and_dir, skill, write,
-};
+use super::file::{physical, remove_empty_dir};
+use super::{Dirs, Outcome, refresh_file, remove_file, remove_file_and_dir, skill, write};
 use crate::skill::STUB;
 
 const MANIFEST: &str = r#"{"name":"rexume","description":"Written by rexume install"}
@@ -53,7 +52,7 @@ fn conflict(dir: &Path) -> Result<Option<Outcome>> {
 }
 
 pub(super) fn install(dirs: &Dirs) -> Result<Outcome> {
-    if !dirs.home.join(".gemini/antigravity-cli").is_dir() {
+    if !dirs.agy.usable().is_ok_and(Path::is_dir) {
         return Ok((
             "skipped",
             Some("`~/.gemini/antigravity-cli` does not exist".into()),
@@ -63,12 +62,13 @@ pub(super) fn install(dirs: &Dirs) -> Result<Outcome> {
     if let Some(kept) = conflict(&dir)? {
         return Ok(kept);
     }
-    let skill = write(&dir.join(SKILL), STUB.as_bytes())?;
+    // An upgrade may still have just the plugin copy if the shared skill was removed.
+    let skill = refresh_file(&dir.join(SKILL), STUB.as_bytes(), skill::is_ours)?;
     let hooks = write(&dir.join("hooks.json"), HOOKS.as_bytes())?;
     let manifest = write(&dir.join("plugin.json"), MANIFEST.as_bytes())?;
     let result = if manifest == "created" {
         "created"
-    } else if [manifest, hooks, skill] == ["unchanged"; 3] {
+    } else if manifest == "unchanged" && hooks == "unchanged" && skill != "updated" {
         "unchanged"
     } else {
         "updated"
@@ -84,15 +84,33 @@ pub(super) fn refresh(dirs: &Dirs, create: bool) -> Result<&'static str> {
     Ok(install(dirs)?.0)
 }
 
+pub(super) fn remove_duplicate(dirs: &Dirs) -> Result<()> {
+    let dir = dirs.home.join(PLUGIN);
+    if dir.join(SKILL).is_file() && dir.join("plugin.json").is_file() && conflict(&dir)?.is_none() {
+        remove_stub(dirs, &dir)?;
+    }
+    Ok(())
+}
+
+fn remove_stub(dirs: &Dirs, dir: &Path) -> Result<Outcome> {
+    let path = dir.join(SKILL);
+    // Only the shared skill's uninstaller knows which other agents still read this file.
+    if path.is_file() && physical(&path)? == physical(&dirs.home.join(".agents").join(SKILL))? {
+        return Ok(("kept", Some("shared skill".into())));
+    }
+    let stub = remove_file_and_dir(&path, skill::is_ours)?;
+    if stub.0 == "removed" {
+        remove_empty_dir(&dir.join("skills"))?;
+    }
+    Ok(stub)
+}
+
 pub(super) fn uninstall(dirs: &Dirs) -> Result<Outcome> {
     let dir = dirs.home.join(PLUGIN);
     if let Some(kept) = conflict(&dir)? {
         return Ok(kept);
     }
-    let stub = remove_file_and_dir(&dir.join(SKILL), skill::is_ours)?;
-    if stub.0 == "removed" {
-        remove_empty_dir(&dir.join("skills"))?;
-    }
+    let stub = remove_stub(dirs, &dir)?;
     let hooks = remove_file(&dir.join("hooks.json"), ours)?;
     let manifest = remove_file_and_dir(&dir.join("plugin.json"), ours)?;
     Ok([manifest, hooks, stub]
@@ -117,7 +135,7 @@ mod tests {
         std::fs::write(&user, "{}")?;
         assert_eq!(install(&dirs)?.0, "created");
         assert_eq!(install(&dirs)?.0, "unchanged");
-        assert_eq!(std::fs::read_to_string(dir.join(SKILL))?, STUB);
+        assert!(!dir.join(SKILL).exists());
         std::fs::write(dir.join("hooks.json"), HOOKS.replace("timeout", "old"))?;
         assert_eq!(install(&dirs)?.0, "updated");
         std::fs::write(dir.join("hooks.json"), "{}")?;

@@ -14,26 +14,26 @@ Read each topic before its first action with `rexume skill show TOPIC`, the same
 
 ## Find the target
 
-`rex whoami --json` reports `session_id` and `block_id` only while the inherited `REX_BLOCK` still resolves; it cannot discover a pane whose ID has changed. When a saved session or block no longer resolves, re-list current sessions and blocks and verify any candidate restored agent by its native conversation ID and task state before declaring it lost or starting a replacement. If the match remains uncertain, report that without redispatching the same work.
+`rex whoami --json` reports `session_id` and `block_id` only while `REX_BLOCK` resolves. It cannot find a changed ID. For a stale session or pane, list sessions and blocks again. Match a restored agent by native conversation ID and task state before declaring it lost or starting a replacement. Report uncertainty without redispatching.
 
-When your startup context says Rex can't tell which pane you're in, or current caller IDs cannot otherwise be verified, treat this agent as outside a Rex terminal. In the first case `REX_BLOCK` and `rex whoami` still name a pane, but it may be another agent's, and task commands run from there would act for that pane's conversation instead of yours. There, with no named or matching session, create one labelled for the task when you launch its first program, as "Launch" shows; the user sees that work only in the Rex app, so report the session's label, and show it with `session.select` only when the user asks.
+Treat yourself as outside Rex if you cannot verify the caller IDs or startup says Rex cannot identify your pane. Even a resolving `REX_BLOCK` and `rex whoami` can then point to another agent and act on its tasks.
 
-Inspect with `--autostart=false` so that probing for an absent server does not start one. Each `--json` listing is an object holding its array: `rex ls` in `.sessions`, `rex window ls` in `.windows`, `rex block ls` in `.blocks`, `rex client ls` in `.clients`, and `rex hosts` in `.hosts`.
+Inspect with `--autostart=false` to avoid starting a server. Read `rex ls --json` in `.sessions`, `window ls` in `.windows`, `block ls` in `.blocks` and `client ls` in `.clients`. A client selects a screen (`-C`). For execution (`-S`), use the full host label from `rex hosts --json` at `.hosts[].host.label` or `rex hosts check --json` at `.hosts[].label`.
 
 ## Read from another host
 
-For a short command on another host whose output only you need, such as reading a file, a version, or `git status`, call Lua's `rex.exec.session` in one `rex do` instead of opening a pane. Rex runs the command on the host of the session `-s` names, in a terminal it places in no window and removes when the command exits or times out, and replies with `code`, `ok`, and `output`, which holds stdout and stderr together:
+For a short remote read only you need, such as `git status` or a version check, use `rex.exec.session` in one `rex do`. Rex runs it on the session's host in a terminal outside all windows, then removes the terminal on exit or timeout. `output` combines stdout and stderr.
 
 ```sh
 jq -n --arg cwd '<directory on the host>' '{cwd: $cwd, argv: $ARGS.positional}' \
   --args -- <program> [args...] |
-  rex -S '<host>' do -s <session> --args - --json \
+  rex --autostart=false -S '<host>' do -s <session> --args - --json \
     -e 'return assert(rex.exec.session(rex.args.argv, {cwd = rex.args.cwd, timeout = 20}))'
 ```
 
-`rex do` exits 0 whenever the command ran, so check `.ok` and `.code`. Keep `assert` to get Rex's error instead of `null` if the command cannot run. Pass a shell script as `sh -c '<script>'`. Set `timeout` in seconds above the expected duration. On timeout Rex stops the command and returns `timed_out: true`. Other replies omit that field. Keep the output bounded, as with `git log -n 20`. When it exceeds the terminal's scrollback, `output` loses its start without warning. Copy large files with `rex cp` instead.
+`rex do` can exit 0 when the inner command fails. Check `.ok` and `.code`. Keep `assert` for a Rex error instead of `null` if the command cannot run. Pass scripts as `sh -c '<script>'`. Set `timeout` in seconds above the expected duration. Only on timeout does Rex stop the command and return `timed_out: true`. Bound output (`git log -n 20`), since scrollback silently drops the start. Use `rex cp` for large files only with permission to transfer them.
 
-With `-S`, `-s` must name a session on that host, and the script cannot create one for itself. Use a session this task already has there; otherwise borrow any session `rex -S '<host>' ls --json` lists, since the command leaves nothing in it. Only when the host lists none, create one with `rex -S '<host>' api call session.create '{"label":"<purpose>"}'`, which opens no tab, and close it with `rex -S '<host>' kill <session>` once the lookups are done.
+Use `-s` with a session on the `-S` host. The script cannot create its own. Prefer this task's session, otherwise borrow one from `rex --autostart=false -S '<host>' ls --json`. Only if none exist, use `rex -S '<host>' api call session.create '{"label":"<purpose>"}'` (no tab). Close only the session you created with `rex -S '<host>' kill <session>` after the lookups.
 
 ## Label and place work
 
@@ -46,6 +46,8 @@ Start workers detached in the current Rex session, including named participants 
 An agent participant's label names its runtime and model, and its role when siblings share them, such as `Pi DeepSeek reviewer`, so the user can tell panes apart without remembering their launch order. Update these labels within that scope once they no longer match the work, with `rex block rename -s <session> <block> '<participant>'` for a pane, unless the user has taken that resource over.
 
 ## Launch
+
+Outside Rex, with no named or matching session, create one labelled for the task when launching its first program. The user sees it only in the Rex app. Report the label and use `session.select` only on request.
 
 Name the session before the first launch. Run `rexume task start --key <unique-key> --title '<participant>' --interactive -- <program> [args...]`. Use `--result-file <unused-absolute-path>` instead for a run that writes its answer there. Add `--once` if its successful exit and saved file end the assignment. Use `--cwd <directory>` for a different checkout, `--keep-pane` for a terminal the user will keep, and `--tab '<purpose>'` for a visible worker. Rexume registers it and tries to mute a new worker tab before launch. Save `id` for task commands and `worker` for Rex. After a lost reply, check `rexume task lookup --key <key>`. Inspect a reserved task and its pane before attempting any replacement.
 

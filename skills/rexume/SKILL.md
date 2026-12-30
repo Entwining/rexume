@@ -4,8 +4,8 @@ description: Orchestrate visible terminal work in Rex, the terminal multiplexer 
 ---
 <!-- Written by `rexume install`, which keeps it current; `rexume uninstall` removes it. -->
 
-Run `rexume skill show` on its own and read the entire result before requesting Rex's guide. In Codex Code Mode, use a separate `functions.exec` call for each guide because commands in one call share an output limit. If either guide is truncated, read the missing parts before using Rex.
+Run `rexume skill show inspect` for lookups only (Rex state, terminal output or a short remote read). For everything else, including worker results, go straight to `rexume skill show`.
 
-Follow the guide printed by the installed Rexume. It describes that version's commands and tells you which `rexume skill show TOPIC` to run before each action.
+Read it in full before requesting Rex's guide. In Codex Code Mode, give each guide its own `functions.exec` call to avoid a shared output limit. Finish any truncated guide before using Rex.
 
 If `rexume` is not found, Rexume is no longer installed: orchestrate with Rex's own guide alone.

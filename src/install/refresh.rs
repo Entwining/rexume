@@ -137,36 +137,84 @@ mod tests {
             home.refresh()?,
             [
                 ("agy plugin", "created"),
+                ("skill stub in `~/.agents/skills`", "created"),
                 ("record of integrations", "unchanged")
             ]
         );
         assert!(home.path(AGY).exists());
-        assert!(!home.path(PI).exists() && !home.path(STUB).exists());
+        assert!(!home.path(PI).exists());
+        assert_eq!(
+            std::fs::read_to_string(home.path(STUB))?,
+            crate::skill::STUB
+        );
 
         std::fs::remove_dir_all(home.path(".gemini/config/plugins/rexume"))?;
+        std::fs::remove_file(home.path(STUB))?;
         assert_eq!(home.refresh()?, [], "a removed plugin is not written back");
-        assert!(!home.path(AGY).exists());
+        assert!(!home.path(AGY).exists() && !home.path(STUB).exists());
         Ok(())
     }
 
     #[test]
     fn an_agent_set_up_after_install_gets_its_extension_and_stub_once() -> Result<()> {
-        let home = Home::new(&[".gemini/antigravity-cli"])?;
-        home.install(&[Agent::Agy])?;
+        let home = Home::new(&[".omp/agent"])?;
+        home.install(&[Agent::Omp])?;
         std::fs::create_dir_all(home.path(".pi/agent"))?;
         assert_eq!(
             home.refresh()?,
             [
                 ("Pi extension", "created"),
-                ("agy plugin", "unchanged"),
+                ("omp extension", "unchanged"),
                 ("skill stub in `~/.agents/skills`", "created"),
                 ("record of integrations", "unchanged"),
             ]
         );
         std::fs::remove_file(home.path(PI))?;
         std::fs::remove_file(home.path(STUB))?;
-        assert_eq!(home.refresh()?, [("agy plugin", "unchanged")]);
+        assert_eq!(home.refresh()?, [("omp extension", "unchanged")]);
         assert!(!home.path(PI).exists() && !home.path(STUB).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn agy_keeps_one_current_skill_across_upgrades_and_partial_uninstalls() -> Result<()> {
+        let home = Home::new(&[".gemini/antigravity-cli"])?;
+        home.install(&[Agent::Agy])?;
+        let old = home.path(".gemini/config/plugins/rexume/skills/rexume/SKILL.md");
+        std::fs::create_dir_all(old.parent().unwrap())?;
+        std::fs::remove_file(home.path(STUB))?;
+        std::fs::write(&old, "<!-- Written by `rexume install`, old -->")?;
+        home.refresh()?;
+        assert!(!home.path(STUB).exists());
+        assert_eq!(std::fs::read_to_string(&old)?, crate::skill::STUB);
+
+        std::fs::create_dir_all(home.path(".pi/agent"))?;
+        home.refresh()?;
+        assert!(!old.exists() && agy::installed(&home.dirs())?);
+        uninstall(&home.dirs(), "", &[Agent::Pi], &home.state())?;
+        assert_eq!(
+            std::fs::read_to_string(home.path(STUB))?,
+            crate::skill::STUB
+        );
+        uninstall(&home.dirs(), "", &[Agent::Agy], &home.state())?;
+        home.refresh()?;
+        assert!(!home.path(STUB).exists() && !home.path(AGY).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn removing_agy_keeps_a_linked_skill_that_pi_reads() -> Result<()> {
+        let home = Home::new(&[".pi/agent", ".gemini/antigravity-cli", ".agents"])?;
+        let skills = home.path(".gemini/config/plugins/rexume/skills");
+        std::fs::create_dir_all(&skills)?;
+        std::os::unix::fs::symlink(&skills, home.path(".agents/skills"))?;
+        home.install(&[Agent::Pi, Agent::Agy])?;
+        home.refresh()?;
+        uninstall(&home.dirs(), "", &[Agent::Agy], &home.state())?;
+        assert_eq!(
+            std::fs::read_to_string(home.path(STUB))?,
+            crate::skill::STUB
+        );
         Ok(())
     }
 
