@@ -139,8 +139,19 @@ pub fn release(state_dir: &Path, ids: &[String]) -> Result<Value> {
     for id in ids {
         owned(store.conn(), id, &caller)?;
         settled_controls(store.conn(), store.dir(), id)?;
-        workers.push((id, turns(store.conn(), store.dir(), id)?));
+        workers.push((id.as_str(), turns(store.conn(), store.dir(), id)?));
     }
+    release_workers(&mut store, workers)?;
+    for id in ids {
+        snapshot::after(&mut store, id)?;
+    }
+    if let [id] = ids {
+        return shown(store.conn(), store.dir(), &caller.instance, id, None);
+    }
+    Ok(serde_json::json!({"version": super::VERSION, "released": ids}))
+}
+
+fn release_workers(store: &mut Store, mut workers: Vec<(&str, Option<Tracker>)>) -> Result<()> {
     // Catch turns appended while later workers' records were being read.
     if let Some((_, earlier)) = workers.split_last_mut() {
         for (id, record) in earlier {
@@ -158,7 +169,7 @@ pub fn release(state_dir: &Path, ids: &[String]) -> Result<Value> {
         if let Some(count @ 1..) = record.as_ref().map(Tracker::unread) {
             bail!("task {id} has unread turns ({count}); take them with `task next` first");
         }
-        if ids.len() > 1 {
+        if workers.len() > 1 {
             notice::check_batch_release(&tx, id)?;
         }
         can_release(&tx, id, record.as_ref(), true)?;
@@ -167,13 +178,7 @@ pub fn release(state_dir: &Path, ids: &[String]) -> Result<Value> {
         release_task(&tx, id, record.as_ref().map_or(&[], Tracker::resolutions))?;
     }
     tx.commit()?;
-    for id in ids {
-        snapshot::after(&mut store, id)?;
-    }
-    if let [id] = ids {
-        return shown(store.conn(), store.dir(), &caller.instance, id, None);
-    }
-    Ok(serde_json::json!({"version": super::VERSION, "released": ids}))
+    Ok(())
 }
 
 /// `resolutions`: how requests ended by the worker's record, which nothing reads after the release.

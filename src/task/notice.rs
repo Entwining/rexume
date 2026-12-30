@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use anyhow::Result;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 
 use super::OPEN;
 use super::blocked::OPEN_EPISODE;
@@ -125,8 +125,8 @@ pub(super) fn supersede_blocked(tx: &Transaction, id: &str, note: &str, now: i64
 
 /// A batch returns no results. Do not take a finished notice the owner has yet to
 /// collect, or discard a turn the daemon saw after the command read the record.
-pub(super) fn check_batch_release(tx: &Transaction, id: &str) -> Result<()> {
-    let (pending, unread): (Option<i64>, bool) = tx.query_row(
+pub(super) fn check_batch_release(conn: &Connection, id: &str) -> Result<()> {
+    let (pending, unread): (Option<i64>, bool) = conn.query_row(
         &format!("SELECT
             (SELECT MIN(n.round) FROM notice n WHERE n.task_id = t.id AND {FINISHED} AND n.state = 'pending'),
             EXISTS (SELECT 1 FROM notice n WHERE n.task_id = t.id
