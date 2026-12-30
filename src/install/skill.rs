@@ -1,11 +1,10 @@
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::dirs::Dir;
 use super::file::physical;
-use super::{Agent, Dirs, Outcome, remove_file_and_dir, write};
+use super::{Agent, Dirs, Outcome, agy, refresh_file, remove_file_and_dir, write};
 use crate::skill::STUB;
 
 const WRITTEN_BY: &str = "<!-- Written by `rexume install`";
@@ -27,6 +26,7 @@ const TARGETS: [Target; 2] = [
                 (Agent::Codex, &dirs.codex),
                 (Agent::Pi, &dirs.pi),
                 (Agent::Opencode, &dirs.opencode),
+                (Agent::Agy, &dirs.agy),
             ]
         },
     },
@@ -74,21 +74,6 @@ fn each<T: Clone>(
     ])
 }
 
-/// Writes the stub at `path` unless a skill install did not write is there.
-fn write_stub(path: &Path) -> Result<Outcome> {
-    match std::fs::read_to_string(path) {
-        Ok(text) if !is_ours(&text) => {
-            return Ok(("kept", Some("not written by install".to_owned())));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(e).with_context(|| format!("failed to read `{}`", path.display()));
-        }
-    }
-    Ok((write(path, STUB.as_bytes())?, None))
-}
-
 /// `left` is why install leaves an agent alone, if it does. A stub is written when one of the
 /// others that read it is set up.
 pub(super) fn install(
@@ -111,23 +96,32 @@ fn install_where(
             return Ok(("absent", None));
         }
         let mut notes = Vec::new();
-        let mut runtimes = Vec::new();
+        let mut active = Vec::new();
+        let mut missing = Vec::new();
+        let mut blocked = Vec::new();
         for (agent, dir) in targets.iter().flat_map(|t| (t.runtimes)(dirs)) {
-            match left(agent) {
-                Some(note) => notes.push(note),
-                None => runtimes.push(dir.usable()),
+            if let Some(note) = left(agent) {
+                notes.push(note);
+                continue;
+            }
+            match dir.usable() {
+                Ok(path) if path.is_dir() => active.push(agent),
+                Ok(path) => missing.push(format!("`{}`", dirs.show(path))),
+                Err(note) => blocked.push(note),
             }
         }
-        if runtimes.iter().flatten().any(|r| r.is_dir()) {
-            return write_stub(path);
+        if !active.is_empty() {
+            let outcome = match refresh_file(path, STUB.as_bytes(), is_ours)? {
+                "kept" => return Ok(("kept", Some("not written by install".to_owned()))),
+                "absent" => write(path, STUB.as_bytes())?,
+                status => status,
+            };
+            if active.contains(&Agent::Agy) {
+                agy::remove_duplicate(dirs)?;
+            }
+            return Ok((outcome, None));
         }
-        let missing: Vec<String> = runtimes
-            .iter()
-            .flatten()
-            .map(|r| format!("`{}`", dirs.show(r)))
-            .collect();
         let missing = (!missing.is_empty()).then(|| format!("no {}", missing.join(" or ")));
-        let blocked = runtimes.iter().filter_map(|r| r.as_ref().err().cloned());
         notes.dedup();
         let note: Vec<String> = missing.into_iter().chain(blocked).chain(notes).collect();
         Ok(("skipped", Some(note.join("; "))))
@@ -296,7 +290,9 @@ mod tests {
             (outcome, note.as_deref()),
             (
                 "skipped",
-                Some("no `~/.codex` or `~/.pi/agent` or `~/.config/opencode`")
+                Some(
+                    "no `~/.codex` or `~/.pi/agent` or `~/.config/opencode` or `~/.gemini/antigravity-cli`"
+                )
             )
         );
         assert!(!agents.exists());

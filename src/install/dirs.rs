@@ -85,6 +85,7 @@ pub struct Dirs {
     pub omp: Dir,
     /// `OPENCODE_CONFIG_DIR`, else `opencode` in the XDG configuration directory.
     pub opencode: Dir,
+    pub agy: Dir,
     vars: Vec<(&'static str, OsString)>,
 }
 
@@ -144,6 +145,7 @@ impl Dirs {
             pi,
             omp: Dir::at(home.join(".omp/agent")),
             opencode,
+            agy: Dir::at(home.join(".gemini/antigravity-cli")),
             vars,
         }
     }
