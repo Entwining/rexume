@@ -141,11 +141,25 @@ pub fn release(state_dir: &Path, ids: &[String]) -> Result<Value> {
         settled_controls(store.conn(), store.dir(), id)?;
         workers.push((id, turns(store.conn(), store.dir(), id)?));
     }
+    // Catch turns appended while later workers' records were being read.
+    if let Some((_, earlier)) = workers.split_last_mut() {
+        for (id, record) in earlier {
+            if let Some(record) = record {
+                record.update()?;
+                if record.replaced() {
+                    bail!("task {id} changed records during release; check it again");
+                }
+            }
+        }
+    }
     let tx = store.write()?;
     for (id, record) in &workers {
         latest_finished(&tx, id)?;
         if let Some(count @ 1..) = record.as_ref().map(Tracker::unread) {
             bail!("task {id} has unread turns ({count}); take them with `task next` first");
+        }
+        if ids.len() > 1 {
+            notice::check_batch_release(&tx, id)?;
         }
         can_release(&tx, id, record.as_ref(), true)?;
     }

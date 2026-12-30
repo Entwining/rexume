@@ -1,6 +1,6 @@
-## Added
+## New
 
-- After reading several workers' results, run `rexume task release ID1 ID2` to acknowledge their rounds and release them together. The command prints just the IDs for multiple workers and keeps the full reply for one.
+- After collecting several workers' results with `task wait`, run `rexume task release ID1 ID2` to acknowledge their rounds and release them together. The command prints just the IDs for multiple workers and keeps the full reply for one.
 
 ## Fixed
 

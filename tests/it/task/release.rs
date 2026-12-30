@@ -83,6 +83,15 @@ fn a_batch_releases_only_when_every_worker_can_be_released() {
             .contains("given twice")
     );
     assert_eq!(changes(), Some(0));
+    conn.execute_batch(
+        "INSERT INTO notice (id, task_id, round, kind, state, created_at)
+           VALUES ('n', 'b', 1, 'finished', 'pending', 2)",
+    )
+    .unwrap();
+    assert!(failure(&both()).1.contains("task b round 1"));
+    assert_eq!(changes(), Some(0));
+    conn.execute("UPDATE notice SET state = 'superseded' WHERE id = 'n'", [])
+        .unwrap();
     let output = both();
     assert_eq!(failure(&output), (Some(0), String::new()));
     assert_eq!(

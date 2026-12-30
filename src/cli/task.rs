@@ -230,7 +230,8 @@ pub(super) enum Command {
     Cancel(control::Cancel),
     /// Release workers and acknowledge all their rounds
     ///
-    /// Read the results first. If any task has unfinished rounds or unread turns, none are
+    /// Collect results first. A batch refuses pending finished notices.
+    /// If any task has unfinished rounds or unread turns, none are
     /// released. The daemon closes unused disposable panes. A released task starts no more rounds.
     Release {
         /// One task ID for a full reply, or several distinct IDs for a list of released IDs

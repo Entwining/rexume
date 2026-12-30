@@ -49,7 +49,7 @@ An agent participant's label names its runtime and model, and its role when sibl
 
 Name the session before the first launch. Run `rexume task start --key <unique-key> --title '<participant>' --interactive -- <program> [args...]`. Use `--result-file <unused-absolute-path>` instead for a run that writes its answer there. Add `--once` if its successful exit and saved file end the assignment. Use `--cwd <directory>` for a different checkout, `--keep-pane` for a terminal the user will keep, and `--tab '<purpose>'` for a visible worker. Rexume registers it and tries to mute a new worker tab before launch. Save `id` for task commands and `worker` for Rex. After a lost reply, check `rexume task lookup --key <key>`. Inspect a reserved task and its pane before attempting any replacement.
 
-For independent assignments, issue each `task start` before the first wait. Give each worker its own key and, for file results, its own path. Use `task wait` with their IDs and `--any --results` to start the next step as soon as its input arrives.
+Start independent assignments before the first wait so workers can run in parallel. As each result arrives, start the work it unblocks.
 
 For a worker on a paired machine, check the remote requirements in `rexume skill show task` before launching. Verify the checkout, any local edits it needs and the requested account. Use an existing transport session with `task start --host`. If the route is unavailable, report that before changing the account or creating a separate workspace.
 
@@ -104,7 +104,7 @@ For several tasks, run `rexume task wait <id> <id> --any --results` to act on th
 
 A single `task wait <id>` returns the round directly. Interactive results come from the worker's own record. For both kinds of wait, check `round` and `state`. Read the full `result` for `completed` even without a conversation ID, or `note` if the round ended without a result. After a finished notice or truncated output, use `rexume task show <id> --round <n>`. Save long JSON in the task's temporary directory and read it in parts.
 
-After reading, acknowledge the round with `rexume task ack <id> --round <n>`. If you have handled every round and are done with the worker, use `rexume task release <id>` instead. Release several such workers together with `rexume task release <id> <id>` to avoid printing their results again.
+After reading, acknowledge the round with `rexume task ack <id> --round <n>`. If you have handled every round and are done with the worker, use `rexume task release <id>` instead. After collecting several such workers with `task wait`, release them together with `rexume task release <id> <id>` to avoid printing their results again. A pending finished notice stops the whole batch.
 
 To find a conversation after the pane closes, use `worker_conversation` for a matched local worker or `remote.host` and `remote.native_id` for a remote interactive worker once reported. Remote file runs have no recorded conversation ID.
 
