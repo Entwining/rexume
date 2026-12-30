@@ -3,11 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 use crate::common::rexume;
 
-/// No daemon runs, so only the command can save the answer.
-#[test]
-fn a_release_saves_the_answer_to_the_request_its_worker_waited_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("state");
+fn owner(dir: &Path) -> std::path::PathBuf {
+    let state = dir.join("state");
     let state_arg = state.to_string_lossy();
     // It creates the database before it finds that it runs outside a pane.
     rexume(&["task", "list", "--state-dir", &state_arg], &[], "");
@@ -17,8 +14,98 @@ fn a_release_saves_the_answer_to_the_request_its_worker_waited_on() {
                  VALUES ('claude', 'owner', 1, 0), ('claude', 'worker', 1, 0);
                INSERT INTO live (instance_id, live_id, lineage) VALUES ('i1', 'block:o', 'o');
                INSERT INTO occupant (block_lineage, runtime, native_id, pid, reported_at)
-                 VALUES ('o', 'claude', 'owner', 1, 0);
-               INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage,
+                 VALUES ('o', 'claude', 'owner', 1, 0);"#,
+        )
+        .unwrap();
+    let rex = dir.join("rex");
+    std::fs::write(
+        &rex,
+        "#!/bin/sh\ncat >/dev/null\necho '{\"instance_id\":\"i1\"}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    state
+}
+
+fn release(dir: &Path, ids: &[&str]) -> Output {
+    let state = dir.join("state");
+    let mut args = vec!["task", "--state-dir", state.to_str().unwrap(), "release"];
+    args.extend_from_slice(ids);
+    rexume(
+        &args,
+        &[
+            ("REX_BLOCK", "block:o"),
+            ("REX_SERVER", "unix:///stand-in"),
+            ("PATH", &format!("{}:/usr/bin:/bin", dir.display())),
+        ],
+        "",
+    )
+}
+
+#[test]
+fn a_batch_releases_only_when_every_worker_can_be_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = owner(dir.path());
+    let conn = db(&state);
+    conn.execute_batch(
+        "INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage, keep_pane, created_at)
+         VALUES ('a', 'first', 'claude', 'owner', 'wa', 0, 0),
+                ('b', 'second', 'claude', 'owner', 'wb', 1, 0);
+         INSERT INTO task_round (task_id, round, state, created_at, finished_at, result_ref, result)
+         VALUES ('a', 1, 'completed', 0, 1, 'ref', 'already read'),
+                ('b', 1, 'running', 0, NULL, NULL, NULL);",
+    )
+    .unwrap();
+    let both = || release(dir.path(), &["a", "b"]);
+    let (code, message) = failure(&both());
+    assert_eq!(code, Some(1));
+    assert!(message.contains("task b is running"), "{message}");
+    let changes = || {
+        query::<i64>(
+            &state,
+            "SELECT count(t.released_at) + count(r.acked_at)
+             FROM task t JOIN task_round r ON t.id = r.task_id",
+        )
+    };
+    assert_eq!(changes(), Some(0));
+    conn.execute(
+        "UPDATE task_round SET state = 'failed', finished_at = 2 WHERE task_id = 'b'",
+        [],
+    )
+    .unwrap();
+    let held = std::fs::File::open(state.join("task-locks/b")).unwrap();
+    held.lock_shared().unwrap();
+    assert!(failure(&both()).1.contains("task b is busy"));
+    drop(held);
+    assert!(
+        failure(&release(dir.path(), &["a", "a"]))
+            .1
+            .contains("given twice")
+    );
+    assert_eq!(changes(), Some(0));
+    let output = both();
+    assert_eq!(failure(&output), (Some(0), String::new()));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"version":1, "released":["a", "b"]})
+    );
+    assert_eq!(changes(), Some(4));
+    assert_eq!(both().stdout, output.stdout);
+    let single = release(dir.path(), &["a"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&single.stdout).unwrap()["result"],
+        "already read"
+    );
+}
+
+/// No daemon runs, so only the command can save the answer.
+#[test]
+fn a_release_saves_the_answer_to_the_request_its_worker_waited_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = owner(dir.path());
+    db(&state)
+        .execute_batch(
+            r#"INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage,
                    worker_runtime, worker_native_id, keep_pane, created_at)
                  VALUES ('t', 'review', 'claude', 'owner', 'w', 'claude', 'worker', 0, 0);
                INSERT INTO task_round (task_id, round, state, created_at, finished_at)
@@ -36,23 +123,7 @@ fn a_release_saves_the_answer_to_the_request_its_worker_waited_on() {
 "#,
     )
     .unwrap();
-    let rex = dir.path().join("rex");
-    std::fs::write(
-        &rex,
-        "#!/bin/sh\ncat >/dev/null\necho '{\"instance_id\":\"i1\"}'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&rex, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let output = rexume(
-        &["task", "release", "t", "--state-dir", &state_arg],
-        &[
-            ("REX_BLOCK", "block:o"),
-            ("REX_SERVER", "unix:///stand-in"),
-            ("PATH", &format!("{}:/usr/bin:/bin", dir.path().display())),
-        ],
-        "",
-    );
+    let output = release(dir.path(), &["t"]);
     assert_eq!(failure(&output), (Some(0), String::new()));
     let saved: Option<String> = query(
         &state,

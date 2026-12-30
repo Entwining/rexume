@@ -16,6 +16,10 @@ pub(super) fn acquire(command: &Command, dir: &Path) -> Result<Vec<Lock>> {
         | Command::Lookup { .. }
         | Command::List => return Ok(Vec::new()),
         Command::Wait { ids, .. } => ids.as_slice(),
+        Command::Release { ids } => {
+            crate::task::distinct_ids(ids)?;
+            ids.as_slice()
+        }
         Command::Handoff { task, .. }
         | Command::Keep(task)
         | Command::Show { task, .. }
@@ -25,10 +29,9 @@ pub(super) fn acquire(command: &Command, dir: &Path) -> Result<Vec<Lock>> {
         | Command::Ack { task, .. }
         | Command::Abandon { task, .. }
         | Command::Answer(control::Answer { task, .. })
-        | Command::Cancel(control::Cancel { task, .. })
-        | Command::Release(task) => std::slice::from_ref(&task.id),
+        | Command::Cancel(control::Cancel { task, .. }) => std::slice::from_ref(&task.id),
     };
-    let exclusive = matches!(command, Command::Handoff { .. } | Command::Release(_));
+    let exclusive = matches!(command, Command::Handoff { .. } | Command::Release { .. });
     let locks = directory(dir)?;
     ids.iter().map(|id| lock(&locks, id, exclusive)).collect()
 }
