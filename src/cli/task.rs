@@ -19,11 +19,11 @@ Examples:
   rexume task add --worker \"$WORKER_BLOCK\" --title 'review the parser'
   rexume task add --worker \"$WORKER_BLOCK\" --title 'run the suite' --result-file /tmp/suite.md
   rexume task wait ID --timeout 300
-  rexume task wait ID1 ID2 --any
+  rexume task wait ID1 ID2 --any --results
   rexume task show ID --round 2
   rexume task send ID --message-file /tmp/next-step.md
   rexume task next ID
-  rexume task release ID";
+  rexume task release ID1 ID2";
 
 #[derive(clap::Args)]
 pub(super) struct TaskId {
@@ -228,11 +228,16 @@ pub(super) enum Command {
     /// waiting to be taken up, 5 when there was no such turn left to cancel, 6 when the worker
     /// cannot be cancelled this way, and 7 when the outcome is unknown.
     Cancel(control::Cancel),
-    /// Release the worker, so the daemon closes an unused disposable worker's pane
+    /// Release workers and acknowledge all their rounds
     ///
-    /// Acknowledges its rounds. Fails while a round is unfinished or turns are unread; a
-    /// released task starts no more rounds.
-    Release(TaskId),
+    /// Collect results first. A batch refuses pending finished notices.
+    /// If any task has unfinished rounds or unread turns, none are
+    /// released. The daemon closes unused disposable panes. A released task starts no more rounds.
+    Release {
+        /// One task ID for a full reply, or several distinct IDs for a list of released IDs
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -360,7 +365,7 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
         Command::Abandon { task, round } => task::abandon(dir, &task.id, round.round),
         Command::Answer(answer) => return answer.run(dir),
         Command::Cancel(cancel) => return cancel.run(dir),
-        Command::Release(task) => task::release(dir, &task.id),
+        Command::Release { ids } => task::release(dir, &ids),
     }?;
     Ok((value, 0))
 }

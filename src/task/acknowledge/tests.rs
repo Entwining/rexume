@@ -141,3 +141,45 @@ fn an_abandoned_queued_round_is_dropped_and_never_taken_for_the_latest() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn a_turn_reported_after_the_batch_read_prevents_release() -> Result<()> {
+    use crate::task::tests::{ANSWER, ANSWER_2, PROMPT_2};
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let mut transcript = record(&[PROMPT, ANSWER])?;
+    let mut store = task_world(dir.path(), transcript.path(), None)?;
+    let mut follow = crate::task::Follow::default();
+    follow.pass(&mut store, None)?;
+    let tx = store.write()?;
+    acknowledge(&tx, "t", 1, "read")?;
+    tx.commit()?;
+    let earlier = turns(store.conn(), store.dir(), "t")?.unwrap();
+    assert_eq!(earlier.unread(), 0);
+    writeln!(transcript, "{PROMPT_2}\n{ANSWER_2}")?;
+    let error = release_workers(&mut store, vec![("t", Some(earlier)), ("other", None)])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("task t has unread turns (1)"), "{error}");
+
+    follow.pass(&mut store, None)?;
+    let tx = store.write()?;
+    let refuses = || {
+        let error = notice::check_batch_release(&tx, "t")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unread turns"), "{error}");
+    };
+    refuses();
+    tx.execute(
+        "UPDATE notice SET state = 'sent', sent_at = 1, unread_end = ?1 WHERE kind = 'unread'",
+        [i64::try_from(transcript.as_file().metadata()?.len())?],
+    )?;
+    refuses();
+    start_round(&tx, "t", &Kind::Next { unread: Some(1) }, None)?;
+    tx.commit()?;
+    follow.pass(&mut store, None)?;
+    let tx = store.write()?;
+    acknowledge(&tx, "t", 2, "read")?;
+    notice::check_batch_release(&tx, "t")
+}

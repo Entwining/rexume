@@ -74,9 +74,11 @@ This prints the task's `id`. Put `--tab Review` before `--interactive` to see th
 | `rexume task abandon ID` | stop waiting, and leave the worker alone |
 | `rexume task handoff ID --to BLOCK` | give the task to another conversation |
 | `rexume task keep ID` | protect the terminal before taking it over |
-| `rexume task release ID` | finish with the worker, so that its pane can close |
+| `rexume task release ID...` | finish with one or more workers after reading their results, so their unused panes can close |
 
-The [command reference](cli.md#task) has the rest, such as registering a worker you started yourself, waiting for several at once, and taking a result from a file.
+For independent work, start each worker before waiting. Use `rexume task wait ID1 ID2 --any --results` to act on the first result or `--all --results` to collect both together. If both are done and neither needs a follow-up, `rexume task release ID1 ID2` acknowledges both without printing the results again.
+
+The [command reference](cli.md#task) has the rest, such as registering a worker you started yourself and taking a result from a file.
 
 `rexume export` prints every task and restore Rexume has recorded, including old tasks these commands no longer find, as [JSON Lines](cli.md#export).
 

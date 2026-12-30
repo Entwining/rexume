@@ -132,22 +132,53 @@ pub(super) fn can_release(
     Ok(())
 }
 
-pub fn release(state_dir: &Path, id: &str) -> Result<Value> {
+pub fn release(state_dir: &Path, ids: &[String]) -> Result<Value> {
     let mut store = Store::open(state_dir)?;
     let caller = caller(&store)?;
-    owned(store.conn(), id, &caller)?;
-    settled_controls(store.conn(), store.dir(), id)?;
-    let turns = turns(store.conn(), store.dir(), id)?;
-    let tx = store.write()?;
-    let round = latest_finished(&tx, id)?;
-    if let Some(count @ 1..) = turns.as_ref().map(Tracker::unread) {
-        bail!("task {id} has unread turns ({count}); take them with `task next` first");
+    let mut workers = Vec::with_capacity(ids.len());
+    for id in ids {
+        owned(store.conn(), id, &caller)?;
+        settled_controls(store.conn(), store.dir(), id)?;
+        workers.push((id.as_str(), turns(store.conn(), store.dir(), id)?));
     }
-    can_release(&tx, id, turns.as_ref(), true)?;
-    release_task(&tx, id, turns.as_ref().map_or(&[], Tracker::resolutions))?;
+    release_workers(&mut store, workers)?;
+    for id in ids {
+        snapshot::after(&mut store, id)?;
+    }
+    if let [id] = ids {
+        return shown(store.conn(), store.dir(), &caller.instance, id, None);
+    }
+    Ok(serde_json::json!({"version": super::VERSION, "released": ids}))
+}
+
+fn release_workers(store: &mut Store, mut workers: Vec<(&str, Option<Tracker>)>) -> Result<()> {
+    // Catch turns appended while later workers' records were being read.
+    if let Some((_, earlier)) = workers.split_last_mut() {
+        for (id, record) in earlier {
+            if let Some(record) = record {
+                record.update()?;
+                if record.replaced() {
+                    bail!("task {id} changed records during release; check it again");
+                }
+            }
+        }
+    }
+    let tx = store.write()?;
+    for (id, record) in &workers {
+        latest_finished(&tx, id)?;
+        if let Some(count @ 1..) = record.as_ref().map(Tracker::unread) {
+            bail!("task {id} has unread turns ({count}); take them with `task next` first");
+        }
+        if workers.len() > 1 {
+            notice::check_batch_release(&tx, id)?;
+        }
+        can_release(&tx, id, record.as_ref(), true)?;
+    }
+    for (id, record) in workers {
+        release_task(&tx, id, record.as_ref().map_or(&[], Tracker::resolutions))?;
+    }
     tx.commit()?;
-    snapshot::after(&mut store, id)?;
-    shown(store.conn(), store.dir(), &caller.instance, id, Some(round))
+    Ok(())
 }
 
 /// `resolutions`: how requests ended by the worker's record, which nothing reads after the release.

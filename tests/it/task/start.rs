@@ -200,8 +200,11 @@ fn fast_workers_register_before_exec_and_a_retry_cannot_start_another() {
             "{entry}"
         );
         assert_eq!(entry["task"], call(&["show", id, "--round", "1"]));
-        call(&["release", id]);
     }
+    assert_eq!(
+        call(&["release", &ids[0], &ids[1]])["released"],
+        serde_json::json!(ids)
+    );
 }
 
 #[test]

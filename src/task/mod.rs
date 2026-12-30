@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -268,6 +268,14 @@ pub fn show(state_dir: &Path, id: &str, round: Option<i64>) -> Result<Value> {
     owned(store.conn(), id, &caller)?;
     snapshot::after(&mut store, id)?;
     shown(store.conn(), store.dir(), &caller.instance, id, round)
+}
+
+pub(crate) fn distinct_ids(ids: &[String]) -> Result<()> {
+    let mut unique = HashSet::new();
+    for id in ids {
+        ensure!(unique.insert(id), "task {id} was given twice");
+    }
+    Ok(())
 }
 
 fn round_state(conn: &Connection, id: &str, round: Option<i64>) -> Result<(i64, String)> {

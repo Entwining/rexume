@@ -72,6 +72,8 @@ fn a_capture_keeps_no_loose_object_and_a_later_one_reuses_the_packed() -> Result
     // Some versions of Git, such as 2.47, write a file this large to a pack when they add it.
     git(&repo, &["config", "core.bigFileThreshold", "1k"])?;
     write(&repo.join("large.txt"), &"large\n".repeat(1000))?;
+    // Two small blobs and the root tree reach the packing threshold even if Git packed large.txt.
+    write(&repo.join("small.txt"), "small\n")?;
     write(&repo.join("new.txt"), "untracked\n")?;
     let top = worktree(&repo)?;
     let mut before = Capture::list(&top, state.path(), TEST_BUDGET)?;

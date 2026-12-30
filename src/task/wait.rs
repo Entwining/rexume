@@ -58,10 +58,7 @@ pub fn wait(
         !single || !results,
         "--results goes with --any or --all; a wait for one task prints its result"
     );
-    let mut unique = HashSet::new();
-    for id in ids {
-        ensure!(unique.insert(id), "task {id} was given twice");
-    }
+    super::distinct_ids(ids)?;
     let mut store = Store::open(state_dir)?;
     let caller = caller(&store)?;
     // Pin the rounds together, before taking a notice for any of them.
