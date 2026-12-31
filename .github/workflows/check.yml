@@ -67,7 +67,11 @@ jobs:
   check:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
-    runs-on: macos-26
+    runs-on: >-
+      ${{ github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          vars.GROUNDBOX_MACOS == 'true' &&
+          'groundbox-macos-6vcpu' || 'macos-26' }}
     timeout-minutes: 20
     outputs:
       version: ${{ steps.package.outputs.version }}
