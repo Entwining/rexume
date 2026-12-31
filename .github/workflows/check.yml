@@ -1,8 +1,6 @@
 name: Check
 
 on:
-  # The merge queue has checked every commit that reaches main. These runs only save the Linux caches
-  # that pull requests and tags restore, so they follow the files the cache key depends on.
   push:
     branches: [main]
     paths: [Cargo.lock, Cargo.toml, rust-toolchain.toml, .github/workflows/check.yml]
@@ -18,25 +16,23 @@ permissions:
 
 env:
   # renovate: datasource=crate depName=cargo-deny
-  CARGO_DENY_VERSION: 0.22.0
+  DENY_VERSION: 0.22.0
   # renovate: datasource=crate depName=cargo-about
-  CARGO_ABOUT_VERSION: 0.9.2
+  ABOUT_VERSION: 0.9.2
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # PRs pass `check` before entering the queue. Waiting for another Mac can time out and drop the PR.
-  # Keep this job on tags. Skipping it would also skip publication.
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
       macos: ${{ steps.decide.outputs.macos }}
     steps:
       - uses: actions/checkout@v7.0.1
-        if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
           # A pull request's merge commit and the base it is compared with.
@@ -46,24 +42,23 @@ jobs:
         run: |
           without_version() { git show "$1:$2" | sed '/^name = "rexume"$/{n;s/^version = ".*"$//;}'; }
           macos=true
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] || [ "$GITHUB_REF" = refs/heads/main ]; then
-            macos=false
-          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            same='^[^/]+\.md$|^(brand|docs|skills|\.github/ISSUE_TEMPLATE)/'
-            for file in Cargo.toml Cargo.lock; do
-              if [ "$(without_version HEAD^ "$file")" = "$(without_version HEAD "$file")" ]; then
-                same="$same|^$file\$"
-              fi
-            done
-            changed=$(git diff --name-only --no-renames HEAD^ HEAD)
-            grep -qvE "$same" <<< "$changed" || macos=false
-          fi
+          same='^[^/]+\.md$|^(brand|docs|skills|\.github/ISSUE_TEMPLATE)/'
+          for file in Cargo.toml Cargo.lock; do
+            if [ "$(without_version HEAD^ "$file")" = "$(without_version HEAD "$file")" ]; then
+              same="$same|^$file\$"
+            fi
+          done
+          changed=$(git diff --name-only --no-renames HEAD^ HEAD)
+          grep -qvE "$same" <<< "$changed" || macos=false
           printf 'macos=%s\n' "$macos" >> "$GITHUB_OUTPUT"
 
-  # Skipped, this required check counts as passed, so it runs unless `changes` says otherwise.
+  # Waiting for a second Mac after the PR check can drop the PR from the merge queue.
   check:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
+    # A skipped required check counts as passed, so a failed path comparison must still run the tests.
+    if: >-
+      ${{ !cancelled() && (github.ref_type == 'tag' ||
+          (github.event_name == 'pull_request' && needs.changes.outputs.macos != 'false')) }}
     runs-on: >-
       ${{ vars.GROUNDBOX_MACOS == 'true' &&
           ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -71,17 +66,20 @@ jobs:
           'groundbox-macos-6vcpu' || 'macos-26' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7.0.1
+      - &checkout
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup show active-toolchain
+      - &rust
+        name: Install the pinned Rust toolchain
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
+        if: github.event_name == 'pull_request'
         with:
           cache-bin: false
       - uses: taiki-e/install-action@v2.91.5
         with:
-          tool: cargo-about@${{ env.CARGO_ABOUT_VERSION }}
+          tool: cargo-about@${{ env.ABOUT_VERSION }}
           fallback: none
       - name: Check lints and tests
         run: |
@@ -98,7 +96,8 @@ jobs:
 
   # The release ships these static builds, so the checks run on the targets the archives hold.
   linux:
-    strategy:
+    if: github.ref != 'refs/heads/main'
+    strategy: &targets
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -111,26 +110,29 @@ jobs:
     outputs:
       x86_64: ${{ runner.arch == 'X64' && steps.upload.outputs.artifact-id || '' }}
       aarch64: ${{ runner.arch == 'ARM64' && steps.upload.outputs.artifact-id || '' }}
-    env:
+    env: &target
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - *checkout
+      - *rust
+      - &cache
+        id: cache
+        uses: Swatinem/rust-cache@v2.9.3
         with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain and musl
+          cache-bin: false
+          shared-key: ${{ matrix.target }}-linux
+          # Other pull requests and tags can only reuse the cache from main.
+          save-if: ${{ github.event_name != 'merge_group' && github.ref_type != 'tag' }}
+      - &musl
+        name: Install the musl target and linker
+        if: github.ref != 'refs/heads/main' || steps.cache.outputs.cache-hit != 'true'
         run: |
           rustup target add "$TARGET"
           sudo apt-get update -qq
           sudo apt-get install -y -qq musl-tools
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          cache-bin: false
-          key: ${{ matrix.target }}
-          # No other run can restore a queue entry's caches, and they count toward the repository's limit.
-          save-if: ${{ github.event_name != 'merge_group' }}
       - uses: taiki-e/install-action@v2.91.5
         with:
-          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-about@${{ env.CARGO_ABOUT_VERSION }}
+          tool: cargo-deny@${{ env.DENY_VERSION }},cargo-about@${{ env.ABOUT_VERSION }}
           fallback: none
       # install-action has no actionlint, and wrapper actions skip the provenance check.
       - name: Lint workflows
@@ -183,3 +185,22 @@ jobs:
           path: ${{ runner.temp }}/dist/
           if-no-files-found: error
           retention-days: 7
+
+  # Only main can seed the Linux caches for other pull requests and release tags.
+  warm:
+    if: github.ref == 'refs/heads/main'
+    strategy: *targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env: *target
+    steps:
+      - *checkout
+      - *rust
+      - *cache
+      - *musl
+      - name: Build dependencies for lint, tests and packaging
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo check --locked --all-targets --target "$TARGET"
+          cargo test --locked --no-run --target "$TARGET"
+          cargo build --locked --release --target "$TARGET"
