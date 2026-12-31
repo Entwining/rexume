@@ -2,6 +2,8 @@
 
 <p align="center"><a href="#install">Install</a> · <a href="#comparison">Comparison</a> · <a href="docs/usage.md">Usage</a></p>
 
+<p align="center"><a href="https://groundbox.dev"><img src="https://groundbox.dev/brand/ci-sponsor.svg" width="150" alt="CI sponsored by Groundbox"></a></p>
+
 Rexume lets one coding agent run others for you in [Rex](https://www.superlogical.com/rex). You stay in one conversation while each worker runs in a pane of its own, and the answers come back to the agent that asked, with nothing to paste between panes. You can step into any pane and take over. [See it in action](https://github.com/Entwining/rexume/issues/87).
 
 Ask for things like:
