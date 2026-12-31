@@ -16,20 +16,12 @@
       "matchManagers": ["github-actions", "custom.regex"],
       "matchPackageNames": ["!actions/attest", "!actions/create-github-app-token", "!actions/download-artifact", "!actions/upload-artifact", "!ubuntu"],
       "matchUpdateTypes": ["major"],
-      "groupName": "CI major updates",
       "automerge": true
     },
     {
-      "description": "With warnings denied, a new Clippy, linter, or cargo-about release can fail CI. Keep these updates out of the routine group so a failure blocks only them; CI runs these tools on the pull request, so their majors and breaking updates also merge once checks pass.",
+      "description": "CI runs the toolchain and linters on the pull request with warnings denied, so it also covers majors and breaking updates.",
       "matchPackageNames": ["rust", "cargo-deny", "cargo-about", "github.com/rhysd/actionlint"],
-      "groupName": "Rust toolchain and linters",
       "automerge": true
-    },
-    {
-      "description": "rusqlite bundles SQLite, the storage engine of the state database every restore and task reads; a bad release needs its own revert, so its updates stay out of the routine group.",
-      "matchManagers": ["cargo"],
-      "matchPackageNames": ["rusqlite"],
-      "groupName": "SQLite"
     }
   ],
   "customManagers": [
