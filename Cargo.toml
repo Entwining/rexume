@@ -2,7 +2,7 @@
 name = "rexume"
 version = "0.1.55"
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 description = "Reopens agent conversations in the Rex panes the server restores after it restarts, and carries worker-task results back to the orchestrator"
 publish = false
 license = "MIT"
@@ -28,26 +28,26 @@ clap = { version = "=4.6.10", features = ["derive", "wrap_help"] }
 env_logger = { version = "=0.11.13", default-features = false, features = ["humantime"] }
 jiff = { version = "=1.1.1", default-features = false, features = ["std"] }
 log = "=0.4.35"
-memchr = "=2.8.3"
+memchr = "=2.8.4"
 nix = { version = "=0.32.0", default-features = false, features = ["event", "fs", "inotify", "poll", "signal", "socket", "user"] }
 percent-encoding = "=2.3.2"
 rusqlite = { version = "=0.44.0", features = ["bundled", "serde_json"] }
-rustix = { version = "=1.1.6", features = ["process", "termios"] }
+rustix = { version = "=1.1.7", features = ["process", "termios"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 shlex = "=2.0.1"
 tempfile = "=3.27.0"
-thiserror = "=2.0.21"
+thiserror = "=2.0.24"
 unicode-width = { version = "=0.2.3", default-features = false }
-uuid = { version = "=1.29.3", default-features = false, features = ["std", "v7"] }
+uuid = { version = "=1.30.0", default-features = false, features = ["std", "v7"] }
 which = "=8.0.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "=1.1.6", features = ["param", "time"] }
+rustix = { version = "=1.1.7", features = ["param", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "=0.2.192"
-plist = "=1.10.5"
+plist = "=1.11.0"
 
 [dev-dependencies]
-rustix = { version = "=1.1.6", features = ["pty"] }
+rustix = { version = "=1.1.7", features = ["pty"] }
