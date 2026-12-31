@@ -35,6 +35,11 @@ fn a_disposable_run_closes_on_success_but_its_answer_stays_unacknowledged() {
     });
     assert!(answer["released_at"].is_number());
     assert!(answer["acked_at"].is_null());
+    let listed = call(&["list", id]);
+    assert_eq!(
+        listed["tasks"][0]["unacknowledged_rounds"],
+        serde_json::json!([{"round":1,"state":"completed"}])
+    );
     assert_eq!(answer["result"], "done");
     assert!(call(&["ack", id])["acked_at"].is_number());
 

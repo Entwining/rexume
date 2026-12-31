@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::{HOLDER, Kind, WANTED, supersede_unread};
 use crate::proc;
-use crate::runtime::{InputRequest, Runtime, Sent, Target};
+use crate::runtime::{Runtime, Sent, Target};
 use crate::store::{Store, now_ms};
 use crate::task::{Interest, OPEN, blocked, turns};
 
@@ -24,16 +24,12 @@ pub(super) const REPORTED: &str = "its turns were taken or reported before it wa
 pub(in crate::task) static PENDING: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT n.id, n.kind, t.id, t.title, n.round, nr.state, nr.note, w.waiter_pid, n.created_at,
-           l.live_id, q.state, r.round, ep.kind, t.result_file IS NULL
-             AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id=t.id), ep.input_request
+           r.round, t.result_file IS NULL
+             AND NOT EXISTS (SELECT 1 FROM remote_task x WHERE x.task_id=t.id)
          FROM notice n JOIN task t ON t.id = n.task_id
          LEFT JOIN task_round nr ON nr.task_id = n.task_id AND nr.round = n.round
          LEFT JOIN task_round r ON r.task_id = n.task_id AND {OPEN}
          LEFT JOIN task_round w ON w.task_id = n.task_id AND w.round = {holder}
-         LEFT JOIN request q ON q.task_id = r.task_id AND q.round = r.round
-         LEFT JOIN blocked_episode ep ON ep.id = n.blocked_episode_id
-         LEFT JOIN epoch e ON e.id = (SELECT MAX(id) FROM epoch)
-         LEFT JOIN live l ON l.instance_id = e.instance_id AND l.lineage = t.worker_lineage
          WHERE n.state = 'pending'
          ORDER BY n.kind = 'blocked' DESC, n.created_at, n.id",
         holder = *HOLDER
@@ -50,14 +46,8 @@ struct Due {
     note: Option<String>,
     waiter: Option<i64>,
     since: i64,
-    worker: Option<String>,
-    /// The request of the round open now, if any.
-    request: Option<String>,
     open_round: Option<i64>,
-    waited_on: Option<String>,
     interactive: bool,
-    /// The ID of the request the notice's episode shows.
-    input_request: Option<String>,
 }
 
 impl Due {
@@ -94,12 +84,8 @@ pub(in crate::task) fn send_due(
                 note: row.get(6)?,
                 waiter: row.get(7)?,
                 since: row.get(8)?,
-                worker: row.get(9)?,
-                request: row.get(10)?,
-                open_round: row.get(11)?,
-                waited_on: row.get(12)?,
-                interactive: row.get(13)?,
-                input_request: blocked::recorded::<InputRequest>(row, 14)?.map(|r| r.id),
+                open_round: row.get(9)?,
+                interactive: row.get(10)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -160,30 +146,27 @@ pub(in crate::task) const REPORTED_END: &str =
 /// turns were all taken or reported by then.
 fn compose(store: &Store, due: &Due) -> Result<Option<(String, Option<i64>)>> {
     // While a round is open `task next` refuses, so no notice names the unread turns.
-    let turns = if due.open_round.is_some() {
-        None
+    let (count, end) = if due.open_round.is_none()
+        && let Some(turns) = turns(store.conn(), store.dir(), &due.task)?
+        && let Some(end) = turns.unread_end()
+    {
+        (Some(turns.unread()), Some(i64::try_from(end)?))
     } else {
-        turns(store.conn(), store.dir(), &due.task)?
+        (None, None)
     };
-    let unread = turns
-        .and_then(|turns| turns.unread_end().map(|end| (turns.unread(), end)))
-        .map(|(count, end)| i64::try_from(end).map(|end| (count, end)))
-        .transpose()?;
-    let count = unread.map(|(count, _)| count);
-    let end = unread.map(|(_, end)| end);
-    Ok(match due.kind {
-        Kind::Finished => Some((text::finished(due, count)?, end)),
-        Kind::Blocked => Some((text::blocked(due, count), end)),
-        Kind::Unread => {
-            let reported: Option<i64> =
-                store
-                    .conn()
-                    .query_row(REPORTED_END, params![due.task], |row| row.get(0))?;
-            unread
-                .filter(|&(_, end)| reported.is_none_or(|reported| end > reported))
-                .map(|(count, end)| (text::unread(due, count), Some(end)))
+    if due.kind == Kind::Unread {
+        let reported: Option<i64> = store
+            .conn()
+            .query_row(REPORTED_END, [&due.task], |row| row.get(0))?;
+        if end <= reported {
+            return Ok(None);
         }
-    })
+    }
+    let text = match due.kind {
+        Kind::Finished => text::finished(due, count)?,
+        Kind::Blocked | Kind::Unread => text::activity(due, count),
+    };
+    Ok(Some((text, end)))
 }
 
 pub(in crate::task) static STILL_WANTED: LazyLock<String> = LazyLock::new(|| {

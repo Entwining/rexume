@@ -284,6 +284,8 @@ fn the_designated_conversation_accepts_the_whole_scope_once() {
     refused(&w.owner, &["scope", "show", scope]);
     for id in [&w.id[..], second] {
         refused(&w.owner, &["show", id]);
+        let prior = call(&w.owner, &["list", id]);
+        assert_eq!(prior["tasks"], serde_json::json!([]));
         assert_eq!(call(&to, &["show", id])["id"], id);
     }
     assert_eq!(
@@ -297,7 +299,7 @@ fn the_designated_conversation_accepts_the_whole_scope_once() {
     assert_eq!(pending.status.code(), Some(3));
     let view: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
     let outstanding = view["outstanding"].as_array().unwrap();
-    assert_eq!(outstanding.len(), 4);
+    assert_eq!(outstanding.len(), 5);
     assert!(outstanding.iter().any(|entry| entry["task"] == w.id));
     assert!(outstanding.iter().any(|entry| entry["task"] == second));
     assert_eq!(view["items"][1]["state"], "waiting");

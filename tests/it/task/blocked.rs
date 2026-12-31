@@ -24,7 +24,6 @@ fn a_wait_can_skip_a_seen_block_and_its_result_still_arrives() {
         server,
         state,
         owner,
-        worker,
         id,
         listener,
         ..
@@ -78,13 +77,11 @@ fn a_wait_can_skip_a_seen_block_and_its_result_still_arrives() {
     });
     report(&world, "state=blocked:kind=permission");
     let text = message(listener, "the blocked notice");
-    assert!(
-        text.contains(&format!(
-            "Worker task \"review\" is blocked on a permission prompt in pane {worker} during \
-             round 1;"
-        )) && !text.contains("task ack"),
-        "{text}"
-    );
+    assert!(text.contains(&format!("`rexume task list {id}`")), "{text}");
+    let current = task(server, state, owner, &["list", id]);
+    let blocked = &current["tasks"][0]["worker_blocked"];
+    assert_eq!(blocked["kind"], "permission");
+    assert_ne!(blocked["id"], seen);
 
     claude::turn(
         state,
@@ -138,7 +135,7 @@ fn a_worker_between_rounds_is_watched_until_its_task_is_released() {
     report(&world, "state=blocked:kind=question");
     let text = message(listener, "the blocked notice");
     assert!(
-        text.contains("is blocked") && text.contains("with no round open"),
+        text.contains("reported a block") && text.contains("acting between rounds"),
         "{text}"
     );
     let shown = task(server, state, owner, &["show", id]);
@@ -148,15 +145,19 @@ fn a_worker_between_rounds_is_watched_until_its_task_is_released() {
     report(&world, "state=working");
     claude::turn(state, "worker", "p2", "What changed?", Some("Two files."));
     let text = message(listener, "the unread notice");
-    assert!(text.contains("has 1 unread turn"), "{text}");
+    assert!(text.contains("had 1 unread turn"), "{text}");
     let listed = task(server, state, owner, &["list"]);
     assert_eq!(listed["version"], 2);
 
     report(&world, "state=blocked:kind=permission");
     let text = message(listener, "the second blocked notice");
-    assert!(text.contains("The worker has 1 unread turn"), "{text}");
-    let shown = task(server, state, owner, &["show", id]);
-    let seen = shown["worker_blocked"]["id"].as_str().unwrap();
+    assert!(
+        text.contains("reported a block and 1 unread turn"),
+        "{text}"
+    );
+    let listed = task(server, state, owner, &["list", id]);
+    assert_eq!(listed["tasks"][0]["unread"], 1);
+    let seen = listed["tasks"][0]["worker_blocked"]["id"].as_str().unwrap();
     let next = task(server, state, owner, &["next", id]);
     assert_eq!(
         next["state"], "blocked",

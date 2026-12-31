@@ -165,6 +165,17 @@ fn queued_rounds_end_when_the_worker_can_take_no_further_request() -> Result<()>
             Some("the round ended before it was sent".into()),
         );
         assert_eq!(rows[1..], [ended.clone(), ended]);
+        let list = crate::task::output::list_for(&store, "i1", (Runtime::Claude, "owner", None))?;
+        let task = &list["tasks"][0];
+        assert_eq!(task["round"], 1);
+        assert_eq!(
+            task["unacknowledged_rounds"],
+            json!([
+                {"round": 1, "state": first},
+                {"round": 2, "state": "dropped"},
+                {"round": 3, "state": "dropped"}
+            ])
+        );
         let notices: Vec<i64> = store
             .conn()
             .prepare("SELECT round FROM notice WHERE kind = 'finished' ORDER BY created_at, id")?

@@ -156,60 +156,27 @@ pub(super) fn record_before(tx: &Transaction, id: &str, round: i64, taken: &Take
     Ok(())
 }
 
-#[derive(Default, Serialize)]
+#[derive(Serialize)]
 pub(super) struct Snapshots {
     worktree: Option<String>,
     note: Option<String>,
     object_directory: Option<PathBuf>,
-    before: Option<Snapshot>,
-    after: Option<Snapshot>,
+    before: Value,
+    after: Value,
 }
 
-#[derive(Serialize)]
-struct Snapshot {
-    tree: Option<String>,
-    note: Option<String>,
-    created_at: i64,
-}
-
-pub(super) fn shown(
-    conn: &Connection,
-    state_dir: &Path,
-    id: &str,
-    round: i64,
-) -> Result<Snapshots> {
-    let side = |row: &rusqlite::Row, at: usize| -> rusqlite::Result<Option<Snapshot>> {
-        row.get::<_, Option<i64>>(at + 2)?
-            .map(|created_at| {
-                Ok(Snapshot {
-                    tree: row.get(at)?,
-                    note: row.get(at + 1)?,
-                    created_at,
-                })
-            })
-            .transpose()
-    };
-    Ok(conn.query_row(
-        "SELECT t.worktree, t.worktree_note, b.tree, b.note, b.created_at, a.tree, a.note,
-           a.created_at
-         FROM task t
-         LEFT JOIN snapshot b ON b.task_id = t.id AND b.round = ?2 AND b.side = 'before'
-         LEFT JOIN snapshot a ON a.task_id = t.id AND a.round = ?2 AND a.side = 'after'
-         WHERE t.id = ?1",
-        params![id, round],
-        |row| {
-            let worktree: Option<String> = row.get(0)?;
-            Ok(Snapshots {
-                object_directory: worktree
-                    .as_ref()
-                    .map(|_| git::object_directory(&task_dir(state_dir, id))),
-                worktree,
-                note: row.get(1)?,
-                before: side(row, 2)?,
-                after: side(row, 5)?,
-            })
-        },
-    )?)
+pub(super) fn shown(row: &rusqlite::Row, dir: &Path, id: &str) -> rusqlite::Result<Snapshots> {
+    let worktree: Option<String> = row.get("worktree")?;
+    let mut sides: Value = row.get("snapshots")?;
+    Ok(Snapshots {
+        object_directory: worktree
+            .as_ref()
+            .map(|_| git::object_directory(&task_dir(dir, id))),
+        worktree,
+        note: row.get("worktree_note")?,
+        before: sides["before"].take(),
+        after: sides["after"].take(),
+    })
 }
 
 pub fn sweep(store: &mut Store) -> Result<()> {

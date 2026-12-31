@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::task::blocked::OPEN_EPISODE;
-use crate::task::{CURRENT_ROUND, turns};
+use crate::task::{CURRENT_ROUND, finished, rows, turns};
 
 static VISIBLE: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -16,13 +16,6 @@ static VISIBLE: LazyLock<String> = LazyLock::new(|| {
 const SUMMARY: &str = "SELECT json_object('id', s.id, 'goal', s.goal,
   'coordinator', s.coordinator, 'runtime', s.owner_runtime, 'native_id', s.owner_native_id,
   'generation', s.generation, 'finished_at', s.finished_at, 'transfer', x.id, 'to', x.to_name)";
-
-fn rows(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Value>> {
-    Ok(conn
-        .prepare(sql)?
-        .query_map(args, |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
-}
 
 pub(super) fn incoming(conn: &Connection, scope: &str) -> Result<Value> {
     conn.query_row(
@@ -174,13 +167,11 @@ impl Session {
                     task["control"] = json!(reason.to_string());
                 }
                 outstanding.push(json!({"task":id,"state":task["state"]}));
-            } else if task["registration"] == "registered" {
-                for round in task["rounds"].as_array().context("missing rounds")? {
-                    if round["acked_at"].is_null() {
-                        outstanding.push(
-                            json!({"task":id,"round":round["round"],"state":"unacknowledged"}),
-                        );
-                    }
+            }
+            for round in task["rounds"].as_array().context("missing rounds")? {
+                if round["acked_at"].is_null() && round["state"].as_str().is_some_and(finished) {
+                    outstanding
+                        .push(json!({"task":id,"round":round["round"],"state":"unacknowledged"}));
                 }
             }
         }

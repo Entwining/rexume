@@ -1,19 +1,52 @@
+use std::path::Path;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use anyhow::Result;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction, params, params_from_iter};
+use serde_json::Value;
 
-use super::OPEN;
 use super::blocked::OPEN_EPISODE;
+use super::{OPEN, rows};
+use crate::runtime::Runtime;
 use crate::store::{Store, new_id};
 
 pub(super) mod receipt;
 pub(super) mod send;
-mod undelivered;
 
 pub(super) use send::send_due;
-pub use undelivered::undelivered;
+
+/// Skip only this notice. A request can span episodes and a notice can also report unread turns.
+pub fn ended_block(dir: &Path, block: &str, session: &str, pid: u32, notice: &str) -> Result<bool> {
+    let conn = Store::read_only_with_timeout(dir, Duration::ZERO)?;
+    let sql = format!(
+        "SELECT 1 FROM notice n JOIN task t ON t.id = n.task_id
+         JOIN blocked_episode a ON a.id = n.blocked_episode_id AND a.task_id = t.id
+         JOIN task_round r ON r.task_id = t.id AND r.round = n.round
+         JOIN epoch h ON h.id = (SELECT MAX(id) FROM epoch)
+         JOIN live l ON l.instance_id = h.instance_id AND l.live_id = ?2
+         JOIN occupant o ON o.block_lineage = l.lineage AND o.instance_id = h.instance_id
+         JOIN block b ON b.lineage = l.lineage AND b.instance_id = h.instance_id
+         WHERE n.id = ?1 AND n.sent_at IS NOT NULL AND n.unread_end IS NULL
+           AND o.runtime = 'claude' AND o.native_id = ?3 AND h.ended_at IS NULL
+           AND b.fg_pid = o.pid AND b.missing_since IS NULL
+           AND (b.fg_start IS NULL OR o.pid_start IS NULL OR b.fg_start = o.pid_start)
+           AND COALESCE(o.agent_pid, o.pid) = ?4
+           AND t.owner_runtime = o.runtime AND t.owner_native_id = o.native_id
+           AND NOT EXISTS (SELECT 1 FROM frozen_task WHERE task_id = t.id)
+           AND NOT EXISTS (SELECT 1 FROM scope_notice WHERE notice_id = n.id)
+           AND r.state = 'running'
+           AND (a.input_response IS NOT NULL OR
+                (a.input_request IS NULL AND a.end_reason = 'status_changed'))
+           AND NOT EXISTS (SELECT 1 FROM blocked_episode e WHERE e.task_id = t.id AND {OPEN_EPISODE})
+           AND NOT EXISTS (SELECT 1 FROM task_round z WHERE z.task_id = t.id
+                           AND z.finished_at IS NOT NULL AND z.acked_at IS NULL)"
+    );
+    Ok(conn
+        .prepare(&sql)?
+        .exists(params![notice, block, session, pid])?)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -62,6 +95,32 @@ static WANTED: LazyLock<String> = LazyLock::new(|| {
              AND NOT EXISTS (SELECT 1 FROM task_round r WHERE r.task_id = n.task_id AND {OPEN}) END"
     )
 });
+
+pub fn undelivered(
+    conn: &Connection,
+    owner: Option<(Runtime, &str, Option<&str>)>,
+) -> Result<Vec<Value>> {
+    let mut sql = format!(
+        "SELECT json_object('id', n.id, 'kind', n.kind, 'task_id', n.task_id, 'round', n.round,
+                            'round_state', r.state, 'state', n.state, 'note', n.note)
+         FROM notice n JOIN task t ON t.id = n.task_id
+         LEFT JOIN task_round r ON r.task_id = n.task_id AND r.round = n.round
+         WHERE {}
+           AND (n.state IN ('unknown', 'sending', 'sent', 'accepted')
+                OR (n.state = 'pending' AND n.note IS NOT NULL))",
+        *WANTED
+    );
+    let mut args = Vec::new();
+    if let Some((runtime, owner, task)) = owner {
+        sql.push_str(" AND t.owner_runtime = ? AND t.owner_native_id = ?");
+        args.extend([runtime.as_str(), owner]);
+        if let Some(id) = task {
+            sql.push_str(" AND n.task_id = ?");
+            args.push(id);
+        }
+    }
+    rows(conn, &sql, params_from_iter(args))
+}
 
 pub(super) static SUPERSEDE_FINISHED: LazyLock<String> = LazyLock::new(|| {
     format!(

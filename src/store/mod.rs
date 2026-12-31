@@ -82,13 +82,17 @@ impl Store {
     }
 
     pub fn open_read_only(dir: &Path) -> Result<Connection> {
+        Self::read_only_with_timeout(dir, Duration::from_secs(5))
+    }
+
+    pub(crate) fn read_only_with_timeout(dir: &Path, timeout: Duration) -> Result<Connection> {
         let path = dir.join("state.db");
         if !path.exists() {
             bail!("`{}` does not exist; the daemon creates it", path.display());
         }
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("failed to open `{}`", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(timeout)?;
         match check_version(&conn, &path)? {
             Found::Current => {}
             Found::Empty => bail!("`{}` has no rexume state yet", path.display()),

@@ -191,14 +191,15 @@ fn task_shows_the_working_tree_and_each_side_taken() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT])?;
     let mut store = task_world(dir.path(), transcript.path(), None)?;
-    let tx = store.write()?;
-    tx.execute("UPDATE task SET worktree_note = 'not in a repository'", [])?;
+    store
+        .conn()
+        .execute("UPDATE task SET worktree_note = 'not in a repository'", [])?;
     assert_eq!(
-        serde_json::to_value(shown(&tx, dir.path(), "t", 1)?)?,
+        crate::task::shown(store.conn(), dir.path(), "i1", "t", Some(1))?["snapshot"],
         json!({"worktree": null, "note": "not in a repository", "object_directory": null,
                "before": null, "after": null})
     );
-    tx.execute(
+    store.conn().execute(
         "UPDATE task SET worktree = '/repo', worktree_note = NULL",
         [],
     )?;
@@ -207,9 +208,11 @@ fn task_shows_the_working_tree_and_each_side_taken() -> Result<()> {
         note: Some("the repository has a split index".into()),
         created_at: 7,
     };
+    let tx = store.write()?;
     record_before(&tx, "t", 1, &failed)?;
+    tx.commit()?;
     assert_eq!(
-        serde_json::to_value(shown(&tx, dir.path(), "t", 1)?)?,
+        crate::task::shown(store.conn(), dir.path(), "i1", "t", Some(1))?["snapshot"],
         json!({"worktree": "/repo", "note": null,
                "object_directory": dir.path().join("snapshots/t/objects"),
                "before": {"tree": null, "note": "the repository has a split index",

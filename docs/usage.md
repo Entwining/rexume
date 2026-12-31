@@ -12,7 +12,7 @@ Ask your agent in your own words, and name the agent or model you want if you ca
 
 Your agent starts each worker in its own Rex pane, gives it the task, and gets a notice when the worker finishes. It then reads the answer, follows up if needed, and reports to you. If a worker stops on a question, your agent answers it or asks you in the conversation you started. A Codex worker can also ask while it keeps working, which your agent may miss.
 
-**When a worker stops,** Claude Code and Pi can hear about a block or failure while they work, after the current tool calls finish. Other agents, including Codex in persistent mode, get notices between turns. Your agent can use `rexume task wait` during a turn to hear sooner.
+**When a worker stops,** Claude Code and Pi can hear about a block or failure after the current tool calls finish. Other agents, including Codex in persistent mode, get notices between turns. A question can change or disappear in that time. Your agent checks what the worker needs now and can use `rexume task wait` during a turn to hear sooner.
 
 **Watch or take over.** Workers run in the background unless you ask to see them. Ask your agent to show a worker, and it opens the worker's pane in a tab. You can type there like in any other pane.
 
@@ -66,6 +66,7 @@ This prints the task's `id`. Put `--tab Review` before `--interactive` to see th
 | Command | Use it to |
 | --- | --- |
 | `rexume task wait ID` | wait for the result |
+| `rexume task list [ID]` | check one worker or all your workers for questions and results you still need to acknowledge |
 | `rexume task show ID` | read the result, or what the worker is waiting for |
 | `rexume task send ID --message TEXT` | send a follow-up, which waits its turn if the worker is busy |
 | `rexume task next ID` | collect a turn the worker finished on its own, such as a report after CI |
@@ -77,6 +78,8 @@ This prints the task's `id`. Put `--tab Review` before `--interactive` to see th
 | `rexume task release ID...` | finish with one or more workers after reading their results, so their unused panes can close |
 
 For independent work, start each worker before waiting. Use `rexume task wait ID1 ID2 --any --results` to act on the first result or `--all --results` to collect both together. If both are done and neither needs a follow-up, `rexume task release ID1 ID2` acknowledges both without printing the results again.
+
+If you lose a wait's output, look up the task in `rexume task list`. For each entry in `unacknowledged_rounds`, run `rexume task show ID --round N`. An earlier reply can still be there while the worker is busy with a follow-up.
 
 The [command reference](cli.md#task) has the rest, such as registering a worker you started yourself and taking a result from a file.
 
@@ -212,7 +215,7 @@ If you start Claude Code through a launcher that picks a provider or account, ha
 
 - Answer requests and collect results in the conversation that started the worker. A saved `/side` chat has its own workers. Opening one in a worker's pane keeps that pane open after release.
 - After a restart, Rexume reopens the main conversation. To pick up a side chat's workers, run `codex resume ID` with that chat's ID.
-- After `/fork`, switching back to an open thread can leave Rexume with `no current report for this Codex thread in this pane`. Exit Codex and run `codex resume ID` for that thread. In the main conversation, `/compact` also refreshes the report.
+- If you see `no current report for this Codex thread in this pane` after switching back from `/fork` or upgrading with a side chat open, exit Codex and run `codex resume ID` for the affected thread. In the main conversation, you can instead run `/compact` and retry on the next turn.
 - After you interrupt a turn, Codex holds queued messages until someone types in the conversation, Rexume's included (observed on Codex 0.164.0). [openai/codex#56914](https://github.com/openai/codex/issues/56914) asks Codex to show when it does.
 - Codex doesn't load a skill whose `SKILL.md` is a symbolic link, such as one into a dotfiles repository (observed on Codex 0.167.1).
 
