@@ -42,8 +42,8 @@ pub(super) fn worker(
            AND o.runtime = t.worker_runtime AND o.native_id = t.worker_native_id
          JOIN conversation c ON c.runtime = o.runtime AND c.native_id = o.native_id
          JOIN live a ON a.instance_id = ?3 AND a.lineage = ?4
-         JOIN occupant parent ON parent.block_lineage = a.lineage AND parent.instance_id = ?3
-           AND parent.runtime = t.owner_runtime AND parent.native_id = t.owner_native_id
+         JOIN task_host parent ON parent.block_lineage = a.lineage AND parent.instance_id = ?3
+           AND parent.runtime = t.owner_runtime AND parent.caller_id = t.owner_native_id
          JOIN block caller ON caller.lineage = a.lineage AND caller.instance_id = ?3
            AND caller.fg_pid = parent.pid AND (caller.fg_start IS NULL OR parent.pid_start IS NULL OR caller.fg_start = parent.pid_start)
          LEFT JOIN request q ON q.task_id = t.id AND q.round = r.round

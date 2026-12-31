@@ -271,9 +271,9 @@ pub(super) fn claim(
 /// With `?2`, for a worker that stopped (`Due::stopped`), an owner that takes notices during a
 /// running turn is ready too, whatever was sent before.
 pub(in crate::task) const READY_OWNER: &str =
-    "SELECT o.runtime, o.native_id, o.transport, COALESCE(o.agent_pid, o.pid), b.status IS 'working'
+    "SELECT o.runtime, o.caller_id, o.transport, COALESCE(o.agent_pid, o.pid), b.status IS 'working'
   FROM task t
-  JOIN occupant o ON o.runtime = t.owner_runtime AND o.native_id = t.owner_native_id
+  JOIN task_host o ON o.runtime = t.owner_runtime AND o.caller_id = t.owner_native_id
   JOIN block b ON b.lineage = o.block_lineage
   JOIN epoch e ON e.id = (SELECT MAX(id) FROM epoch)
   WHERE t.id = ?1 AND e.ended_at IS NULL AND e.instance_id = b.instance_id AND b.fg_pid = o.pid
@@ -284,7 +284,7 @@ pub(in crate::task) const READY_OWNER: &str =
     AND (?2 AND b.status = 'working' AND o.transport ->> 'steers'
       OR (b.status IS NULL OR b.status NOT IN ('working', 'blocked'))
         AND NOT EXISTS (SELECT 1 FROM task s JOIN notice n ON n.task_id = s.id
-                        WHERE s.owner_runtime = o.runtime AND s.owner_native_id = o.native_id
+                        WHERE s.owner_runtime = o.runtime AND s.owner_native_id = o.caller_id
                           AND NOT EXISTS (SELECT 1 FROM scope_notice sn WHERE sn.notice_id = n.id)
                           AND n.state IN ('sending', 'sent', 'accepted')
                           AND n.sent_at > b.status_at))

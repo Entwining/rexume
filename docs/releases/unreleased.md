@@ -5,5 +5,6 @@
 
 ## Fixed
 
+- After switching back from a Codex `/side` chat, the main conversation can answer requests and collect results from workers it starts. Each conversation keeps its own tasks. Upgrading leaves existing tasks with their recorded owners.
 - When the executor detects a symlink in the parent path of a remote `--result-file`, Rexume now refuses the launch before opening a pane. For a scoped task, dismiss the reservation as prompted. Retry with the physical path and a new `--key`.
 - Antigravity CLI now reads the shared `rexume` skill. Once that copy is in place, Rexume removes its duplicate `rexume:rexume` skill from the plugin and keeps the hooks.

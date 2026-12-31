@@ -76,6 +76,12 @@ pub(crate) fn task_world(
     Ok(store)
 }
 
+pub(super) const SIDE_OWNER: &str =
+    "INSERT INTO conversation (runtime,native_id,resumable,reported_at) VALUES ('codex','main',1,0),('codex','side',1,0);
+     UPDATE occupant SET runtime='codex', native_id='main', binding_id='first' WHERE block_lineage='a';
+     INSERT INTO codex_side VALUES ('side','main','first');
+     UPDATE task SET owner_runtime='codex', owner_native_id='side' WHERE id='t';";
+
 pub(super) fn round(store: &Store) -> Result<(String, Option<String>, Option<String>)> {
     Ok(store.conn().query_row(
         "SELECT state, result, note FROM task_round WHERE task_id = 't' AND round = 1",

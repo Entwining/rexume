@@ -195,6 +195,25 @@ CREATE TABLE IF NOT EXISTS occupant (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS occupant_conversation ON occupant (runtime, native_id, reported_at);
 
+-- A saved Codex side chat can issue task commands alongside its parent. Only the execution
+-- that reported it hosts it, even if another pane or a later launch resumes the same parent.
+-- A side chat resumed on its own becomes an occupant and loses this association.
+CREATE TABLE IF NOT EXISTS codex_side (
+  native_id  TEXT PRIMARY KEY,
+  parent_id  TEXT NOT NULL,
+  binding_id TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS codex_side_binding ON codex_side (binding_id);
+
+-- The conversation that runs a task command or receives a notice (`caller_id`) and the
+-- foreground that hosts it. Only the occupant itself is a worker or a restore target.
+CREATE VIEW IF NOT EXISTS task_host AS
+  SELECT c.native_id AS caller_id, o.*
+  FROM conversation c
+  LEFT JOIN codex_side s ON c.runtime = 'codex' AND s.native_id = c.native_id
+  JOIN occupant o ON o.runtime = c.runtime AND o.native_id = COALESCE(s.parent_id, c.native_id)
+    AND (s.binding_id IS NULL OR s.binding_id = o.binding_id);
+
 -- A conversation reopened in a pane the server restored itself, one row per pane and server
 -- instance, planned from the pane's record on the earlier instance. The conversation comes to run
 -- there in one of two ways, and `state` says which. Rexume starts it: Rex starts a login shell in a
@@ -760,4 +779,4 @@ CREATE TABLE IF NOT EXISTS remote_receipt (
 
 -- 'rexu' in ASCII, which Store::open checks before it uses a database.
 PRAGMA application_id = 0x72657875;
-PRAGMA user_version = 17;
+PRAGMA user_version = 18;

@@ -176,7 +176,7 @@ For Claude Code's `UserPromptSubmit`, `Stop`, and `StopFailure` (`hook_event_nam
 | --- | --- |
 | `claude` | `session_id`, `transcript_path`, `model`; a start with `agent_id` is a subagent's or an in-process teammate's and is ignored |
 | `agy` | `conversationId` matching `rootConversationId`, `transcriptPath`, `hookEventName`. `PreInvocation` with `invocationNum` zero reports the pane and checks `lastUserInput` for a continuation. `Stop` records the outcome from `terminationReason` and the answer from the transcript. |
-| `codex` | `session_id`, `transcript_path`, `model`; a start without `transcript_path` is unmarked: Codex keeps no record of its guardian reviews and side conversations, nor of an ephemeral `codex exec` run |
+| `codex` | `session_id`, `transcript_path`, `source`, `model`. A start without a transcript path is unmarked. Rexume reads the first record to identify [saved side chats](design.md#tasks). It ignores a fork, resume or compaction without a `session_meta` header. |
 | `pi` | `session_id`, `session_file`, `session_file_size` (the file's length when the session started; without it the report measures the file itself), `mode`, `provider`, `model`, `thinking`, `argv` (the arguments Pi was started with); a start outside `tui` mode is unmarked, which covers SDK sessions an extension creates and `pi -p`, `--mode json`, and `--mode rpc` runs, and only a `tui` session with a file can be reopened |
 | `omp` | `session_id`, `session_file`, `record_length` (the length, before the extension's next line, of [the turn record](design.md#what-is-saved) it writes; without it the report measures the record itself), and `mode` (`tui`, `rpc`, `json`, or `print`); the extension runs only in a Rex pane and reports only the session omp was started for, never a subagent's; a start outside `tui` mode is unmarked, and only a `tui` session whose file exists can be reopened. The extension reports on session start, when the session changes (`/new`, `/resume`, `/fork`, or a branch), and at the next event it records after omp moved the session to another file or ID, as `/move` does. omp reopens with its session's own model and thinking, so it reports neither |
 | `opencode` | `session_id` and `record_length` (the length, before the plugin's next line, of [the record](design.md#what-is-saved) it writes; without it the report measures the record itself); the plugin runs only in OpenCode's TUI in a Rex pane, and reports the session the TUI shows whenever that changes, a subagent's session as its parent's. OpenCode reopens with its session's own agent and model, so it reports neither |
@@ -214,7 +214,11 @@ When `REXUME_LAUNCH_PID` names the process but `REXUME_LAUNCH` is missing, is no
 
 ## task
 
-The task commands run from the orchestrator's own Rex pane: they find the calling conversation through `REX_BLOCK` and the conversation last recorded there, and refuse a task another conversation owns. A command OpenCode runs belongs to the session `OPENCODE_SESSION_ID` names, since OpenCode's service goes on running a session after the TUI moved on or exited, and is refused when no conversation was recorded for that session, such as a subagent's. In a pane that runs `rexume acp`, every command belongs to the conversation that runs there.
+Run task commands from the orchestrator's own Rex pane. Rexume uses `REX_BLOCK` to find the pane and refuses a task another conversation owns.
+
+- In Codex, `CODEX_THREAD_ID` must name the main conversation or a saved side chat reported by the current Codex process in that pane. If set, `CODEX_SESSION_ID` must agree.
+- OpenCode's service goes on running a session after the TUI moved on or exited. The command belongs to the session `OPENCODE_SESSION_ID` names and fails if Rexume never recorded it, as for a subagent.
+- In a pane that runs `rexume acp`, every command belongs to the conversation the host runs, whatever its agent sets.
 
 | Command | Does | Prints |
 | --- | --- | --- |
@@ -373,6 +377,7 @@ The main guide says when to read `agents` (working with other coding agents and 
 | `XDG_RUNTIME_DIR` | `install`, `daemon` (Linux) | the default server address when neither `--server` nor `REX_SERVER` is given |
 | `XDG_CONFIG_HOME` | `install`, `uninstall`, `daemon` | where the systemd unit goes on Linux, when absolute, and [OpenCode's directory](setup.md#moved-configuration-directories) when `OPENCODE_CONFIG_DIR` is not set |
 | `REX_BLOCK` | `report`, `task`, `gate`, `acp` | the calling pane |
+| `CODEX_THREAD_ID`, `CODEX_SESSION_ID` | `task` in a Codex pane | [which conversation runs the command](#task) |
 | `OPENCODE_SESSION_ID` | `task` | the OpenCode session that runs the command, unless the pane runs `rexume acp` |
 | `CLAUDE_CODE_MESSAGING_SOCKET` | `report claude` | where notices to that conversation go |
 | `REXUME_LAUNCH_PID`, `REXUME_LAUNCH` | `report claude`, from the environment Claude Code was started with | [a launcher's command](#a-launchers-command) |

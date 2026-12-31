@@ -142,9 +142,9 @@ enum Command {
     },
     /// Hand work to a worker pane and get its result back
     ///
-    /// Run these from the orchestrator's own Rex pane: they find the orchestrator through
-    /// REX_BLOCK and the conversation last recorded there, and refuse a task another conversation
-    /// owns.
+    /// Run these from the conversation that owns the task in its own Rex pane.
+    /// Rexume checks REX_BLOCK and the agent's reports. In Codex, CODEX_THREAD_ID
+    /// distinguishes the main conversation from its side chats.
     #[command(after_help = task::EXAMPLES)]
     Task {
         #[command(subcommand)]

@@ -33,6 +33,7 @@ pub(super) fn untouched(conn: &Connection, state_dir: &Path, id: &str) -> Result
          LEFT JOIN occupant o ON o.block_lineage = b.lineage AND o.instance_id = b.instance_id
            AND o.binding_id = r.finished_binding_id AND o.runtime = t.worker_runtime
            AND o.native_id = t.worker_native_id AND o.pid = b.fg_pid
+           AND NOT EXISTS (SELECT 1 FROM codex_side s WHERE s.binding_id = o.binding_id)
            AND (b.fg_start IS NULL OR b.fg_start = o.pid_start)
          LEFT JOIN conversation c ON c.runtime = o.runtime AND c.native_id = o.native_id
          WHERE t.id = ?1 AND r.round = {current}",

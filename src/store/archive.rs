@@ -132,11 +132,17 @@ pub fn sweep(store: &mut Store, instance: &str, now: i64) -> Result<()> {
     }
     let tx = store.write()?;
     tx.execute(
+        "DELETE FROM codex_side WHERE NOT EXISTS (
+           SELECT 1 FROM occupant o WHERE o.runtime = 'codex'
+             AND o.native_id = codex_side.parent_id AND o.binding_id = codex_side.binding_id)",
+        [],
+    )?;
+    tx.execute(
         "DELETE FROM conversation
           WHERE reported_at < ?1
-            AND NOT EXISTS (SELECT 1 FROM occupant o
-                            WHERE o.runtime = conversation.runtime
-                              AND o.native_id = conversation.native_id)
+            AND NOT EXISTS (SELECT 1 FROM task_host h
+                            WHERE h.runtime = conversation.runtime
+                              AND h.caller_id = conversation.native_id)
             AND NOT EXISTS (SELECT 1 FROM task t
                             WHERE t.owner_runtime = conversation.runtime
                               AND t.owner_native_id = conversation.native_id)

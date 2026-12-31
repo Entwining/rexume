@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -17,8 +17,7 @@ pub(super) struct Caller {
     pub(super) native_id: String,
 }
 
-/// Inside an agent's sandbox the process tree cannot be read, so the pane's recorded conversation
-/// is the caller.
+/// A sandbox can hide the process tree. Match the agent's IDs against the pane's reports.
 pub(super) fn caller(store: &Store) -> Result<Caller> {
     let block = std::env::var_os("REX_BLOCK")
         .context("REX_BLOCK is not set; run this from the orchestrator's own Rex pane")?
@@ -31,7 +30,20 @@ pub(super) fn caller(store: &Store) -> Result<Caller> {
     let unrecorded = || format!("no conversation recorded for pane {block}");
     let lineage = lineage_of(conn, &instance, &block)?.with_context(unrecorded)?;
     let opencode = std::env::var("OPENCODE_SESSION_ID").ok();
-    let (runtime, native_id) = conversation(conn, &lineage, opencode)?.with_context(unrecorded)?;
+    let (runtime, mut native_id) =
+        conversation(conn, &lineage, opencode)?.with_context(unrecorded)?;
+    if runtime == Runtime::Codex {
+        native_id = std::env::var("CODEX_THREAD_ID")
+            .context("run task commands from Codex with CODEX_THREAD_ID set")?;
+        // Older clients set only the thread. A subagent can share its parent's session.
+        if std::env::var_os("CODEX_SESSION_ID").is_some_and(|id| id != native_id.as_str()) {
+            bail!("CODEX_THREAD_ID and CODEX_SESSION_ID name different conversations");
+        }
+        codex_thread(conn, &instance, &lineage, &native_id, || {
+            let process = rex.block_method(&block, "process")?;
+            Ok(process.pointer("/foreground/pid").and_then(Value::as_i64))
+        })?;
+    }
     Ok(Caller {
         rex: Rex::Cli(rex),
         instance,
@@ -64,6 +76,33 @@ fn conversation(
         }
         _ => Ok(occupant),
     }
+}
+
+fn codex_thread(
+    conn: &Connection,
+    instance: &str,
+    lineage: &str,
+    thread: &str,
+    foreground: impl FnOnce() -> Result<Option<i64>>,
+) -> Result<()> {
+    let missing = "no current report for this Codex thread in this pane";
+    let (pid, current): (i64, bool) = conn
+        .query_row(
+            "SELECT h.pid, b.lineage IS NULL OR b.fg_pid IS h.pid
+             FROM task_host h LEFT JOIN block b ON b.lineage = h.block_lineage
+               AND b.instance_id = h.instance_id
+             WHERE h.runtime = 'codex' AND h.caller_id = ?1 AND h.instance_id = ?2
+               AND h.block_lineage = ?3 AND b.missing_since IS NULL
+               AND (b.fg_pid IS NOT h.pid OR b.fg_start IS NULL OR h.pid_start IS NULL
+                 OR b.fg_start = h.pid_start)",
+            params![thread, instance, lineage],
+            |row| row.try_into(),
+        )
+        .optional()?
+        .context(missing)?;
+    // The hook can see Codex before the daemon sees it replace the shell.
+    ensure!(current || foreground()? == Some(pid), missing);
+    Ok(())
 }
 
 impl Caller {

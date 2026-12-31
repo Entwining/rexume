@@ -128,6 +128,43 @@ fn the_live_check_verifies_the_foreground_and_the_agent_behind_a_launcher() -> R
 }
 
 #[test]
+fn a_side_chat_protects_the_worker_even_if_cleanup_already_selected_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = record(&[])?;
+    let store = released_worker(dir.path(), transcript.path())?;
+    let pid = i64::from(std::process::id());
+    let start = proc::start_key(pid).ok_or_else(|| anyhow::anyhow!("test process hidden"))?;
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at, transcript)
+           SELECT 'codex', 'main', 1, 0, transcript FROM conversation WHERE native_id='worker';
+         UPDATE task SET worker_runtime='codex',worker_native_id='main';",
+    )?;
+    conn.execute(
+        "UPDATE occupant SET runtime='codex',native_id='main',pid=?1,pid_start=?2 WHERE block_lineage='b'",
+        params![pid, start],
+    )?;
+    conn.execute(
+        "UPDATE block SET fg_pid=?1,fg_start=?2 WHERE lineage='b'",
+        params![pid, start],
+    )?;
+    let Untouched::Yes(candidate) = untouched(conn, store.dir(), "t")? else {
+        anyhow::bail!("the main conversation should be eligible");
+    };
+    assert!(still_running(conn, &candidate, Some(pid))?);
+    conn.execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at) VALUES ('codex','side',1,1);
+         INSERT INTO codex_side SELECT 'side',native_id,binding_id FROM occupant WHERE block_lineage='b';",
+    )?;
+    assert!(!still_running(conn, &candidate, Some(pid))?);
+    assert!(matches!(
+        untouched(conn, store.dir(), "t")?,
+        Untouched::No(_)
+    ));
+    Ok(())
+}
+
+#[test]
 fn an_undated_execution_cannot_gain_cleanup_rights_from_a_later_report() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = record(&[PROMPT, ANSWER])?;

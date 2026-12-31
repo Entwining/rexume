@@ -88,6 +88,10 @@ A released disposable worker whose pane is unchanged since its latest result, wi
 
 ## Tasks
 
+Codex reports a fork for both `/fork` and `/side`. Switching back sends no report. A saved side chat's transcript starts with `thread_source: "tui_side_chat"`, `attached_thread: true` and `forked_from_id`. When that parent occupies the pane, Rexume checks the start times of the foreground process and any agent behind it before associating the chat with that execution. A standalone resume keeps the same header but can occupy the pane itself.
+
+The parent stays the worker and restore target. [Task commands](cli.md#task) and notices use `task_host` to find either thread by ID. If the daemon still shows a different foreground PID, a task command checks it with Rex. A side chat counts as use of the worker's pane even when the parent shows no new turn.
+
 Before asking Rex for a local pane, `task start` reserves the owner's key. The pane runs a launcher that reports its block ID and PID on a private Unix socket. After verifying the foreground PID and committing registration and the first snapshot attempt, the parent sends the directory and argument vector. The launcher replaces itself with the program, keeping the PID. A partial message cannot launch it. A lost reply leaves the key reserved, so another attempt cannot repeat the launch.
 
 Commands on identified tasks hold shared file locks across ownership checks, snapshots and waits. Handoff takes an exclusive lock and rechecks the recipient and outstanding deliveries in the transaction that changes the owner. The task ID, worker and rounds stay in place. A batch wait pins the rounds in one read transaction and follows them through one log watch. It releases its claims together on return.

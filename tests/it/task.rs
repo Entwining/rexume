@@ -12,6 +12,7 @@ mod abandon;
 mod acp;
 mod blocked;
 mod cancel;
+mod codex;
 mod detached;
 mod lifecycle;
 mod orchestration;
@@ -48,7 +49,10 @@ fn run_task(server: &Server, state: &Path, block: &str, args: &[&str]) -> Output
 }
 
 fn task(server: &Server, state: &Path, block: &str, args: &[&str]) -> Value {
-    let output = run_task(server, state, block, args);
+    task_result(run_task(server, state, block, args), args)
+}
+
+fn task_result(output: Output, args: &[&str]) -> Value {
     assert!(
         output.status.success(),
         "task {args:?}: {}",

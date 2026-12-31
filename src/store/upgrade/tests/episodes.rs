@@ -79,3 +79,31 @@ fn version_16_keeps_launches_and_snapshots_without_granting_a_close() -> Result<
     assert_eq!(kept, r#"["k",0,"answer",null,"tree","pending"]"#);
     Ok(())
 }
+
+#[test]
+fn version_17_keeps_the_recorded_owner_without_guessing_a_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let conn = Connection::open(dir.path().join("state.db"))?;
+    conn.execute_batch(include_str!("../../../../tests/fixtures/schema-v17.sql"))?;
+    conn.execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+           VALUES ('codex','main',1,2), ('codex','side',1,1);
+         INSERT INTO occupant (block_lineage, runtime, native_id, pid, binding_id, reported_at)
+           VALUES ('a','codex','main',1,'binding',2);
+         INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage, keep_pane, created_at)
+           VALUES ('t','review','codex','side','b',0,1);
+         INSERT INTO task_start (owner_runtime, owner_native_id, request_key, task_id)
+           VALUES ('codex','side','review','t');",
+    )?;
+    drop(conn);
+    let store = Store::open(dir.path())?;
+    assert_eq!(definitions(store.conn())?, fresh()?);
+    let kept: String = store.conn().query_row(
+        "SELECT json_array(t.owner_native_id, a.owner_native_id, h.caller_id, h.binding_id)
+         FROM task t JOIN task_start a ON a.task_id = t.id CROSS JOIN task_host h",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(kept, r#"["side","side","main","binding"]"#);
+    Ok(())
+}

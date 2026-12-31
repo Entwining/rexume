@@ -40,12 +40,14 @@ fn a_card_read_before_a_takeover_or_server_restart_cannot_end_the_wait() -> Resu
     let dir = tempfile::tempdir()?;
     let transcript = record(&[])?;
     let store = with_codex(dir.path(), transcript.path())?;
+    store.conn().execute_batch(crate::task::tests::SIDE_OWNER)?;
     let worker = || question::worker(store.conn(), "t", 1, ("i1", "a"));
     let mut queue = Queue::new()?;
     let mut watch = question::Watch::default();
     watch.follow(&mut queue, worker()?);
     assert!(watch.matches(worker()?.as_ref()));
     for change in [
+        "UPDATE occupant SET binding_id='replacement' WHERE block_lineage='a'",
         "UPDATE block SET fg_changes=1 WHERE lineage='b'",
         "UPDATE block SET fg_pid=101 WHERE lineage='b'",
         "UPDATE occupant SET pid=101 WHERE block_lineage='b';

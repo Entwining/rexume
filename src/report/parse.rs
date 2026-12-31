@@ -1,12 +1,13 @@
-use crate::runtime::{Runtime, claude, pi};
+use crate::runtime::{Lines, Runtime, claude, pi};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Role {
     Own,
     Inner,
     Unmarked,
+    Side { parent: String, resume: bool },
 }
 
 pub struct Report {
@@ -30,17 +31,12 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    // Sessions the agent runs inside its own process pass the foreground check, so the runtime's
-    // marks decide. Claude Code marks a subagent's or in-process teammate's start with `agent_id`;
-    // a session started with `--agent` carries only `agent_type`. Codex records every interactive
-    // conversation, and none of its guardian reviews or side conversations, nor an ephemeral
-    // `codex exec` run. Pi runs the pane's interactive session in `tui` mode, and an SDK session an
-    // extension creates starts in `print` mode, as `pi -p` does. omp runs its extensions in each
-    // subagent session too, and its extension reports only the session omp was started for. The
-    // OpenCode plugin runs only in the TUI, and reports the session it shows.
+    // In-process sessions also pass the foreground check. Claude Code marks them with
+    // `agent_id`, unlike `--agent`. Pi starts SDK sessions in `print` mode, as for `pi -p`.
+    let transcript = text("transcript_path");
     let role = match runtime {
         Runtime::Claude if claude::in_process(input) => Role::Inner,
-        Runtime::Codex if text("transcript_path").is_none() => Role::Unmarked,
+        Runtime::Codex => codex_role(input, transcript.as_deref())?,
         Runtime::Pi | Runtime::Omp if text("mode").as_deref() != Some("tui") => Role::Unmarked,
         _ => Role::Own,
     };
@@ -61,9 +57,9 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
         },
         Runtime::Claude | Runtime::Codex => Report {
             native_id: text("session_id").context("hook input without session_id")?,
+            transcript,
+            resumable: matches!(role, Role::Own | Role::Side { .. }),
             role,
-            transcript: text("transcript_path"),
-            resumable: role == Role::Own,
             // Neither runtime's session start carries the effort; plan time reads it from each record.
             settings: settings_from(&[("model", "model")]),
             record_length: None,
@@ -91,8 +87,8 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
                 native_id: text("session_id")
                     .or_else(|| file.clone())
                     .context("hook input without session_id or session_file")?,
-                role,
                 resumable: role == Role::Own && file.is_some(),
+                role,
                 transcript: file,
                 settings,
                 record_length: input.get("session_file_size").and_then(Value::as_u64),
@@ -102,8 +98,8 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
             let file = text("session_file");
             Report {
                 native_id: text("session_id").context("hook input without session_id")?,
-                role,
                 resumable: role == Role::Own && file.is_some(),
+                role,
                 transcript: file,
                 // omp takes the model and thinking level from the session file it resumes.
                 settings: Map::new(),
@@ -120,5 +116,36 @@ pub fn parse(runtime: Runtime, input: &Value) -> Result<Report> {
             record_length: input.get("record_length").and_then(Value::as_u64),
         },
         Runtime::Acp => bail!("`rexume acp` reports the conversation it runs itself"),
+    })
+}
+
+/// Both `/fork` and `/side` report a fork. Only the first record tells them apart.
+fn codex_role(input: &Value, path: Option<&str>) -> Result<Role> {
+    let Some(path) = path else {
+        // Guardian reviews and ephemeral runs have no transcript.
+        return Ok(Role::Unmarked);
+    };
+    let header = Lines::new(path.as_ref(), 0).read()?.next().transpose()?;
+    let Some(header) = header.filter(|h| h["type"] == "session_meta") else {
+        return Ok(match input["source"].as_str() {
+            Some("fork" | "resume" | "compact") => Role::Inner,
+            _ => Role::Own,
+        });
+    };
+    let meta = &header["payload"];
+    if meta["id"] != input["session_id"]
+        || (meta["session_id"].is_string() && meta["session_id"] != meta["id"])
+    {
+        return Ok(Role::Inner);
+    }
+    let side = meta["thread_source"] == "tui_side_chat";
+    let attached = meta["attached_thread"] == true;
+    Ok(match (side, attached, meta["forked_from_id"].as_str()) {
+        (false, false, _) => Role::Own,
+        (true, true, Some(parent)) if !parent.is_empty() && meta["id"] != parent => Role::Side {
+            parent: parent.to_owned(),
+            resume: input["source"] == "resume",
+        },
+        _ => Role::Inner,
     })
 }

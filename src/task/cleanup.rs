@@ -210,7 +210,8 @@ fn still_running(conn: &Connection, taken: &Candidate, foreground: Option<i64>) 
     let identity = conn
         .query_row(
             "SELECT pid, pid_start, agent_pid, agent_start FROM occupant
-             WHERE block_lineage = ?1 AND binding_id = ?2 AND pid = ?3",
+             WHERE block_lineage = ?1 AND binding_id = ?2 AND pid = ?3
+               AND NOT EXISTS (SELECT 1 FROM codex_side WHERE binding_id = ?2)",
             params![taken.worker, taken.binding, foreground],
             |row| {
                 Ok((
