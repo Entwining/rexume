@@ -156,7 +156,7 @@ fn a_notice_goes_to_its_idle_owner_once_its_grace_has_passed() -> Result<()> {
     send_due(&mut store, &mut interest)?;
     assert_eq!(notice(&store)?.0, "sent");
     let sent = read_notice(&listener)?;
-    assert!(sent.contains("The worker has 1 unread turn"), "{sent}");
+    assert!(sent.contains("The worker had 1 unread turn"), "{sent}");
     assert!(listener.accept().is_err(), "the notice was sent twice");
     Ok(())
 }
@@ -241,8 +241,17 @@ fn a_notice_of_an_acknowledged_round_is_not_listed() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = tempfile::NamedTempFile::new()?;
     let (mut store, _listener) = notice_world(dir.path(), transcript.path(), "sent")?;
-    let owner = Some((Runtime::Claude, "owner"));
+    let owner = Some((Runtime::Claude, "owner", None));
     assert_eq!(undelivered(store.conn(), owner)?.len(), 1);
+    let list = |caller, id| {
+        crate::task::output::list_for(&store, "i1", (Runtime::Claude, caller, Some(id)))
+    };
+    let mine = list("owner", "t")?;
+    assert_eq!(mine["undelivered_notices"][0]["id"], "d");
+    for other in [list("worker", "t")?, list("owner", "other")?] {
+        assert_eq!(other["tasks"], json!([]));
+        assert_eq!(other["undelivered_notices"], json!([]));
+    }
     let tx = store.write()?;
     crate::task::acknowledge::acknowledge(&tx, "t", 1, "taken by task ack")?;
     tx.commit()?;

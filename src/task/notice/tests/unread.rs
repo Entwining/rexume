@@ -42,7 +42,7 @@ fn an_unread_notice_goes_only_for_turns_no_notice_reported() -> Result<()> {
         .conn()
         .execute_batch("UPDATE task_round SET turn_start = 0")?;
     send_due(&mut store, &mut Interest::default())?;
-    assert!(read_notice(&listener)?.contains("The worker has 1 unread turn"));
+    assert!(read_notice(&listener)?.contains("The worker had 1 unread turn"));
     assert_eq!(unread_end(&store, "d")?, Some(worker_end(dir.path())?));
 
     unread_due(&store, "u1")?;
@@ -64,8 +64,8 @@ fn an_unread_notice_goes_only_for_turns_no_notice_reported() -> Result<()> {
     let sent = read_notice(&listener)?;
     for part in [
         runtime::token("u2").as_str(),
-        "has 2 unread turns that no round has taken",
-        "Each `rexume task next t` takes the earliest as a new round",
+        "had 2 unread turns",
+        "`rexume task list t`",
     ] {
         assert!(sent.contains(part), "{part}: {sent}");
     }

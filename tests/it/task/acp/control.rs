@@ -19,7 +19,12 @@ fn blocked(worker: &Worker) -> String {
         { "id": "no", "name": "Reject", "kind": "reject_once" }
     ]);
     assert_eq!(request["options"], options);
-    // The permission can arrive before Rex's first foreground report.
+    wait_foreground(worker);
+    request["id"].as_str().unwrap().to_owned()
+}
+
+// The permission can arrive before Rex's first foreground report.
+fn wait_foreground(worker: &Worker) {
     wait_until("Rex to report the ACP host in the foreground", WAIT, || {
         query::<i64>(
             &worker.world.state,
@@ -27,7 +32,6 @@ fn blocked(worker: &Worker) -> String {
              WHERE o.runtime = 'acp' AND b.fg_pid = o.pid",
         )
     });
-    request["id"].as_str().unwrap().to_owned()
 }
 
 fn asking(then: &Value) -> String {
@@ -81,6 +85,45 @@ fn the_owner_answers_and_cancels_as_for_any_worker() {
         (&late["reason"], &late["by"]),
         (&json!("answered_by"), &json!("cancel"))
     );
+}
+
+#[test]
+#[ignore = "needs a Rex server"]
+fn a_delayed_notice_finds_the_replacement_without_reusing_the_first_answer() {
+    let turn = asking(&json!([
+        ["receive"],
+        ["request", "b", permission("t2", Some("make install"))],
+        ["receive"],
+        ["say", "Done."]
+    ]));
+    let worker = Worker::start(Orchestration::start(), &turn);
+    let wake = crate::task::message(&worker.world.listener, "the first request");
+    assert!(wake.contains(&format!("`rexume task list {}`", worker.id)));
+    wait_foreground(&worker);
+    let current = || worker.task(&["list", &worker.id])["tasks"][0]["worker_blocked"].take();
+    let first = current();
+    let a = first["input_request"]["id"].as_str().unwrap();
+    worker.wait_shown("Tab, then an option's key");
+    worker.type_in("\t1");
+    let replacement = wait_until("the replacement request", WAIT, || {
+        let block = current();
+        (block["input_request"]["title"] == "make install").then_some(block)
+    });
+    let (code, late) = worker.exit(&["answer", &worker.id, a, "yes"]);
+    assert_eq!(code, Some(5), "{late}");
+    assert_eq!(late["by"], "pane");
+    let b = replacement["input_request"]["id"].as_str().unwrap();
+    assert_ne!(a, b);
+    assert_ne!(first["id"], replacement["id"]);
+    let (code, response) = worker.exit(&["answer", &worker.id, b, "no"]);
+    assert_eq!(code, Some(0), "{response}");
+    assert_eq!(response["state"], "confirmed");
+    assert_eq!(worker.wait(), super::completed("Done.", None));
+    for (id, option) in [("a", "yes"), ("b", "no")] {
+        let sent = replies(&worker.log, id);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["result"]["outcome"]["optionId"], option);
+    }
 }
 
 #[test]

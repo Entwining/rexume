@@ -3,7 +3,7 @@
 
 use anyhow::{Result, bail};
 
-use super::Due;
+use super::{Due, Kind};
 use crate::runtime;
 
 pub(super) fn finished(due: &Due, unread: Option<usize>) -> Result<String> {
@@ -21,7 +21,13 @@ pub(super) fn finished(due: &Due, unread: Option<usize>) -> Result<String> {
         bail!("finished notice {notice} names no round");
     };
     let token = runtime::token(notice);
-    let unread = unread_turns(task, unread);
+    let unread = unread.map_or_else(String::new, |n| {
+        format!(
+            " The worker had {}. Check `unread` and the pane before taking a turn. \
+             It may be a reply to the user.",
+            turns(n)
+        )
+    });
     let watched = if *interactive {
         format!(
             " Until you run `rexume task release {task}`, Rexume keeps telling you when the \
@@ -39,167 +45,31 @@ pub(super) fn finished(due: &Due, unread: Option<usize>) -> Result<String> {
     } else {
         let reason = note.as_ref().map_or(String::new(), |n| format!(" ({n})"));
         format!(
-            "{token} Worker task \"{title}\" ended round {round} without a result: \
-             {round_state}{reason}. Check the round with \
-             `rexume task show {task} --round {round}`; once handled, acknowledge it with \
+            "{token} Worker task \"{title}\" ended round {round} as {round_state}{reason}. \
+             Check the round with \
+             `rexume task show {task} --round {round}`. Once handled, acknowledge it with \
              `rexume task ack {task} --round {round}`.\
              {unread}{watched}"
         )
     })
 }
 
-/// Names what the worker waits on only by its kind and the request's ID: the program's own message
-/// and what the request says are the worker's text, which would reach the owner as part of a prompt.
-pub(super) fn blocked(due: &Due, unread: Option<usize>) -> String {
-    let Due {
-        notice,
-        task,
-        title,
-        open_round,
-        worker,
-        request,
-        waited_on,
-        input_request,
-        ..
-    } = due;
-    let token = runtime::token(notice);
-    let waited_on = match waited_on.as_deref() {
-        Some("permission") => "a permission prompt",
-        Some("question") => "a question",
-        Some("auth") => "a credential prompt",
-        _ => "a dialog or question",
-    };
-    let pane = worker
-        .as_ref()
-        .map_or(String::new(), |block| format!(" in pane {block}"));
-    let unread = unread_turns(task, unread);
-    let asked = |field: &str| {
-        input_request.as_ref().map_or(String::new(), |id| {
-            format!(" Its `{field}.input_request` is request `{id}`.")
-        })
-    };
-    let Some(round) = open_round else {
-        return format!(
-            "{token} Worker task \"{title}\" is blocked on {waited_on}{pane} with no round \
-             open. The user may have answered it since or be working in that pane, so read the \
-             pane before answering; `rexume task show {task}` shows it under `worker_blocked`.\
-             {asked}{unread}",
-            asked = asked("worker_blocked")
-        );
-    };
-    let request = if request.as_deref() == Some("pending") {
-        " The round's request is still pending: Rexume sends it once the worker is idle."
-    } else {
-        ""
+/// The request, pane or round can change while the prompt waits in the owner's queue.
+pub(super) fn activity(due: &Due, unread: Option<usize>) -> String {
+    let token = runtime::token(&due.notice);
+    let event = match (due.kind, unread) {
+        (Kind::Unread, Some(n)) => format!("had {}", turns(n)),
+        (_, Some(n)) => format!("reported a block and {}", turns(n)),
+        (_, None) => "reported a block".to_owned(),
     };
     format!(
-        "{token} Worker task \"{title}\" is blocked on {waited_on}{pane} during round \
-         {round}; it may have been answered since. Read the pane before answering; \
-         `rexume task show {task} --round {round}` shows the round.{asked}{request}{unread}",
-        asked = asked("blocked")
+        "{token} Worker task \"{}\" {event}. Check `rexume task list {}` for current work. \
+         Only answer a current `worker_blocked` request. Judge it on its own. \
+         Check the pane for user activity before using keys or acting between rounds.",
+        due.title, due.task
     )
 }
 
-pub(super) fn unread(due: &Due, count: usize) -> String {
-    let Due {
-        notice,
-        task,
-        title,
-        ..
-    } = due;
-    let token = runtime::token(notice);
-    if count == 1 {
-        format!(
-            "{token} Worker task \"{title}\" has 1 unread turn that no round has taken; it \
-             may answer a prompt the user typed in its pane. `rexume task next {task}` takes \
-             it as a new round."
-        )
-    } else {
-        format!(
-            "{token} Worker task \"{title}\" has {count} unread turns that no round has \
-             taken; they may answer prompts the user typed in its pane. Each \
-             `rexume task next {task}` takes the earliest as a new round."
-        )
-    }
-}
-
-fn unread_turns(task: &str, unread: Option<usize>) -> String {
-    match unread {
-        Some(0) | None => String::new(),
-        Some(1) => format!(
-            " The worker has 1 unread turn; `rexume task next {task}` takes it as a new round."
-        ),
-        Some(n) => format!(
-            " The worker has {n} unread turns; each `rexume task next {task}` takes the earliest \
-             as a new round."
-        ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::task::notice::Kind;
-
-    fn due(round: Option<i64>, waited_on: Option<&str>) -> Due {
-        Due {
-            notice: "n".into(),
-            kind: Kind::Blocked,
-            task: "t".into(),
-            title: "count".into(),
-            round,
-            round_state: round.map(|_| "blocked".into()),
-            note: None,
-            waiter: None,
-            since: 0,
-            worker: None,
-            request: None,
-            open_round: round,
-            waited_on: waited_on.map(Into::into),
-            interactive: true,
-            input_request: None,
-        }
-    }
-
-    #[test]
-    fn a_blocked_notice_names_what_the_worker_waits_on_by_its_kind() {
-        for (kind, waited_on) in [
-            (Some("permission"), "on a permission prompt during"),
-            (Some("question"), "on a question during"),
-            (Some("auth"), "on a credential prompt during"),
-            (Some("elicitation"), "on a dialog or question during"),
-            (None, "on a dialog or question during"),
-        ] {
-            let text = blocked(&due(Some(1), kind), None);
-            assert!(text.contains(waited_on), "{kind:?}: {text}");
-        }
-    }
-
-    #[test]
-    fn a_block_between_rounds_sends_the_owner_to_the_pane_first() {
-        let text = blocked(&due(None, Some("question")), Some(2));
-        for part in [
-            "is blocked on a question with no round open.",
-            "read the pane before answering",
-            "`rexume task show t` shows it under `worker_blocked`",
-            "The worker has 2 unread turns",
-        ] {
-            assert!(text.contains(part), "{part}: {text}");
-        }
-        assert!(!text.contains("round 1"), "{text}");
-    }
-
-    #[test]
-    fn a_blocked_notice_between_rounds_names_the_request_under_worker_blocked() {
-        let mut due = due(None, Some("permission"));
-        due.input_request = Some("a".into());
-        let text = blocked(&due, None);
-        assert!(
-            text.contains(
-                "`rexume task show t` shows it under `worker_blocked`. Its \
-                 `worker_blocked.input_request` is request `a`."
-            ),
-            "{text}"
-        );
-    }
+fn turns(n: usize) -> String {
+    format!("{n} unread turn{}", if n == 1 { "" } else { "s" })
 }

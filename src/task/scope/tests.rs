@@ -64,7 +64,7 @@ fn finish_preserves_unaccepted_rounds_and_independent_commitments() -> Result<()
     )?;
     let view = s.finish("s", &ids)?;
     assert!(view["tasks"][0]["released_at"].is_null());
-    assert_eq!(view["outstanding"].as_array().map(Vec::len), Some(2));
+    assert_eq!(view["outstanding"].as_array().map(Vec::len), Some(3));
     s.store
         .conn()
         .execute("UPDATE task_round SET acked_at = 6", [])?;

@@ -147,7 +147,11 @@ pub(super) enum Command {
         message: Message,
     },
     /// List this conversation's tasks with their open or latest round
-    List,
+    List {
+        /// Limit tasks and notices to this task ID
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+    },
     /// Resume remote result delivery from the last receipt without restarting the worker
     Reconnect {
         #[command(flatten)]
@@ -334,7 +338,7 @@ pub(super) fn run(command: Command, dir: &Path) -> Result<(Value, u8)> {
                 },
             )
         }
-        Command::List => task::list(dir),
+        Command::List { id } => task::list(dir, id.as_deref()),
         Command::Reconnect {
             task,
             channel_session,

@@ -93,7 +93,9 @@ fn a_claude_turn_hook_appends_to_the_turn_record() {
         );
         assert_eq!(output.status.code(), Some(0));
         assert_eq!(stderr(&output), "");
+        assert!(output.stdout.is_empty());
     }
+    assert!(!dir.path().join("state.db").exists());
     let record = std::fs::read_to_string(dir.path().join("claude/s.jsonl")).unwrap();
     let lines: Vec<serde_json::Value> = record
         .lines()
@@ -107,6 +109,51 @@ fn a_claude_turn_hook_appends_to_the_turn_record() {
         (lines[1]["event"].as_str(), lines[1]["answer"].as_str()),
         (Some("stop"), Some("Looks good."))
     );
+}
+
+#[test]
+fn a_claude_prompt_can_retire_a_report_without_rejecting_or_replacing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().to_str().unwrap();
+    rexume(&["task", "list", "--state-dir", state], &[], "");
+    let pid = std::process::id();
+    crate::common::db(dir.path())
+        .execute_batch(&format!(
+            "INSERT INTO epoch (instance_id, started_at) VALUES ('i', 1);
+             INSERT INTO block (lineage, instance_id, fg_pid) VALUES ('o', 'i', {pid});
+             INSERT INTO live (instance_id, live_id, lineage) VALUES ('i', 'block:o', 'o');
+             INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+               VALUES ('claude', 'owner', 1, 1);
+             INSERT INTO occupant (block_lineage, instance_id, runtime, native_id, pid, reported_at)
+               VALUES ('o', 'i', 'claude', 'owner', {pid}, 1);
+             INSERT INTO task (id, title, owner_runtime, owner_native_id, worker_lineage, keep_pane, created_at)
+               VALUES ('t', 'build', 'claude', 'owner', 'w', 0, 1);
+             INSERT INTO task_round (task_id, round, state, created_at) VALUES ('t', 1, 'running', 1);
+             INSERT INTO blocked_episode (id, task_id, started_at, ended_at, end_reason)
+               VALUES ('e', 't', 2, 4, 'status_changed');
+             INSERT INTO notice (id, task_id, round, kind, blocked_episode_id, state, created_at, sent_at)
+               VALUES ('n', 't', 1, 'blocked', 'e', 'sent', 2, 3);"
+        ))
+        .unwrap();
+    let output = rexume(
+        &["report", "claude", "--state-dir", state],
+        &[("REX_BLOCK", "block:o")],
+        r#"{"hook_event_name":"UserPromptSubmit","session_id":"owner","prompt_id":"p","prompt":"[rexume n] An old notice"}"#,
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let hook: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(hook.get("decision").is_none());
+    let extra = &hook["hookSpecificOutput"];
+    assert_eq!(extra["hookEventName"], "UserPromptSubmit");
+    assert!(
+        extra["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("[rexume n]")
+    );
+    let record = std::fs::read_to_string(dir.path().join("claude/owner.jsonl")).unwrap();
+    let prompt: serde_json::Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(prompt["token"], "[rexume n]");
 }
 
 #[test]

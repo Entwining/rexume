@@ -11,6 +11,7 @@ use crate::rex::{Cli, require_str, str_at};
 use crate::runtime::{Runtime, agy, claude};
 use crate::store::{Store, ensure_lineage, new_id, now_ms};
 
+mod hook;
 mod parse;
 mod save;
 pub use parse::{Report, Role, parse};
@@ -35,7 +36,7 @@ pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
         && let Some(event) = claude::turn_event(&input)
     {
         let native_id = require_str(&input, "/session_id")?;
-        return claude::append(state_dir, &native_id, &event);
+        return hook::record(state_dir, &block, &native_id, &event);
     }
     let mut report = parse(runtime, &input)?;
     let turns = runtime.record(state_dir, &report.native_id, report.transcript.as_deref());

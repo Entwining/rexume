@@ -14,7 +14,7 @@ pub(super) fn acquire(command: &Command, dir: &Path) -> Result<Vec<Lock>> {
         | Command::Start { .. }
         | Command::Add { .. }
         | Command::Lookup { .. }
-        | Command::List => return Ok(Vec::new()),
+        | Command::List { .. } => return Ok(Vec::new()),
         Command::Wait { ids, .. } => ids.as_slice(),
         Command::Release { ids } => {
             crate::task::distinct_ids(ids)?;

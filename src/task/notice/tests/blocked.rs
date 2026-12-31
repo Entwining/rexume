@@ -15,6 +15,77 @@ fn blocked_world(dir: &Path, transcript: &Path, state: &str) -> Result<(Store, U
 }
 
 #[test]
+fn a_codex_block_can_belong_to_a_side_chat_in_the_same_pane() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = tempfile::NamedTempFile::new()?;
+    let (store, _listener) = blocked_world(dir.path(), transcript.path(), "sent")?;
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+           VALUES ('codex', 'main', 1, 1), ('codex', 'side', 1, 2);
+         UPDATE occupant SET runtime='codex', native_id='main', binding_id='first',
+           instance_id='i1' WHERE block_lineage='b';
+         UPDATE task SET worker_runtime='codex', worker_native_id='main';
+         INSERT INTO codex_side VALUES ('side', 'main', 'first');",
+    )?;
+    let show = || crate::task::shown(conn, store.dir(), "i1", "t", None);
+    assert!(show()?["worker_blocked"]["pane_warning"].is_string());
+    conn.execute_batch("UPDATE occupant SET binding_id='next' WHERE block_lineage='b'")?;
+    let block = &show()?["worker_blocked"];
+    assert_eq!(block["kind"], "permission");
+    assert!(block.get("pane_warning").is_none());
+    Ok(())
+}
+
+#[test]
+fn a_late_prompt_can_set_aside_only_its_own_finished_block() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let transcript = tempfile::NamedTempFile::new()?;
+    let (store, _listener) = blocked_world(dir.path(), transcript.path(), "sent")?;
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO live (instance_id, live_id, lineage) VALUES ('i1', 'block:a', 'a');
+         UPDATE occupant SET instance_id = 'i1' WHERE block_lineage = 'a';
+         UPDATE notice SET sent_at = 1;
+         UPDATE blocked_episode SET input_request = '{\"id\":\"r\"}';",
+    )?;
+    let ended = || ended_block(dir.path(), "block:a", "owner", 10, "d");
+    assert!(!ended()?);
+    conn.execute_batch(
+        "UPDATE blocked_episode SET ended_at = 2, end_reason = 'status_changed';
+         UPDATE task_round SET state = 'running';",
+    )?;
+    assert!(!ended()?, "the same request can survive a change of status");
+    conn.execute_batch(
+        "UPDATE blocked_episode SET input_response = '{\"by\":\"agent\",\"outcome\":\"cancelled\"}';",
+    )?;
+    assert!(ended()?);
+    assert!(!ended_block(dir.path(), "block:w", "owner", 10, "d")?);
+    assert!(!ended_block(dir.path(), "block:a", "worker", 10, "d")?);
+    assert!(!ended_block(dir.path(), "block:a", "owner", 11, "d")?);
+    conn.execute_batch("UPDATE block SET fg_pid = 11 WHERE lineage = 'a'")?;
+    assert!(!ended()?, "the owner left the foreground");
+    conn.execute_batch("UPDATE block SET fg_pid = 10 WHERE lineage = 'a'")?;
+    conn.execute_batch("UPDATE notice SET unread_end = 19")?;
+    assert!(!ended()?, "the same notice reported unread turns");
+    conn.execute_batch(
+        "UPDATE notice SET unread_end = NULL;
+         INSERT INTO task_round (task_id, round, state, created_at, finished_at)
+           VALUES ('t', 2, 'dropped', 2, 3);",
+    )?;
+    assert!(!ended()?, "a result still needs collecting");
+    conn.execute_batch("UPDATE task_round SET acked_at = 4 WHERE round = 2")?;
+    assert!(ended()?);
+    conn.execute_batch("UPDATE blocked_episode SET input_request = NULL, input_response = NULL")?;
+    assert!(ended()?, "a status alone reported the block");
+    conn.execute_batch(
+        "INSERT INTO blocked_episode (id, task_id, started_at) VALUES ('e2', 't', 5);",
+    )?;
+    assert!(!ended()?, "a replacement needs inspection");
+    Ok(())
+}
+
+#[test]
 fn a_blocked_notice_waits_for_a_live_waiter_and_goes_once_otherwise() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = tempfile::NamedTempFile::new()?;
@@ -22,9 +93,6 @@ fn a_blocked_notice_waits_for_a_live_waiter_and_goes_once_otherwise() -> Result<
     store
         .conn()
         .execute("UPDATE notice SET created_at = ?1", params![now_ms()])?;
-    store.conn().execute_batch(
-        "INSERT INTO request (id, task_id, round, text) VALUES ('q', 't', 1, 'go')",
-    )?;
     let alive = i64::from(std::process::id());
     store
         .conn()
@@ -46,10 +114,10 @@ fn a_blocked_notice_waits_for_a_live_waiter_and_goes_once_otherwise() -> Result<
     let sent = message["message"]["content"].as_str().unwrap_or_default();
     for part in [
         runtime::token("d").as_str(),
-        "\"count\" is blocked on a permission prompt in pane block:w during round 1",
-        "it may have been answered since. Read the pane before answering",
-        "`rexume task show t --round 1`",
-        "request is still pending",
+        "\"count\" reported a block",
+        "`rexume task list t`",
+        "Only answer a current `worker_blocked` request",
+        "Check the pane",
     ] {
         assert!(sent.contains(part), "{part}: {sent}");
     }
@@ -198,25 +266,34 @@ fn a_blocked_notice_goes_before_an_earlier_finished_one() -> Result<()> {
 }
 
 #[test]
-fn a_blocked_notice_names_the_round_open_when_it_is_sent() -> Result<()> {
+fn a_blocked_notice_identifies_neither_a_round_nor_a_request() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let transcript = tempfile::NamedTempFile::new()?;
     let (mut store, listener) = blocked_world(dir.path(), transcript.path(), "pending")?;
     store.conn().execute_batch(
-        "UPDATE task_round SET state = 'cancelled', finished_at = 1, acked_at = 1;
-         INSERT INTO task_round (task_id, round, state, created_at) VALUES ('t', 2, 'blocked', 2);
-         INSERT INTO request (id, task_id, round, text) VALUES ('q', 't', 2, 'go');",
+        r#"UPDATE task_round SET state = 'cancelled', finished_at = 1, acked_at = 1;
+           INSERT INTO task_round (task_id, round, state, created_at) VALUES ('t', 2, 'blocked', 2);
+           INSERT INTO request (id, task_id, round, text) VALUES ('q', 't', 2, 'go');
+           UPDATE blocked_episode SET input_request = '{"type":"permission","id":"r7",
+             "title":"Run a command","input_preview":"cargo test",
+             "options":[{"id":"o1","name":"Allow once"}]}'"#,
     )?;
     send_due(&mut store, &mut Interest::default())?;
     let sent = read_notice(&listener)?;
+    assert!(sent.contains("`rexume task list t`"), "{sent}");
     for part in [
-        "during round 2;",
-        "`rexume task show t --round 2`",
-        "request is still pending",
+        "round 1",
+        "round 2",
+        "pending",
+        "block:w",
+        "r7",
+        "Run a command",
+        "cargo test",
+        "o1",
+        "Allow once",
     ] {
-        assert!(sent.contains(part), "{part}: {sent}");
+        assert!(!sent.contains(part), "{part}: {sent}");
     }
-    assert!(!sent.contains("round 1"), "{sent}");
     Ok(())
 }
 
@@ -232,29 +309,5 @@ fn a_claim_refuses_text_composed_for_a_round_that_ended_since() -> Result<()> {
         "composed for round 1"
     );
     assert!(claim(&tx, "d", None, None, None)?);
-    Ok(())
-}
-
-#[test]
-fn a_blocked_notice_names_its_request_without_what_the_request_says() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let transcript = tempfile::NamedTempFile::new()?;
-    let (mut store, listener) = blocked_world(dir.path(), transcript.path(), "pending")?;
-    store.conn().execute_batch(
-        r#"UPDATE blocked_episode SET input_request = '{"type":"permission","id":"r7",
-             "title":"Run a command","input_preview":"cargo test",
-             "options":[{"id":"o1","name":"Allow once"}]}'"#,
-    )?;
-    send_due(&mut store, &mut Interest::default())?;
-    let sent = read_notice(&listener)?;
-    for part in [
-        "`rexume task show t --round 1`",
-        "`blocked.input_request` is request `r7`",
-    ] {
-        assert!(sent.contains(part), "{part}: {sent}");
-    }
-    for text in ["Run a command", "cargo test", "o1", "Allow once"] {
-        assert!(!sent.contains(text), "{text}: {sent}");
-    }
     Ok(())
 }
