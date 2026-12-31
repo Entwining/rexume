@@ -208,10 +208,11 @@ fn register_proxy(
     let tx = store.write()?;
     plan.source.check(&tx)?;
     register::refuse_stopped(&tx, &owner.instance, owner.asked_at)?;
-    let current:bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM occupant WHERE block_lineage=?1 AND runtime=?2 AND native_id=?3)",
+    let current: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_host
+          WHERE block_lineage=?1 AND runtime=?2 AND caller_id=?3)",
         params![owner.lineage, owner.runtime.as_str(), owner.native_id],
-        |r|r.get(0),
+        |r| r.get(0),
     )?;
     ensure!(current, "owner changed conversations");
     let worker = ensure_lineage(&tx, &owner.instance, block)?;

@@ -302,6 +302,7 @@ fn a_report_replaces_or_removes_what_it_names_and_keeps_the_rest() -> Result<()>
     Ok(())
 }
 
+mod codex;
 mod controls;
 mod foreground;
 mod previous;

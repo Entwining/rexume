@@ -100,9 +100,9 @@ fn a_claim_records_the_conversation_it_starts_as_the_gates_process() -> Result<(
     };
     let report = |native_id: &str, role| Report {
         native_id: native_id.into(),
-        role,
         transcript: None,
         resumable: role == Role::Own,
+        role,
         settings: Map::new(),
         record_length: None,
     };

@@ -55,3 +55,42 @@ fn a_command_in_an_acp_conversations_pane_belongs_to_it() -> anyhow::Result<()> 
     assert_eq!(caller("c", "ses_a")?, session);
     Ok(())
 }
+
+#[test]
+fn a_codex_id_is_local_to_its_reported_pane_process_and_server() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let conn = store.conn();
+    conn.execute_batch(
+        "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
+           VALUES ('codex', 'main', 1, 0), ('codex', 'side', 1, 0), ('codex', 'other', 1, 0);
+         INSERT INTO occupant (block_lineage, instance_id, runtime, native_id, pid, pid_start, binding_id, reported_at)
+           VALUES ('a', 'i', 'codex', 'main', 1, 2, 'first', 0),
+                  ('b', 'i', 'codex', 'other', 3, 4, 'second', 0);
+         INSERT INTO block (lineage, instance_id, fg_pid, fg_start) VALUES ('a', 'i', 1, 2);
+         INSERT INTO codex_side VALUES ('side', 'main', 'first');",
+    )?;
+    let check = |id| codex_thread(conn, "i", "a", id, || Ok(None));
+    check("main")?;
+    check("side")?;
+    assert!(check("other").is_err());
+    assert!(codex_thread(conn, "old", "a", "main", || Ok(None)).is_err());
+    assert!(codex_thread(conn, "i", "b", "side", || Ok(None)).is_err());
+    for cached in [None, Some(9)] {
+        conn.execute("UPDATE block SET fg_pid = ?1", [cached])?;
+        codex_thread(conn, "i", "a", "side", || Ok(Some(1)))?;
+        assert!(codex_thread(conn, "i", "a", "side", || Ok(Some(9))).is_err());
+        assert!(check("main").is_err());
+    }
+    conn.execute_batch("UPDATE block SET fg_pid = 1, fg_start = 3")?;
+    assert!(check("side").is_err());
+    conn.execute_batch("UPDATE block SET fg_start = 2, missing_since = 1")?;
+    assert!(check("main").is_err());
+    conn.execute_batch(
+        "UPDATE block SET missing_since = NULL;
+         UPDATE occupant SET binding_id = 'new' WHERE block_lineage = 'a'",
+    )?;
+    check("main")?;
+    assert!(check("side").is_err());
+    Ok(())
+}

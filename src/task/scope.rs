@@ -97,7 +97,10 @@ fn can_delegate(tx: &Transaction, actor: &Caller) -> Result<()> {
            ELSE 'this worker''s pane is awaiting cleanup' END
          FROM task t LEFT JOIN task_start a ON a.task_id = t.id
          WHERE t.worker_lineage = ?1
-           AND (t.worker_runtime IS NULL OR (t.worker_runtime = ?2 AND t.worker_native_id = ?3))
+           AND (t.worker_runtime IS NULL OR (t.worker_runtime = ?2 AND
+             (t.worker_native_id = ?3 OR EXISTS (
+               SELECT 1 FROM task_host h WHERE h.runtime = ?2 AND h.caller_id = ?3
+                 AND h.block_lineage = ?1 AND h.native_id = t.worker_native_id))))
            AND ((t.released_at IS NULL AND a.release_on_result = 1)
              OR (t.released_at IS NOT NULL AND t.keep_pane = 0 AND t.pane_state IN ('open', 'closing')))
          LIMIT 1"),

@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::OptionalExtension;
 
 fn two_notices(dir: &Path, transcript: &Path) -> Result<(Store, UnixListener)> {
     let (store, listener) = notice_world(dir, transcript, "pending")?;
@@ -20,6 +21,33 @@ fn state_of(store: &Store, id: &str) -> Result<String> {
         params![id],
         |row| row.get(0),
     )?)
+}
+
+#[test]
+fn a_side_notice_uses_its_own_thread_and_the_parents_live_process() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (store, _listener) = two_notices(dir.path(), &dir.path().join("log"))?;
+    let conn = store.conn();
+    conn.execute_batch(crate::task::tests::SIDE_OWNER)?;
+    conn.execute_batch(
+        "UPDATE task SET owner_runtime='codex', owner_native_id='main' WHERE id='u';
+         UPDATE notice SET state='accepted', sent_at=2 WHERE id='e';",
+    )?;
+    let ready = |task| {
+        conn.query_row(READY_OWNER, params![task, false], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(3)?))
+        })
+        .optional()
+    };
+    assert_eq!(ready("u")?, None);
+    assert_eq!(ready("t")?, Some(("side".into(), 10)));
+    conn.execute_batch(
+        "UPDATE occupant SET binding_id='new' WHERE block_lineage='a';
+         UPDATE block SET status_at=3 WHERE lineage='a'",
+    )?;
+    assert_eq!(ready("t")?, None);
+    assert_eq!(ready("u")?, Some(("main".into(), 10)));
+    Ok(())
 }
 
 #[test]

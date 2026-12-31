@@ -3,11 +3,12 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{Orchestration, WAIT, detached::placements, snapshot::git, task_command};
-use crate::common::{Daemon, REXUME, Server, query, rex_bin, wait_until};
+use crate::common::{Daemon, REXUME, Server, db, query, rex_bin, wait_until};
 
 enum Scenario {
     Conflict,
     Disconnect,
+    OwnerChange,
     RevisionChange,
 }
 
@@ -19,8 +20,14 @@ fn a_remote_result_path_conflict_leaves_both_sessions_intact_and_the_scope_finis
 
 #[test]
 #[ignore = "needs two isolated Rex servers with forwarding"]
-fn a_result_saved_during_a_disconnect_arrives_without_repeating_the_command() {
+fn a_side_chat_collects_a_remote_result_after_disconnect_without_repeating_the_command() {
     file_run(Scenario::Disconnect);
+}
+
+#[test]
+#[ignore = "needs two isolated Rex servers with forwarding"]
+fn a_side_chat_that_lost_its_host_after_reservation_cannot_start_the_remote_worker() {
+    file_run(Scenario::OwnerChange);
 }
 
 #[test]
@@ -43,6 +50,7 @@ fn start_executor(target: &Server, state: &Path) -> Daemon {
 fn invoke(w: &Orchestration, args: &[&str]) -> std::process::Output {
     task_command(&w.server, &w.state, &w.owner, args)
         .env("HOME", w.server.dir.join("home"))
+        .env("CODEX_THREAD_ID", "side")
         .output()
         .unwrap()
 }
@@ -86,6 +94,23 @@ fn reject_path(
     let lookup = run_task(w, &["lookup", "--key", key]);
     let id = lookup["id"].as_str().unwrap();
     run_task(w, &["scope", "dismiss", scope, id]);
+}
+
+fn reject_changed_owner(w: &Orchestration, args: &[&str], repo: &Path) {
+    db(&w.state)
+        .execute_batch(
+            "CREATE TRIGGER replace_host AFTER INSERT ON task_start BEGIN
+               UPDATE occupant SET binding_id='replacement' WHERE native_id='main';
+             END;",
+        )
+        .unwrap();
+    let (_, error) = super::failure(&invoke(w, args));
+    assert!(error.contains("owner changed conversations"), "{error}");
+    assert!(!repo.join("starts").exists());
+    assert_eq!(
+        query::<i64>(&w.state, "SELECT count(*) FROM remote_task"),
+        Some(0)
+    );
 }
 
 fn reject_changed_revision(w: &Orchestration, scope: &str, args: &[&str], repo: &Path) {
@@ -133,8 +158,22 @@ esac
     git(repo, &["rev-parse", "HEAD"])
 }
 
+fn disconnect_executor(w: &Orchestration, daemon: &mut Daemon, repo: &Path, id: &str) {
+    let remote = || run_task(w, &["show", id]);
+    wait_until("receipt and running command", WAIT, || {
+        (repo.join("starts").exists() && remote()["remote"]["cursor"] == 1).then_some(())
+    });
+    daemon.stop();
+    wait_until("disconnected forward", WAIT, || {
+        remote()["remote"]["note"].is_string().then_some(())
+    });
+}
+
 fn file_run(scenario: Scenario) {
     let w = Orchestration::start();
+    if matches!(scenario, Scenario::Disconnect | Scenario::OwnerChange) {
+        super::codex::share(&w, &w.owner);
+    }
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let root = dir.path().canonicalize().unwrap();
     let bin = root.join("bin");
@@ -185,23 +224,18 @@ fn file_run(scenario: Scenario) {
         reject_path(&w, scope, &spec, "alias", &link.join("answer"), "pwd -P");
     }
     let args = start_args(&spec, "run", &file);
-    if matches!(scenario, Scenario::RevisionChange) {
-        return reject_changed_revision(&w, scope, &args, &repo);
-    }
+    let disconnect = match scenario {
+        Scenario::OwnerChange => return reject_changed_owner(&w, &args, &repo),
+        Scenario::RevisionChange => return reject_changed_revision(&w, scope, &args, &repo),
+        Scenario::Conflict => false,
+        Scenario::Disconnect => true,
+    };
     let run = call(&args);
     let id = run["id"].as_str().unwrap();
-    let disconnect = matches!(scenario, Scenario::Disconnect);
     if disconnect {
-        wait_until("receipt and running command", WAIT, || {
-            (repo.join("starts").exists() && call(&["show", id])["remote"]["cursor"] == 1)
-                .then_some(())
-        });
-        daemon.stop();
-        wait_until("disconnected forward", WAIT, || {
-            call(&["show", id])["remote"]["note"]
-                .is_string()
-                .then_some(())
-        });
+        let other = super::codex::run(&w, &w.owner, "main", &["show", id]);
+        assert!(super::failure(&other).1.contains("another conversation"));
+        disconnect_executor(&w, &mut daemon, &repo, id);
     } else {
         let conflict = "still uses this result file";
         reject_path(&w, scope, &spec, "duplicate", &file, conflict);

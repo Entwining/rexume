@@ -12,7 +12,9 @@ use crate::runtime::{Runtime, agy, claude};
 use crate::store::{Store, ensure_lineage, new_id, now_ms};
 
 mod parse;
+mod save;
 pub use parse::{Report, Role, parse};
+use save::save;
 
 pub fn run(runtime: Runtime, state_dir: &Path) -> Result<()> {
     // The agent writes the whole input whether or not it is needed; reading it first keeps that
@@ -185,14 +187,16 @@ pub fn record(
         return Ok(());
     }
     let now = process.observed_at;
-    let prior: Option<(bool, bool, bool, bool)> = tx
+    let prior = tx
         .query_row(
             "SELECT reported_at > ?2,
                (instance_id IS NULL OR instance_id = ?3) AND pid = ?4
                  AND (pid_start IS NULL OR ?5 IS NULL OR pid_start = ?5)
                  AND agent_pid IS ?6 AND (agent_start IS NULL OR ?7 IS NULL OR agent_start = ?7),
                pid_name IS NULL OR pid_name IS ?8,
-               instance_id IS ?3 AND runtime = ?9 AND native_id = ?10
+               CASE WHEN instance_id = ?3 AND runtime = ?9 THEN native_id END,
+               CASE WHEN pid_start = ?5 AND (agent_pid IS NULL OR agent_start = ?7)
+                 AND bound_at <= ?2 THEN binding_id END
              FROM occupant WHERE block_lineage = ?1",
             params![
                 lineage,
@@ -203,123 +207,44 @@ pub fn record(
                 process.agent_pid,
                 process.agent_start,
                 process.name,
-                runtime.as_str(),
-                report.native_id
+                runtime.as_str()
             ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |row| <(bool, bool, bool, Option<String>, Option<String>)>::try_from(row),
         )
         .optional()?;
-    let mut same = false;
-    if let Some((stale, execution, name, conversation)) = prior {
-        if report.role == Role::Unmarked && execution && name {
-            return Ok(());
-        }
-        same = execution && conversation;
-        if !same {
-            crate::task::occupant_changed(tx, lineage, &process.instance, now)?;
-        }
-        if stale {
-            // A delayed report can reveal a switch away and back between two identical reports.
-            // Keep the latest settings and recipient, but revoke the earlier binding's close.
-            if !same {
-                tx.execute(
-                    "UPDATE occupant SET binding_id = ?1, bound_at = reported_at, previous_pid = NULL
-                     WHERE block_lineage = ?2 AND instance_id = ?3 AND bound_at <= ?4",
-                    params![new_id(), lineage, process.instance, now],
-                )?;
-            }
-            return Ok(());
-        }
+    let had_occupant = prior.is_some();
+    let (stale, execution, name, current, binding) = prior.unwrap_or_default();
+    if report.role == Role::Unmarked && execution && name {
+        return Ok(());
     }
-    save(tx, lineage, runtime, report, process, same)
-}
-
-fn save(
-    tx: &Transaction,
-    lineage: &str,
-    runtime: Runtime,
-    report: &Report,
-    process: &Process,
-    same: bool,
-) -> Result<()> {
-    let now = process.observed_at;
-    // A new server can accept reports before the daemon notices the old one's end.
-    tx.execute(
-        "UPDATE block SET reopened_elsewhere = 1
-         WHERE instance_id != ?1 AND reopened_elsewhere = 0 AND lineage IN (
-             SELECT block_lineage FROM occupant WHERE runtime = ?2 AND native_id = ?3
-               AND block_lineage != ?4 AND reported_at <= ?5)",
-        params![
-            process.instance,
-            runtime.as_str(),
-            report.native_id,
-            lineage,
-            now
-        ],
-    )?;
-    // The update patches with the report's own settings: `excluded.settings` is the inserted
-    // value, which no longer holds the `null`s that remove a key.
-    tx.execute(
-        "INSERT INTO conversation (runtime, native_id, transcript, resumable, settings, reported_at)
-           VALUES (?1, ?2, ?3, ?4, json_patch('{}', ?5), ?6)
-         ON CONFLICT (runtime, native_id) DO UPDATE SET
-           transcript = COALESCE(excluded.transcript, transcript), resumable = excluded.resumable,
-           settings = json_patch(settings, ?5), reported_at = excluded.reported_at
-         WHERE reported_at <= excluded.reported_at",
-        params![
-            runtime.as_str(),
-            report.native_id,
-            report.transcript,
-            report.resumable,
-            serde_json::to_string(&report.settings)?,
-            now,
-        ],
-    )?;
-    let transport = (!process.transport.is_empty())
-        .then(|| serde_json::to_string(&process.transport))
-        .transpose()?;
-    tx.execute(
-        "INSERT INTO occupant (block_lineage, runtime, native_id, instance_id, pid, pid_name,
-           agent_pid, own_program, transport, start_position, reported_at, pid_start, agent_start,
-           binding_id, bound_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?11)
-         ON CONFLICT (block_lineage) DO UPDATE SET
-           start_position = CASE WHEN ?15 THEN start_position ELSE excluded.start_position END,
-           left_fg_changes = CASE WHEN ?15 THEN left_fg_changes END,
-           binding_id = CASE WHEN ?15 AND pid_start IS excluded.pid_start
-             AND agent_start IS excluded.agent_start THEN COALESCE(binding_id, excluded.binding_id)
-             ELSE excluded.binding_id END,
-           bound_at = CASE WHEN ?15 THEN COALESCE(bound_at, reported_at) ELSE excluded.bound_at END,
-           pid_start = excluded.pid_start, agent_start = excluded.agent_start,
-           previous_pid = CASE
-             WHEN (runtime, native_id) != (excluded.runtime, excluded.native_id) THEN NULL
-             WHEN ?15 THEN previous_pid
-             WHEN instance_id != excluded.instance_id AND EXISTS (
-               SELECT 1 FROM block WHERE lineage = ?1 AND block.instance_id = occupant.instance_id
-                 AND (fg_start IS NULL OR pid_start IS NULL OR fg_start = pid_start)) THEN pid END,
-           runtime = excluded.runtime, native_id = excluded.native_id,
-           instance_id = excluded.instance_id, pid = excluded.pid, pid_name = excluded.pid_name,
-           agent_pid = excluded.agent_pid, own_program = excluded.own_program,
-           transport = excluded.transport, reported_at = excluded.reported_at",
-        params![
-            lineage,
-            runtime.as_str(),
-            report.native_id,
-            process.instance,
-            process.pid,
-            process.name,
-            process.agent_pid,
-            process.own_program,
-            transport,
-            i64::try_from(process.start_position)?,
-            now,
-            process.pid_start,
-            process.agent_start,
-            new_id(),
-            same,
-        ],
-    )?;
-    Ok(())
+    let same = execution && current.as_ref() == Some(&report.native_id);
+    // A saved chat keeps its side-chat header on a standalone resume. To share
+    // the parent or replace another thread in this process we need its start times.
+    let side = match &report.role {
+        Role::Side { parent, resume } if !same => match (execution, current, binding) {
+            (true, Some(active), Some(id)) if &active == parent => Some((active, id)),
+            (true, Some(_), Some(_)) if *resume && !stale => None,
+            (false, ..) if *resume => None,
+            _ => return Ok(()),
+        },
+        _ => None,
+    };
+    if had_occupant && !same {
+        crate::task::occupant_changed(tx, lineage, &process.instance, now)?;
+    }
+    if stale && side.is_none() {
+        // A delayed report can reveal a switch away and back between two identical reports.
+        // Keep the latest settings and recipient, but revoke the earlier binding's close.
+        if !same {
+            tx.execute(
+                "UPDATE occupant SET binding_id = ?1, bound_at = reported_at, previous_pid = NULL
+                 WHERE block_lineage = ?2 AND instance_id = ?3 AND bound_at <= ?4",
+                params![new_id(), lineage, process.instance, now],
+            )?;
+        }
+        return Ok(());
+    }
+    save(tx, lineage, runtime, report, process, same, side)
 }
 
 #[cfg(test)]

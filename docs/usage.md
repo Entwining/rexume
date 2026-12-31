@@ -210,6 +210,9 @@ If you start Claude Code through a launcher that picks a provider or account, ha
 
 ### Codex messages and skills
 
+- Answer requests and collect results in the conversation that started the worker. A saved `/side` chat has its own workers. Opening one in a worker's pane keeps that pane open after release.
+- After a restart, Rexume reopens the main conversation. To pick up a side chat's workers, run `codex resume ID` with that chat's ID.
+- After `/fork`, switching back to an open thread can leave Rexume with `no current report for this Codex thread in this pane`. Exit Codex and run `codex resume ID` for that thread. In the main conversation, `/compact` also refreshes the report.
 - After you interrupt a turn, Codex holds queued messages until someone types in the conversation, Rexume's included (observed on Codex 0.164.0). [openai/codex#56914](https://github.com/openai/codex/issues/56914) asks Codex to show when it does.
 - Codex doesn't load a skill whose `SKILL.md` is a symbolic link, such as one into a dotfiles repository (observed on Codex 0.167.1).
 

@@ -1,4 +1,12 @@
-use super::{Orchestration, failure, run_task, task};
+use super::{Orchestration, codex, failure, run_task, task, task_result};
+
+fn participant(w: &Orchestration, block: &str, args: &[&str]) -> std::process::Output {
+    if block == w.owner || block == w.worker {
+        run_task(&w.server, &w.state, block, args)
+    } else {
+        codex::run(w, block, "next", args)
+    }
+}
 
 #[test]
 #[ignore = "needs a Rex server"]
@@ -33,7 +41,7 @@ fn remote_control_cannot_be_abandoned_or_transferred_through_a_scope() {
     w._daemon.stop();
     let call = |args: &[&str]| task(&w.server, &w.state, &w.owner, args);
     let fail = |caller: &str, args: &[&str]| {
-        let (status, message) = failure(&run_task(&w.server, &w.state, caller, args));
+        let (status, message) = failure(&participant(&w, caller, args));
         assert_eq!(status, Some(1), "{message}");
         message
     };
@@ -102,12 +110,8 @@ fn remote_control_cannot_be_abandoned_or_transferred_through_a_scope() {
     ).unwrap();
     call(&["release", &w.id]);
     let history = call(&prepare);
-    let accepted = task(
-        &w.server,
-        &w.state,
-        &next,
-        &["scope", "accept", history["id"].as_str().unwrap()],
-    );
+    let accept = ["scope", "accept", history["id"].as_str().unwrap()];
+    let accepted = task_result(participant(&w, &next, &accept), &accept);
     assert_eq!(accepted["state"], "accepted");
 }
 
@@ -133,7 +137,7 @@ fn only_a_scope_requires_the_recipient_to_stay_visible() {
         &serde_json::json!({"session_id":w.session, "block_id":to}),
     );
     let accept = ["scope", "accept", transfer];
-    let (_, error) = failure(&run_task(&w.server, &w.state, to, &accept));
+    let (_, error) = failure(&participant(&w, to, &accept));
     assert!(error.contains("visible tab"), "{error}");
     task(&w.server, &w.state, &w.owner, &["scope", "abort", transfer]);
     let (_, error) = failure(&run_task(&w.server, &w.state, &w.owner, &prepare));
@@ -163,7 +167,10 @@ fn only_a_scope_requires_the_recipient_to_stay_visible() {
             .1
             .contains("another conversation")
     );
-    assert_eq!(task(&w.server, &w.state, to, &show)["worker"], w.worker);
+    assert_eq!(
+        task_result(participant(&w, to, &show), &show)["worker"],
+        w.worker
+    );
 }
 
 fn prepare_offer<'a>(scope: &'a str, to: &'a str) -> [&'a str; 9] {
@@ -195,14 +202,14 @@ fn recipient(w: &Orchestration) -> String {
         )
     });
     let conn = db(&w.state);
-    conn.execute(
+    conn.execute_batch(
         "INSERT INTO conversation (runtime, native_id, resumable, reported_at)
-         VALUES ('codex', 'next', 1, 0)",
-        [],
+         VALUES ('codex', 'next', 1, 0), ('codex', 'side', 1, 1);
+         INSERT INTO codex_side VALUES ('side','next','host');",
     )
     .unwrap();
-    conn.execute("INSERT INTO occupant (block_lineage, instance_id, runtime, native_id, pid, reported_at)
-         VALUES (?1, (SELECT instance_id FROM epoch ORDER BY id DESC LIMIT 1), 'codex', 'next', ?2, 0)",
+    conn.execute("INSERT INTO occupant (block_lineage, instance_id, runtime, native_id, pid, reported_at, binding_id)
+         VALUES (?1, (SELECT instance_id FROM epoch ORDER BY id DESC LIMIT 1), 'codex', 'next', ?2, 0, 'host')",
          rusqlite::params![to, pid]).unwrap();
     to.to_owned()
 }
@@ -212,12 +219,10 @@ fn recipient(w: &Orchestration) -> String {
 fn the_designated_conversation_accepts_the_whole_scope_once() {
     let w = Orchestration::start();
     let to = recipient(&w);
-    let call = |block: &str, args: &[&str]| task(&w.server, &w.state, block, args);
+    let run = |block: &str, args: &[&str]| participant(&w, block, args);
+    let call = |block: &str, args: &[&str]| task_result(run(block, args), args);
     let refused = |block: &str, args: &[&str]| {
-        assert_eq!(
-            failure(&run_task(&w.server, &w.state, block, args)).0,
-            Some(1)
-        );
+        assert_eq!(failure(&run(block, args)).0, Some(1));
     };
     let created = call(
         &w.owner,
@@ -268,9 +273,12 @@ fn the_designated_conversation_accepts_the_whole_scope_once() {
     refused(&w.owner, &["send", &w.id, "--message", "later"]);
     refused(&to, &["show", &w.id]);
     assert_eq!(call(&to, &["scope", "show", scope])["transfer"], transfer);
-    let accepted = call(&to, &["scope", "accept", transfer]);
+    let accept = ["scope", "accept", transfer];
+    let (_, error) = failure(&codex::run(&w, &to, "side", &accept));
+    assert!(error.contains("no transfer"), "{error}");
+    let accepted = call(&to, &accept);
     assert_eq!(accepted["generation"], 2);
-    assert_eq!(call(&to, &["scope", "accept", transfer]), accepted);
+    assert_eq!(call(&to, &accept), accepted);
     assert_eq!(call(&w.owner, &["scope", "status", transfer]), accepted);
     refused(&w.owner, &["scope", "abort", transfer]);
     refused(&w.owner, &["scope", "show", scope]);
@@ -285,7 +293,7 @@ fn the_designated_conversation_accepts_the_whole_scope_once() {
     crate::common::claude::turn(&w.state, "worker", "p1", "check", Some("Ready."));
     let result = call(&to, &["wait", &w.id, "--timeout", "20"]);
     assert_eq!(result["result"], "Ready.");
-    let pending = run_task(&w.server, &w.state, &to, &["scope", "finish", scope]);
+    let pending = run(&to, &["scope", "finish", scope]);
     assert_eq!(pending.status.code(), Some(3));
     let view: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
     let outstanding = view["outstanding"].as_array().unwrap();
