@@ -84,7 +84,11 @@ Only a worker already running before the user asks to see it, a request from a r
 
 Leave the tab muted unless the user asks to unmute it. If they do, run `rex block inspect -s <worker> <worker> --json` to find its current tab. If other workers share the tab, leave it muted and tell the user. Otherwise, unmute it on the same apps with `muted=false` only if `.block.window_id` is nonempty.
 
-Pass the task in the program's launch arguments. When the program is a worker agent in your shared session, begin its task with `You are a worker in a shared Rex session. The coordinator owns the session name.`: with Rex's Let agents name sessions setting on, Rex's session-start hook tells an agent that runs it, such as Claude Code or Codex, to name the session that holds its pane after the agent's own task. Unless a helper's task drives Rex, such as opening its own reviewers, tell it in its task that it is the participant and does the work itself: a brief quoting the user's request to orchestrate otherwise leads it to load this skill and launch agents of its own.
+Pass the task in the program's launch arguments. For a worker agent in your shared Rex session, start its first prompt with `[Rexume: <short task name>] <one sentence about the work>`. Codex can use this opening as the conversation title.
+
+Then add `You are a worker in a shared Rex session. The coordinator owns the session name.` With “Let agents name sessions” on, Rex can ask the worker to name the session after its own task.
+
+Unless the helper needs to drive Rex, tell it to do the work itself. Otherwise it may take a quoted request to orchestrate as an instruction to launch more agents.
 
 Answer a dialog in an agent you launched, a folder trust prompt included, as `agents` directs.
 
