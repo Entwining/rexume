@@ -18,7 +18,9 @@ Start the agent in the permission mode and sandbox its own configuration selects
 
 When the agent asks for approval of ordinary work, such as reading a file or listing a directory, check which mode it is in, since a mode can also be unavailable at startup. If that is neither the configured mode nor one the user named, restart it in the configured one instead of approving its requests one by one. An approval it cannot obtain is a blocker: decline the request and have the agent go on without it, or stop the agent and report, rather than leave it waiting on the dialog.
 
-Parallelize independent work. Serialize writes to the same checkout or use separate trees. Coordinate only the steps sharing a mutable output, a live desktop or a measurement that needs a quiet machine. A test can still depend on the executable it started. Before duplicating a run, check its owner, inputs and coverage. Keep required independent checks and intentional concurrency.
+Parallelize independent work. Serialize writes to the same checkout or use separate trees. Coordinate steps that share a mutable output, a live desktop or a measurement that needs a quiet machine. A test can still depend on the executable it started. Before duplicating a run, check its owner, inputs and coverage. Keep required independent checks and intentional concurrency.
+
+If several jobs could overload the same host, budget CPU and memory before starting or assigning them. Count your own jobs and those already assigned. In each affected brief, set a concrete limit on parallelism within and across commands. If heavy steps would still exceed the budget, assign just those steps as capacity frees up. To give the go-ahead with `task send`, use a local interactive task and have the worker end its turn when ready.
 
 Commands that read a credential store or open a browser sign-in can stack prompts on the user. Run them one at a time across all participants. Launching already signed-in agents is fine. Tell helpers which resources and approvals they share.
 
